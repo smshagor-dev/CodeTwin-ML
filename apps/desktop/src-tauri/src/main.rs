@@ -1,4 +1,5 @@
 mod benchmark_commands;
+mod data_dir;
 mod database_commands;
 mod go_security_commands;
 mod guided_security_commands;
@@ -23,6 +24,7 @@ mod web_security_commands;
 mod workflow_commands;
 mod workspace_commands;
 
+use data_dir::DataDirExt;
 use std::{
     collections::HashMap,
     path::PathBuf,
@@ -1051,8 +1053,9 @@ fn main() {
 
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
         .setup(|app| {
-            let app_data_dir = app.path().app_data_dir()?;
+            let app_data_dir = app.path().codetwin_data_dir()?;
             std::fs::create_dir_all(&app_data_dir)?;
             let database_path = app_data_dir.join("codetwin.sqlite3");
             let database = Database::open(&database_path)?;
@@ -1497,6 +1500,19 @@ fn main() {
             soc_commands::soc_apply_retention,
             soc_commands::soc_desktop_monitor_start,
             soc_commands::soc_desktop_monitor_stop,
+            soc_commands::soc_analyst_model_status,
+            soc_commands::soc_channels,
+            soc_commands::soc_add_channel,
+            soc_commands::soc_update_channel,
+            soc_commands::soc_remove_channel,
+            soc_commands::soc_test_channel,
+            soc_commands::soc_feed_states,
+            soc_commands::soc_refresh_feed,
+            soc_commands::soc_realtime_status,
+            soc_commands::soc_service_status,
+            soc_commands::soc_fleet_devices,
+            soc_commands::soc_fleet_token,
+            soc_commands::soc_fleet_revoke,
             semantic_memory_commands::local_embedding_model_status,
             semantic_memory_commands::download_local_embedding_model,
             semantic_memory_commands::start_memory_indexing,

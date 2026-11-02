@@ -17,7 +17,6 @@ concurrency:
 jobs:
   rust:
     env:
-      # Keep workspace linking within hosted-runner memory and disk budgets.
       CARGO_BUILD_JOBS: "2"
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
@@ -146,3 +145,4 @@ jobs:
           node scripts/security/verify-git-review.cjs
           node scripts/security/verify-tool-catalog.cjs
           node scripts/security/verify-assessment-jobs.cjs
+          node scripts/security/verify-soc-workspace.cjs

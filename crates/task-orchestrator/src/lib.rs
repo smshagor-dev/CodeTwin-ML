@@ -25,4 +25,4 @@ pub use worker::{CancelToken, Worker, WorkerContract, WorkerOutput, WorkerRegist
 /// The schema this crate expects. `codetwin-core` applies it as migration 47;
 /// it is exposed here so isolated tests and tools can create a scratch store.
 pub const SCHEMA_SQL: &str =
-    include_str!("../../codetwin-core/migrations/0047_workflow_orchestration.sql");
+    include_str!("../../codetwin-core/migrations/0048_workflow_orchestration.sql");

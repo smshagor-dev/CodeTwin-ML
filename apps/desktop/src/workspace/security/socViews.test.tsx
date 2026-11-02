@@ -2,13 +2,16 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import fixture from "./__fixtures__/soc-dashboard.json";
-import { AlertTable, EventTable, IncidentTimeline, InvestigationView, MonitoringBanner, OverviewCards } from "./SocViews";
+import { AlertTable, ChannelTable, EventTable, FeedStatusTable, IncidentTimeline, InvestigationView, MonitoringBanner, OverviewCards, RealtimeStatusPanel, ServiceStatusLine } from "./SocViews";
 import {
+  channelTarget,
   monitoringStatus,
   sinceFor,
   socApi,
   sumCounts,
   type AlertRecord,
+  type ChannelRecord,
+  type FeedOverview,
   type IncidentDetail,
   type InvestigationRecord,
   type OverviewResponse,
@@ -108,5 +111,72 @@ describe("monitoring status is never overstated", () => {
     expect(sinceFor("all", 10)).toBeUndefined();
     expect(sinceFor("1h", 3_600_000 * 2)).toBe(3_600_000);
     expect(sumCounts({ low: 2, high: 3, critical: 1 }, "high")).toBe(4);
+  });
+});
+
+describe("P1 delivery, feed, real-time and service status views", () => {
+  beforeEach(() => invokeMock.mockReset());
+
+  // Shapes as serialized by endpoint_security::alerting::Channel (serde tag "kind").
+  const channels: ChannelRecord[] = [
+    { id: "nch_1", name: "SOC webhook", enabled: true, min_severity: "high", config: { kind: "webhook", display: "https://hooks.example.com", signed: true },
+      has_secret: true, secret_source: "os_credential_store", created_by: "operator:a", created_ms: 1, updated_ms: 1 },
+    { id: "nch_2", name: "Mail", enabled: false, min_severity: "critical",
+      config: { kind: "email", host: "smtp.example.com", port: 587, security: "starttls", from: "soc@example.com", to: ["a@example.com"], username: null },
+      has_secret: true, secret_source: "env:CODETWIN_SOC_SMTP", created_by: "operator:a", created_ms: 1, updated_ms: 1 },
+  ];
+
+  it("lists channels by where they deliver and where the secret lives, never the secret", async () => {
+    invokeMock.mockResolvedValueOnce(channels);
+    const data = await socApi.channels();
+    expect(invokeMock).toHaveBeenCalledWith("soc_channels");
+    const html = renderToStaticMarkup(<ChannelTable channels={data}/>);
+    expect(html).toContain("https://hooks.example.com (signed)");
+    expect(html).toContain("OS credential store");
+    expect(html).toContain("CODETWIN_SOC_SMTP");
+    expect(html).toContain("a@example.com via smtp.example.com:587 (starttls)");
+    expect(channelTarget(channels[0])).not.toContain("token");
+  });
+
+  it("sends channel secrets only in the add call and tests channels by id", async () => {
+    invokeMock.mockResolvedValue({});
+    await socApi.addChannel("Hook", "high", { kind: "webhook" }, { value: "https://hooks.example.com/x?token=t" });
+    expect(invokeMock).toHaveBeenCalledWith("soc_add_channel", { name: "Hook", minSeverity: "high", config: { kind: "webhook" }, secret: { value: "https://hooks.example.com/x?token=t" } });
+    await socApi.testChannel("nch_1");
+    expect(invokeMock).toHaveBeenCalledWith("soc_test_channel", { id: "nch_1" });
+  });
+
+  it("keeps the background service separate from desktop monitoring", () => {
+    const missing = renderToStaticMarkup(<ServiceStatusLine status={{ kind: "windows_service", installed: false, running: false }}/>);
+    expect(missing).toContain("CodeTwinEndpointAgent is not installed");
+    const running = renderToStaticMarkup(<ServiceStatusLine status={{ kind: "systemd", installed: true, running: true, state: "active" }}/>);
+    expect(running).toContain("codetwin-agent is running");
+    const stopped = renderToStaticMarkup(<ServiceStatusLine status={{ kind: "windows_service", installed: true, running: false, state: "stopped" }}/>);
+    expect(stopped).toContain("is installed but stopped");
+  });
+
+  it("reports real-time FIM honestly, including when it never ran", () => {
+    expect(renderToStaticMarkup(<RealtimeStatusPanel status={null}/>)).toContain("has not run yet");
+    const now = 1_000_000;
+    const html = renderToStaticMarkup(<RealtimeStatusPanel now={now} status={{ owner: "agent:agt_1", started_ms: now - 1000, updated_ms: now - 1000,
+      watching: ["/srv/app"], unwatchable: ["/mnt/nfs"], notifications: 9, batches: 3, changes: 4, overflows: 1, reconciliations: 2,
+      last_change_ms: now - 500, errors: [] }}/>);
+    expect(html).toContain("active");
+    expect(html).toContain("4 change(s) in 3 batch(es); 1 overflow(s) reconciled by full scan");
+    expect(html).toContain("Not watchable (scanned periodically instead): /mnt/nfs");
+  });
+
+  it("shows feed consent, freshness and failures", async () => {
+    const feeds: FeedOverview = { online_updates: false, ecosystem: null, states: [] };
+    invokeMock.mockResolvedValueOnce(feeds);
+    const data = await socApi.feedStates();
+    expect(invokeMock).toHaveBeenCalledWith("soc_feed_states");
+    expect(renderToStaticMarkup(<FeedStatusTable feeds={data}/>)).toContain("not assessed from online feeds");
+    const stale = renderToStaticMarkup(<FeedStatusTable feeds={{ online_updates: true, ecosystem: "Ubuntu:24.04:LTS", states: [{
+      source: "osv:Ubuntu:24.04:LTS", ecosystem: "Ubuntu:24.04:LTS", endpoint: "https://api.osv.dev", last_attempt_ms: 2, last_success_ms: 1,
+      last_error: "OSV returned HTTP 503", packages_queried: 400, advisories: 12, content_sha256: "ab".repeat(32), stale: true }] }}/>);
+    expect(stale).toContain("stale");
+    expect(stale).toContain("OSV returned HTTP 503");
+    expect(stale).toContain("Ubuntu:24.04:LTS");
   });
 });

@@ -1110,6 +1110,20 @@ impl<'a> Soc<'a> {
             .ok_or_else(|| SocError::NotFound(format!("alert {id}")))
     }
 
+    /// Events by id, in the order given (missing ids are skipped).
+    pub fn events_by_ids(&self, ids: &[String]) -> Result<Vec<SecurityEvent>> {
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT {EVENT_COLUMNS} FROM soc_events WHERE id = ?1"
+        ))?;
+        let mut out = Vec::with_capacity(ids.len());
+        for id in ids {
+            if let Some(ev) = stmt.query_row([id], event_from_row).optional()? {
+                out.push(ev);
+            }
+        }
+        Ok(out)
+    }
+
     pub fn alert_events(&self, alert_id: &str) -> Result<Vec<SecurityEvent>> {
         let mut stmt = self.conn.prepare(&format!(
             "SELECT {} FROM soc_events e JOIN soc_alert_events ae ON ae.event_id = e.id
@@ -1553,6 +1567,11 @@ impl<'a> Soc<'a> {
                 crate::detect::DEFAULT_CORRELATION_WINDOW_SECS.to_string(),
             ),
             ("desktop_notification_min_severity", "high".to_string()),
+            ("osv_online_updates", "false".to_string()),
+            (
+                "osv_max_age_hours",
+                crate::feeds::DEFAULT_MAX_AGE_HOURS.to_string(),
+            ),
         ] {
             map.entry(k.to_string()).or_insert(v);
         }
@@ -1569,6 +1588,9 @@ impl<'a> Soc<'a> {
                 .parse::<i64>()
                 .is_ok_and(|v| (60..=604_800).contains(&v)),
             "desktop_notification_min_severity" => Severity::parse(value).is_some(),
+            // Sending package names to OSV.dev requires this explicit opt-in.
+            "osv_online_updates" => value == "true" || value == "false",
+            "osv_max_age_hours" => value.parse::<i64>().is_ok_and(|v| (1..=720).contains(&v)),
             _ => return Err(SocError::Invalid(format!("unknown setting {key:?}"))),
         };
         if !valid {

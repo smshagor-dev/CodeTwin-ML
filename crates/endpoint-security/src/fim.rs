@@ -4,8 +4,9 @@
 //! size, symlinks recorded but never followed), compares against the stored
 //! baseline and emits `file` events for created, modified, deleted and
 //! permission-changed entries. The first scan of a path only records the
-//! baseline. Change detection is by periodic scan; there is no kernel
-//! watcher, so changes between scans that revert are not observed.
+//! baseline. `realtime` re-checks individual files as the OS reports
+//! changes; the periodic scan remains the reconciliation fallback for
+//! anything a watcher missed (overflow, restart, unwatchable paths).
 use std::collections::HashMap;
 use std::fs;
 use std::io::Read;
@@ -220,20 +221,45 @@ fn excluded(rel: &str, exclusions: &[String]) -> bool {
     })
 }
 
+type Observation = (HashMap<String, FileState>, bool, Vec<String>);
+
 /// Observe the current state of a monitored path.
-pub fn observe(
+pub fn observe(cfg: &FimPath, cancel: &AtomicBool) -> Result<Observation> {
+    observe_under(cfg, Path::new(&cfg.path), cfg.max_files, cancel)
+}
+
+/// Observe `start` (the monitored root or a file/folder inside it), with
+/// exclusions evaluated relative to the root and at most `budget` files. A
+/// missing `start` below the root is an empty observation (it was deleted).
+fn observe_under(
     cfg: &FimPath,
+    start: &Path,
+    budget: i64,
     cancel: &AtomicBool,
-) -> Result<(HashMap<String, FileState>, bool, Vec<String>)> {
+) -> Result<Observation> {
     let root = PathBuf::from(&cfg.path);
     let mut out = HashMap::new();
     let mut errors = Vec::new();
     let mut truncated = false;
-    let root_meta = fs::symlink_metadata(&root)?;
-    let walker = if root_meta.is_file() {
-        walkdir::WalkDir::new(&root).max_depth(0)
+    let start_meta = match fs::symlink_metadata(start) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound && start != root => {
+            return Ok((out, false, errors))
+        }
+        Err(e) => return Err(e.into()),
+    };
+    let depth_below_root = start
+        .strip_prefix(&root)
+        .map(|r| r.components().count())
+        .unwrap_or(0);
+    let max_depth = if cfg.recursive { 64 } else { 1 };
+    if depth_below_root > max_depth {
+        return Ok((out, false, errors));
+    }
+    let walker = if start_meta.is_file() || start_meta.file_type().is_symlink() {
+        walkdir::WalkDir::new(start).max_depth(0)
     } else {
-        walkdir::WalkDir::new(&root).max_depth(if cfg.recursive { 64 } else { 1 })
+        walkdir::WalkDir::new(start).max_depth(max_depth - depth_below_root)
     }
     .follow_links(false);
     for entry in walker {
@@ -262,7 +288,7 @@ pub fn observe(
         if !cfg.exclusions.is_empty() && excluded(&rel, &cfg.exclusions) {
             continue;
         }
-        if out.len() as i64 >= cfg.max_files {
+        if out.len() as i64 >= budget {
             truncated = true;
             break;
         }
@@ -630,6 +656,135 @@ pub fn scan_path(
         "UPDATE soc_fim_paths SET last_scan_ms = ?2, last_file_count = ?3 WHERE id = ?1",
         params![cfg.id, now, current.len() as i64],
     )?;
+    tx.commit()?;
+    report.ingest = Some(ingest);
+    Ok(report)
+}
+
+/// Re-check one file or folder inside a monitored path against its slice of
+/// the baseline, emit change events tagged `observed_by` and advance only
+/// that slice. Used by the real-time watcher; a path without a baseline
+/// yet is left to the next full scan.
+pub fn reconcile_subtree(
+    soc: &Soc,
+    asset_id: &str,
+    cfg: &FimPath,
+    target: &Path,
+    observed_by: &str,
+    cancel: &AtomicBool,
+) -> Result<FimScanReport> {
+    if !soc.is_enrolled(asset_id)? {
+        return Err(SocError::Refused(format!(
+            "asset {asset_id} is not enrolled"
+        )));
+    }
+    let root = Path::new(&cfg.path);
+    if target.strip_prefix(root).is_err() {
+        return Err(SocError::Invalid(format!(
+            "{} is outside monitored path {}",
+            target.display(),
+            cfg.path
+        )));
+    }
+    let mut report = FimScanReport {
+        path_id: cfg.id.clone(),
+        path: display_path(target),
+        ..Default::default()
+    };
+    let has_baseline: Option<i64> = soc
+        .conn
+        .query_row(
+            "SELECT last_scan_ms FROM soc_fim_paths WHERE id = ?1 AND enabled = 1",
+            [&cfg.id],
+            |r| r.get(0),
+        )
+        .optional()?
+        .flatten();
+    if has_baseline.is_none() {
+        return Ok(report);
+    }
+    let rel = target.strip_prefix(root).unwrap_or(target);
+    if !rel.as_os_str().is_empty()
+        && !cfg.exclusions.is_empty()
+        && excluded(&rel.to_string_lossy(), &cfg.exclusions)
+    {
+        return Ok(report);
+    }
+    let key = display_path(target);
+    let prefix = format!("{key}{}", std::path::MAIN_SEPARATOR);
+    let slice: HashMap<String, FileState> = load_baseline(soc.conn, &cfg.id)?
+        .into_iter()
+        .filter(|(k, _)| *k == key || k.starts_with(&prefix))
+        .collect();
+    let total: i64 = soc.conn.query_row(
+        "SELECT COUNT(*) FROM soc_fim_baseline WHERE path_id = ?1",
+        [&cfg.id],
+        |r| r.get(0),
+    )?;
+    let budget = (cfg.max_files - (total - slice.len() as i64)).max(0);
+    let (current, truncated, errors) = observe_under(cfg, target, budget, cancel)?;
+    report.files = current.len();
+    report.truncated = truncated;
+    report.errors = errors;
+    let now = now_ms();
+    let changes = diff(asset_id, &cfg.path, &slice, &current, now);
+    let mut events = Vec::new();
+    for (action, ev) in changes.into_iter().take(MAX_CHANGE_EVENTS) {
+        match action.as_str() {
+            "created" => report.created += 1,
+            "deleted" => report.deleted += 1,
+            "modified" => report.modified += 1,
+            _ => report.permissions_changed += 1,
+        }
+        events.push(ev.field("observed_by", observed_by));
+    }
+    if truncated {
+        events.push(
+            RawEvent::new(
+                asset_id,
+                SourceKind::Agent,
+                COLLECTOR,
+                "agent",
+                "limit_reached",
+                now,
+                format!(
+                    "FIM file limit {} reached for {}; new files beyond it are not monitored",
+                    cfg.max_files, cfg.path
+                ),
+            )
+            .severity(Severity::Low)
+            .field("path", cfg.path.clone())
+            .field("task", "fim"),
+        );
+    }
+    if events.is_empty() {
+        return Ok(report);
+    }
+    let ingest = soc.ingest(events)?;
+    let tx = soc.conn.unchecked_transaction()?;
+    tx.execute(
+        "DELETE FROM soc_fim_baseline WHERE path_id = ?1 AND (file_path = ?2 OR substr(file_path, 1, length(?3)) = ?3)",
+        params![cfg.id, key, prefix],
+    )?;
+    let mut stmt = tx.prepare(
+        "INSERT INTO soc_fim_baseline (path_id, file_path, kind, sha256, size, mtime_ms, readonly, mode, link_target, observed_ms)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
+    )?;
+    for (file, s) in &current {
+        stmt.execute(params![
+            cfg.id,
+            file,
+            s.kind,
+            s.sha256,
+            s.size,
+            s.mtime_ms,
+            s.readonly as i64,
+            s.mode,
+            s.link_target,
+            now
+        ])?;
+    }
+    drop(stmt);
     tx.commit()?;
     report.ingest = Some(ingest);
     Ok(report)

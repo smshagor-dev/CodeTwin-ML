@@ -250,7 +250,7 @@ pub fn capabilities(privileged: bool) -> Vec<Capability> {
     };
     vec![
         Capability { id: "fim", name: "File integrity monitoring", supported: true, requires_privilege: false, available: true,
-            detail: "Periodic hash/metadata scan of explicitly monitored paths; no kernel watcher".into() },
+            detail: "Real-time OS change notifications (while monitoring runs) plus periodic hash/metadata reconciliation of explicitly monitored paths".into() },
         Capability { id: "processes", name: "Process inventory", supported: both, requires_privilege: false, available: both,
             detail: if windows { "Win32_Process via CIM; other users' command lines need elevation".into() }
                     else if linux { "/proc; other users' command lines may be hidden".into() }
@@ -554,12 +554,25 @@ pub fn parse_dpkg_status(text: &str) -> Vec<InventoryItem> {
             if !status.ends_with("installed") || status.contains("not-installed") {
                 return None;
             }
+            let name = get("Package:")?;
+            let version = get("Version:").unwrap_or_default();
+            // Distribution advisories are keyed by source package; "Source:"
+            // is omitted when it equals the binary name and carries its own
+            // version in parentheses when that differs.
+            let (source, source_version) = match get("Source:") {
+                Some(s) => match s.split_once(" (") {
+                    Some((n, v)) => (n.trim().to_string(), v.trim_end_matches(')').trim().to_string()),
+                    None => (s, version.clone()),
+                },
+                None => (name.clone(), version.clone()),
+            };
             Some(InventoryItem {
-                name: get("Package:")?,
-                version: get("Version:").unwrap_or_default(),
+                name,
+                version,
                 publisher: get("Maintainer:").unwrap_or_default(),
                 location: String::new(),
-                detail: json!({"ecosystem": "dpkg", "architecture": get("Architecture:").unwrap_or_default()}),
+                detail: json!({"ecosystem": "dpkg", "architecture": get("Architecture:").unwrap_or_default(),
+                    "source": source, "source_version": source_version}),
             })
         })
         .collect()
@@ -1548,10 +1561,16 @@ mod tests {
     #[test]
     fn parses_dpkg_status() {
         let text = "Package: openssl\nStatus: install ok installed\nVersion: 3.0.2-0ubuntu1.10\n\n\
-                    Package: gone\nStatus: deinstall ok config-files\nVersion: 1\n";
+                    Package: gone\nStatus: deinstall ok config-files\nVersion: 1\n\n\
+                    Package: libssl3\nStatus: install ok installed\nSource: openssl\nVersion: 3.0.2-0ubuntu1.10\n\n\
+                    Package: libc-bin\nStatus: install ok installed\nSource: glibc (2.39-0ubuntu8)\nVersion: 2.39-0ubuntu8.1\n";
         let items = parse_dpkg_status(text);
-        assert_eq!(items.len(), 1);
+        assert_eq!(items.len(), 3);
         assert_eq!(items[0].version, "3.0.2-0ubuntu1.10");
+        assert_eq!(items[0].detail["source"], "openssl");
+        assert_eq!(items[1].detail["source"], "openssl");
+        assert_eq!(items[2].detail["source"], "glibc");
+        assert_eq!(items[2].detail["source_version"], "2.39-0ubuntu8");
     }
 
     #[test]

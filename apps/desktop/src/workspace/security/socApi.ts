@@ -249,6 +249,52 @@ export interface IngestReport {
   notifications: string[];
 }
 
+/** Real-time FIM watcher status, persisted by whoever runs it. */
+export interface RealtimeStatus {
+  owner: string; started_ms: number; updated_ms: number; watching: string[]; unwatchable: string[];
+  notifications: number; batches: number; changes: number; overflows: number; reconciliations: number;
+  last_change_ms: number | null; errors: string[];
+}
+
+export type ChannelConfig =
+  | { kind: "webhook"; display?: string; signed?: boolean }
+  | { kind: "email"; host: string; port: number; security: "starttls" | "tls" | "none"; from: string; to: string[]; username?: string | null }
+  | { kind: "os" };
+
+/** A delivery channel. Secrets are never returned, only where they live. */
+export interface ChannelRecord {
+  id: string; name: string; enabled: boolean; min_severity: Severity; config: ChannelConfig;
+  has_secret: boolean; secret_source: string | null; created_by: string; created_ms: number; updated_ms: number;
+}
+
+export interface ChannelSecret { value?: string; signing_key?: string; env?: string }
+
+export interface FeedState {
+  source: string; ecosystem: string; endpoint: string; last_attempt_ms: number | null; last_success_ms: number | null;
+  last_error: string | null; packages_queried: number; advisories: number; content_sha256: string | null; stale: boolean;
+}
+
+export interface FeedOverview { online_updates: boolean; ecosystem: string | null; states: FeedState[] }
+
+/** The independently installed background service (not the desktop monitor). */
+export interface ServiceStatus { kind: "windows_service" | "systemd"; installed?: boolean; running?: boolean; state?: string; pid?: number | null; error?: string }
+
+/** A remote endpoint enrolled with this collector. */
+export interface FleetDevice {
+  id: string; asset_id: string; hostname: string; os: string; status: "active" | "revoked";
+  enrolled_ms: number; last_seen_ms: number | null; events_received: number;
+  key_rotated_ms: number | null; revoked_ms: number | null; revoked_by: string | null;
+}
+
+/** Where a channel delivers, without revealing secrets. */
+export function channelTarget(c: ChannelRecord): string {
+  switch (c.config.kind) {
+    case "webhook": return `${c.config.display || "webhook"}${c.config.signed ? " (signed)" : ""}`;
+    case "email": return `${c.config.to.join(", ")} via ${c.config.host}:${c.config.port} (${c.config.security})`;
+    case "os": return "Operating-system notification while CodeTwin is open";
+  }
+}
+
 export const socApi = {
   overview: () => invoke<OverviewResponse>("soc_overview"),
   capabilities: () => invoke<{ privileged: boolean; os: string; capabilities: Capability[] }>("soc_capabilities"),
@@ -321,6 +367,20 @@ export const socApi = {
   applyRetention: () => invoke<Record<string, number>>("soc_apply_retention"),
   startDesktopMonitor: () => invoke<{ running: boolean; agent_id: string }>("soc_desktop_monitor_start"),
   stopDesktopMonitor: () => invoke<{ stopping: boolean }>("soc_desktop_monitor_stop"),
+  analystModelStatus: () => invoke<{ available: boolean; detail: string }>("soc_analyst_model_status"),
+  channels: () => invoke<ChannelRecord[]>("soc_channels"),
+  addChannel: (name: string, minSeverity: Severity, config: ChannelConfig, secret: ChannelSecret | null) =>
+    invoke<ChannelRecord>("soc_add_channel", { name, minSeverity, config, secret }),
+  updateChannel: (id: string, enabled: boolean, minSeverity: Severity) => invoke<ChannelRecord>("soc_update_channel", { id, enabled, minSeverity }),
+  removeChannel: (id: string) => invoke<void>("soc_remove_channel", { id }),
+  testChannel: (id: string) => invoke<{ delivered: boolean; error: string | null }>("soc_test_channel", { id }),
+  feedStates: () => invoke<FeedOverview>("soc_feed_states"),
+  refreshFeed: () => invoke<{ feed: { advisories_stored: number; packages_queried: number; vulnerability_ids: number }; correlation: { open_findings: number } }>("soc_refresh_feed"),
+  realtimeStatus: () => invoke<RealtimeStatus | null>("soc_realtime_status"),
+  serviceStatus: () => invoke<ServiceStatus>("soc_service_status"),
+  fleetDevices: () => invoke<{ devices: FleetDevice[]; audit: { at_ms: number; actor: string; action: string; device_id: string | null; detail: string }[] }>("soc_fleet_devices"),
+  fleetToken: (address: string, label: string, ttlMinutes: number) => invoke<{ token: string; fingerprint: string; expires_in_minutes: number }>("soc_fleet_token", { address, label, ttlMinutes }),
+  fleetRevoke: (id: string) => invoke<void>("soc_fleet_revoke", { id }),
 };
 
 export function severityRank(severity: string): number {

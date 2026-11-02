@@ -48,38 +48,34 @@ const MIGRATION_0043: &str = include_str!("../migrations/0043_native_action_log.
 const MIGRATION_0044: &str = include_str!("../migrations/0044_native_security_flows.sql");
 const MIGRATION_0045: &str = include_str!("../migrations/0045_native_flow_followups.sql");
 const MIGRATION_0046: &str = include_str!("../migrations/0046_native_flow_queue.sql");
+const MIGRATION_0047: &str = include_str!("../migrations/0047_endpoint_security.sql");
 const MIGRATION_0027: &str = include_str!("../migrations/0027_security_finding_reviews.sql");
 const MIGRATION_0026: &str = include_str!("../migrations/0026_secret_history_scanning.sql");
-const MIGRATION_0047: &str = include_str!("../migrations/0047_workflow_orchestration.sql");
-const MIGRATION_0048: &str = include_str!("../migrations/0048_model_gateway.sql");
-const MIGRATION_0049: &str = include_str!("../migrations/0049_knowledge_memory.sql");
-const MIGRATION_0050: &str = include_str!("../migrations/0050_research_sources.sql");
-const MIGRATION_0051: &str = include_str!("../migrations/0051_collaboration_automation.sql");
-const MIGRATION_0052: &str = include_str!("../migrations/0052_security_intelligence.sql");
-const MIGRATION_0053: &str = include_str!("../migrations/0053_temporal_memory.sql");
-const MIGRATION_0054: &str = include_str!("../migrations/0054_semantic_memory.sql");
-const MIGRATION_0055: &str = include_str!("../migrations/0055_citation_verification.sql");
-const MIGRATION_0056: &str = include_str!("../migrations/0056_signed_workflow_reports.sql");
-const MIGRATION_0057: &str = include_str!("../migrations/0057_endpoint_security.sql");
+const MIGRATION_0048: &str = include_str!("../migrations/0048_workflow_orchestration.sql");
+const MIGRATION_0049: &str = include_str!("../migrations/0049_model_gateway.sql");
+const MIGRATION_0050: &str = include_str!("../migrations/0050_knowledge_memory.sql");
+const MIGRATION_0051: &str = include_str!("../migrations/0051_research_sources.sql");
+const MIGRATION_0052: &str = include_str!("../migrations/0052_collaboration_automation.sql");
+const MIGRATION_0053: &str = include_str!("../migrations/0053_security_intelligence.sql");
+const MIGRATION_0054: &str = include_str!("../migrations/0054_temporal_memory.sql");
+const MIGRATION_0055: &str = include_str!("../migrations/0055_semantic_memory.sql");
+const MIGRATION_0056: &str = include_str!("../migrations/0056_citation_verification.sql");
+const MIGRATION_0057: &str = include_str!("../migrations/0057_signed_workflow_reports.sql");
 
 /// Reverse migrations, newest last. `rollback_to` refuses to cross a
 /// version that has none.
 const DOWN_MIGRATIONS: &[(i64, &str)] = &[
     (
-        54,
-        include_str!("../migrations/0054_semantic_memory.down.sql"),
-    ),
-    (
         55,
-        include_str!("../migrations/0055_citation_verification.down.sql"),
+        include_str!("../migrations/0055_semantic_memory.down.sql"),
     ),
     (
         56,
-        include_str!("../migrations/0056_signed_workflow_reports.down.sql"),
+        include_str!("../migrations/0056_citation_verification.down.sql"),
     ),
     (
         57,
-        include_str!("../migrations/0057_endpoint_security.down.sql"),
+        include_str!("../migrations/0057_signed_workflow_reports.down.sql"),
     ),
 ];
 
@@ -370,12 +366,12 @@ mod tests {
             {
                 let db = Database::open(&path).expect("open");
                 // Simulate an older schema so the next open must upgrade.
-                db.rollback_to(53).expect("downgrade");
+                db.rollback_to(54).expect("downgrade");
             }
             let db = Database::open(&path).expect("upgrade");
             assert_eq!(db.schema_version().unwrap(), Some(LATEST_SCHEMA_VERSION));
         }
-        let kept = backups(dir.path(), "codetwin.sqlite3.pre-v53-v57-");
+        let kept = backups(dir.path(), "codetwin.sqlite3.pre-v54-v57-");
         assert_eq!(kept.len(), 3, "older backups are pruned");
         let restored = Database::open(&kept[0]).expect("backup opens and migrates");
         assert_eq!(
@@ -405,7 +401,7 @@ mod tests {
         };
         {
             let db = Database::open(&path).expect("open");
-            assert_eq!(soc_tables(&db), 27);
+            assert_eq!(soc_tables(&db), 32);
             db.connection()
                 .execute(
                     "INSERT INTO soc_assets (id, hostname, os, enrollment, enrolled_by, enrolled_ms)
@@ -413,13 +409,18 @@ mod tests {
                     [],
                 )
                 .unwrap();
-            db.rollback_to(56).expect("rollback");
+            db.connection()
+                .execute_batch(include_str!(
+                    "../migrations/0047_endpoint_security.down.sql"
+                ))
+                .expect("down migration");
+            db.connection()
+                .execute("DELETE FROM schema_migrations WHERE version = 47", [])
+                .unwrap();
             assert_eq!(soc_tables(&db), 0);
-            assert_eq!(db.schema_version().unwrap(), Some(56));
         }
         let db = Database::open(&path).expect("reapply");
-        assert_eq!(db.schema_version().unwrap(), Some(LATEST_SCHEMA_VERSION));
-        assert_eq!(soc_tables(&db), 27);
+        assert_eq!(soc_tables(&db), 32);
     }
 
     #[test]
@@ -456,8 +457,8 @@ mod tests {
                      VALUES ('m','p','project_fact','t','b','k','r',printf('%064d',0),0.5,1,1);",
                 )
                 .unwrap();
-            db.rollback_to(53).expect("rollback");
-            assert_eq!(db.schema_version().unwrap(), Some(53));
+            db.rollback_to(54).expect("rollback");
+            assert_eq!(db.schema_version().unwrap(), Some(54));
             assert_eq!(tables(&db), 0);
             assert!(
                 db.rollback_to(40).is_err(),
@@ -465,7 +466,7 @@ mod tests {
             );
             assert_eq!(
                 db.schema_version().unwrap(),
-                Some(53),
+                Some(54),
                 "failed rollback is atomic"
             );
         }

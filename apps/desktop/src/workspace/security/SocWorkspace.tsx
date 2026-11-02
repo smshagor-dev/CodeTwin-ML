@@ -5,14 +5,18 @@ import {
   AlertEvidence,
   AlertTable,
   CapabilityList,
+  ChannelTable,
   EventInspector,
   EventTable,
+  FeedStatusTable,
   IncidentHistory,
   IncidentTable,
   IncidentTimeline,
   InvestigationView,
   MonitoringBanner,
   OverviewCards,
+  RealtimeStatusPanel,
+  ServiceStatusLine,
   SeverityBadge,
   SeverityBreakdown,
   TaskTable,
@@ -28,6 +32,10 @@ import {
   type AssetRecord,
   type AgentRecord,
   type Capability,
+  type ChannelConfig,
+  type ChannelRecord,
+  type FeedOverview,
+  type FleetDevice,
   type FimPath,
   type IncidentDetail,
   type IncidentRecord,
@@ -36,9 +44,11 @@ import {
   type NotificationRecord,
   type OverviewResponse,
   type PostureFinding,
+  type RealtimeStatus,
   type ResponseRecord,
   type RuleRecord,
   type SecurityEvent,
+  type ServiceStatus,
   type Severity,
   type TimeRange,
   type VulnObservation,
@@ -332,7 +342,49 @@ function EndpointsView({ overview, refresh }: { overview: OverviewResponse | nul
           )}
         </>
       )}
+      <RemoteEndpointsSection reloadAssets={() => run(load)}/>
     </>
+  );
+}
+
+/** Remote agents reporting to a collector that uses this database. */
+function RemoteEndpointsSection({ reloadAssets }: { reloadAssets: () => Promise<unknown> }) {
+  const { run, node } = useStatus();
+  const [data, setData] = useState<{ devices: FleetDevice[]; audit: { at_ms: number; actor: string; action: string; device_id: string | null; detail: string }[] } | null>(null);
+  const [address, setAddress] = useState("");
+  const [label, setLabel] = useState("");
+  const [token, setToken] = useState<string | null>(null);
+  const load = useCallback(async () => setData(await socApi.fleetDevices()), []);
+  useEffect(() => { void run(load); }, [load, run]);
+  return (
+    <Section title="Remote endpoints">
+      <p className="soc-muted">Remote machines report over TLS 1.3 to a collector started explicitly with <code>codetwin-agent fleet serve --bind HOST:PORT</code> on this database.
+        Each machine enrolls once with a single-use token (it pins this collector's certificate), then signs every request with its own key; revoked devices are refused immediately.</p>
+      {node}
+      <div className="soc-filters">
+        <label>Collector address agents will use<input value={address} onChange={(e) => setAddress(e.target.value)} placeholder="10.0.0.5:8443"/></label>
+        <label>Label<input value={label} onChange={(e) => setLabel(e.target.value)} placeholder="web-01"/></label>
+        <button className="ws-button ws-button-primary" disabled={!address.trim() || !label.trim()} onClick={() => void run(() => socApi.fleetToken(address.trim(), label.trim(), 60),
+          (t) => { setToken(t.token); return "Single-use token created; it expires in 60 minutes and is shown only now."; })}>Create enrollment token</button>
+      </div>
+      {token && <p className="soc-wrap">Run on the remote machine: <code>codetwin-agent fleet join {token}</code> <button className="ws-button ws-button-secondary" onClick={() => setToken(null)}>Hide</button></p>}
+      {!data || data.devices.length === 0 ? <p className="soc-muted">No remote devices enrolled.</p> : (
+        <table className="soc-table soc-compact">
+          <thead><tr><th>Device</th><th>Host</th><th>Status</th><th>Enrolled</th><th>Last seen</th><th>Events</th><th>Key rotated</th><th/></tr></thead>
+          <tbody>{data.devices.map((d) => (
+            <tr key={d.id}><td><code>{d.id}</code><br/><small>{d.asset_id}</small></td><td>{d.hostname} ({d.os})</td>
+              <td><span className={"soc-state soc-state-" + (d.status === "active" ? "resolved" : "open")}>{d.status}</span></td>
+              <td>{formatMs(d.enrolled_ms)}</td><td>{formatMs(d.last_seen_ms)}</td><td>{d.events_received}</td><td>{formatMs(d.key_rotated_ms)}</td>
+              <td>{d.status === "active" && <button className="ws-button ws-button-danger-ghost" onClick={() => void run(() => socApi.fleetRevoke(d.id), () => `${d.hostname} revoked.`).then(load).then(reloadAssets)}>Revoke</button>}</td></tr>
+          ))}</tbody>
+        </table>
+      )}
+      {data && data.audit.length > 0 && (
+        <details><summary>Enrollment and access audit ({data.audit.length})</summary>
+          <ul>{data.audit.map((a, i) => <li key={i}>{formatMs(a.at_ms)} <b>{a.action}</b> by {a.actor}: {a.detail}</li>)}</ul>
+        </details>
+      )}
+    </Section>
   );
 }
 
@@ -604,11 +656,13 @@ function FimView({ overview }: { overview: OverviewResponse | null }) {
   const [exclusions, setExclusions] = useState("");
   const [baseline, setBaseline] = useState<{ id: string; rows: Record<string, unknown>[] } | null>(null);
   const [changes, setChanges] = useState<SecurityEvent[]>([]);
+  const [realtime, setRealtime] = useState<RealtimeStatus | null>(null);
 
   const load = useCallback(async () => {
-    const [p, e] = await Promise.all([socApi.fimPaths(), socApi.events({ category: "file", limit: 100 })]);
+    const [p, e, r] = await Promise.all([socApi.fimPaths(), socApi.events({ category: "file", limit: 100 }), socApi.realtimeStatus()]);
     setPaths(p);
     setChanges(e);
+    setRealtime(r);
   }, []);
   useEffect(() => { void run(load); }, [load, run]);
   const task = overview?.tasks.find((t) => t.task === "fim");
@@ -618,7 +672,9 @@ function FimView({ overview }: { overview: OverviewResponse | null }) {
       <Section title="Monitored paths" actions={<button className="ws-button ws-button-primary" disabled={!overview?.local_asset_id || paths.length === 0}
         onClick={() => void run(() => socApi.runTask("fim"), (r) => r.ok ? "Scan completed." : `Scan failed: ${r.error}`).then(load)}>Scan now</button>}>
         <p className="soc-muted">Only the folders listed here are hashed and compared against their baseline. Whole drives are refused, symbolic links are recorded but never followed,
-          and each path is limited to 20,000 files and 64 MiB per hashed file. Change detection is by scan{task ? ` every ${task.interval_secs}s while monitoring runs; last scan ${formatMs(task.last_success_ms)}` : ""} — there is no kernel file watcher.</p>
+          and each path is limited to 20,000 files and 64 MiB per hashed file. While monitoring runs, changes are picked up in real time from the operating system
+          and every path is also rescanned{task ? ` every ${task.interval_secs}s (last scan ${formatMs(task.last_success_ms)})` : ""} to reconcile anything a watcher missed.</p>
+        <RealtimeStatusPanel status={realtime}/>
         {node}
         <div className="soc-filters">
           <label>Folder or file<input value={path} onChange={(e) => setPath(e.target.value)} placeholder="Absolute path"/></label>
@@ -667,16 +723,19 @@ function PostureView({ overview }: { overview: OverviewResponse | null }) {
   const [posture, setPosture] = useState<PostureFinding[]>([]);
   const [vulns, setVulns] = useState<{ observations: VulnObservation[]; advisories: number }>({ observations: [], advisories: 0 });
   const [includeFixed, setIncludeFixed] = useState(false);
+  const [feeds, setFeeds] = useState<FeedOverview | null>(null);
   const load = useCallback(async () => {
     if (!asset) return;
-    const [p, v] = await Promise.all([socApi.posture(asset), socApi.vulnerabilities(asset, includeFixed)]);
+    const [p, v, f] = await Promise.all([socApi.posture(asset), socApi.vulnerabilities(asset, includeFixed), socApi.feedStates()]);
     setPosture(p);
     setVulns(v);
+    setFeeds(f);
   }, [asset, includeFixed]);
   useEffect(() => { void run(load); }, [load, run]);
   if (!asset) return <p className="soc-muted">Enroll this machine first (Overview).</p>;
   const vulnTask = overview?.tasks.find((t) => t.task === "vulnerabilities");
-  const coverage = vulnTask?.last_summary?.coverage_note as string | undefined;
+  const summary = vulnTask?.last_summary as { coverage_note?: string; correlation?: { coverage_note?: string } } | null | undefined;
+  const coverage = summary?.correlation?.coverage_note ?? summary?.coverage_note;
   return (
     <>
       {node}
@@ -700,8 +759,21 @@ function PostureView({ overview }: { overview: OverviewResponse | null }) {
         }, (m) => m).then(load)}>Import advisory feed…</button>
         <button className="ws-button ws-button-primary" onClick={() => void run(() => socApi.runTask("vulnerabilities"), (r) => r.ok ? "Correlation completed." : `Failed: ${r.error}`).then(load)}>Re-assess</button>
       </>}>
-        <p className="soc-muted">{vulns.advisories} advisories imported. Matching is offline and version-aware against the collected software inventory. {coverage ?? ""}
+        <p className="soc-muted">{vulns.advisories} advisories cached. Matching is local and version-aware against the collected software inventory. {coverage ?? ""}
           {vulns.advisories === 0 && " Without advisory data, installed software is not assessed — this is not a clean result."}</p>
+        {feeds && (
+          <div className="soc-feed">
+            <FeedStatusTable feeds={feeds}/>
+            <div className="soc-filters">
+              <label className="soc-check"><input type="checkbox" checked={feeds.online_updates}
+                onChange={(e) => void run(() => socApi.setSetting("osv_online_updates", e.target.checked ? "true" : "false"),
+                  () => e.target.checked ? "Online updates enabled: installed package names and versions will be sent to OSV.dev." : "Online updates disabled.").then(load)}/>
+                {" "}Download advisories from OSV.dev (sends installed package names and versions to OSV.dev)</label>
+              <button className="ws-button ws-button-secondary" disabled={!feeds.online_updates || !feeds.ecosystem}
+                onClick={() => void run(() => socApi.refreshFeed(), (r) => `Queried ${r.feed.packages_queried} source packages; stored ${r.feed.advisories_stored} advisories; ${r.correlation.open_findings} open findings.`).then(load)}>Update advisories now</button>
+            </div>
+          </div>
+        )}
         {vulns.observations.length === 0 ? <p className="soc-muted">No vulnerability observations.</p> : (
           <table className="soc-table soc-compact"><thead><tr><th>Risk</th><th>Severity</th><th>Package</th><th>Advisory</th><th>CVE / CWE</th><th>Status</th><th>Evidence</th><th/></tr></thead>
             <tbody>{vulns.observations.map((v) => (
@@ -722,9 +794,11 @@ function AnalystView({ openIncident }: { openIncident: (id: string) => void }) {
   const { run, node } = useStatus();
   const [incidents, setIncidents] = useState<IncidentRecord[]>([]);
   const [selected, setSelected] = useState<string>("");
-  const [useModel, setUseModel] = useState(false);
   const [record, setRecord] = useState<InvestigationRecord | null>(null);
+  const [model, setModel] = useState<{ available: boolean; detail: string } | null>(null);
+  const [useModel, setUseModel] = useState(false);
   useEffect(() => { void run(async () => {
+    setModel(await socApi.analystModelStatus());
     const list = await socApi.incidents(null, null);
     setIncidents(list);
     setSelected((s) => s || list[0]?.id || "");
@@ -736,8 +810,9 @@ function AnalystView({ openIncident }: { openIncident: (id: string) => void }) {
   return (
     <Section title="Evidence-aware AI cybersecurity analyst">
       <p className="soc-muted">The analyst builds every statement from persisted events, detections, posture and vulnerability records and cites their ids.
-        With a configured local model it may add hypotheses; each must cite real evidence ids or it is rejected, and the model has no tools and cannot change any record.
-        Security evidence is never sent to a cloud provider from this view.</p>
+        Optionally, a model running on this machine (CODETWIN_MODEL_ENDPOINT on loopback) may add hypotheses; each must cite real evidence ids or it is rejected,
+        the model has no tools, and security evidence is never sent off this machine.</p>
+      {model && <p className={model.available ? "soc-ok" : "soc-muted"}>{model.available ? model.detail : `No local model: ${model.detail}`}</p>}
       <div className="soc-filters">
         <label>Incident
           <select value={selected} onChange={(e) => setSelected(e.target.value)}>
@@ -745,8 +820,8 @@ function AnalystView({ openIncident }: { openIncident: (id: string) => void }) {
             {incidents.map((i) => <option key={i.id} value={i.id}>[{i.severity}] {i.title} — {i.status}</option>)}
           </select>
         </label>
-        <label className="soc-check"><input type="checkbox" checked={useModel} onChange={(e) => setUseModel(e.target.checked)}/> Add local-model hypotheses</label>
-        <button className="ws-button ws-button-primary" disabled={!selected} onClick={() => void run(() => socApi.investigate(selected, useModel), (r) => `Investigation ${r.id} stored${r.rejected_claims ? `; ${r.rejected_claims} unsupported model claim(s) rejected` : ""}.`).then((r) => r && setRecord(r))}>Investigate</button>
+        <label className="soc-check"><input type="checkbox" disabled={!model?.available} checked={useModel && Boolean(model?.available)} onChange={(e) => setUseModel(e.target.checked)}/> Add local-model hypotheses</label>
+        <button className="ws-button ws-button-primary" disabled={!selected} onClick={() => void run(() => socApi.investigate(selected, useModel && Boolean(model?.available)), (r) => `Investigation ${r.id} stored${r.rejected_claims ? `; ${r.rejected_claims} unsupported model claim(s) rejected` : ""}.`).then((r) => r && setRecord(r))}>Investigate</button>
         {selected && <button className="ws-button ws-button-secondary" onClick={() => openIncident(selected)}>Open incident</button>}
       </div>
       {node}
@@ -852,10 +927,14 @@ function MonitoringView({ overview, refresh }: { overview: OverviewResponse | nu
   const [settings, setSettings] = useState<Record<string, string>>({});
   const [notifications, setNotifications] = useState<NotificationRecord[]>([]);
   const [edit, setEdit] = useState<Record<string, string>>({});
+  const [service, setService] = useState<ServiceStatus | null>(null);
+  const [channels, setChannels] = useState<ChannelRecord[]>([]);
   const load = useCallback(async () => {
-    const [s, n] = await Promise.all([socApi.settings(), socApi.notifications(true)]);
+    const [s, n, c, svc] = await Promise.all([socApi.settings(), socApi.notifications(true), socApi.channels(), socApi.serviceStatus()]);
     setSettings(s);
     setNotifications(n);
+    setChannels(c);
+    setService(svc);
   }, []);
   useEffect(() => { void run(load); }, [load, run]);
   if (!overview) return <p className="soc-muted">Loading…</p>;
@@ -867,9 +946,10 @@ function MonitoringView({ overview, refresh }: { overview: OverviewResponse | nu
         : <button className="ws-button ws-button-primary" onClick={() => void run(() => socApi.startDesktopMonitor(), () => "Desktop monitoring started; it stops when CodeTwin closes.").then(refresh)}>Start monitoring while open</button>)}>
         <MonitoringBanner data={overview}/>
         {node}
-        <p className="soc-muted">For monitoring that continues when this window is closed, install the background agent as administrator:
-          run <code>codetwin-agent enroll</code>, then <code>codetwin-agent service-unit</code> and apply the printed systemd unit or scheduled task.
-          The agent never elevates itself and reports its rights here.</p>
+        <ServiceStatusLine status={service}/>
+        <p className="soc-muted">For monitoring that continues when this window is closed, install the background agent from an administrator prompt:
+          on Windows <code>codetwin-agent service install</code> (shows the plan) then <code>codetwin-agent service install --confirm</code>;
+          on Linux apply the unit printed by <code>codetwin-agent service-unit</code>. The agent never elevates itself and reports its rights here.</p>
         <TaskTable tasks={overview.tasks} actions={(task) => {
           const t = overview.tasks.find((x) => x.task === task)!;
           return (
@@ -899,8 +979,9 @@ function MonitoringView({ overview, refresh }: { overview: OverviewResponse | nu
           <button className="ws-button ws-button-secondary" onClick={() => void run(() => socApi.applyRetention(), (r) => `Retention applied: ${r.events_deleted} events, ${r.alerts_deleted} alerts, ${r.notifications_deleted} notifications removed. Events referenced by alerts are kept.`)}>Apply retention now</button>
         </div>
       </Section>
+      <ChannelsSection channels={channels} reload={load}/>
       <Section title="Notification delivery history">
-        <p className="soc-muted">Delivered in-app and as window toasts. Operating-system notifications, email and webhooks are not implemented.</p>
+        <p className="soc-muted">Every incident and escalation is recorded here; each channel delivers those at or above its own severity, with up to three attempts.</p>
         {notifications.length === 0 ? <p className="soc-muted">No notifications.</p> : (
           <table className="soc-table soc-compact"><thead><tr><th>Created</th><th>Severity</th><th>Title</th><th>Deliveries</th><th>Acknowledged</th></tr></thead>
             <tbody>{notifications.map((n) => (
@@ -911,5 +992,65 @@ function MonitoringView({ overview, refresh }: { overview: OverviewResponse | nu
         )}
       </Section>
     </>
+  );
+}
+
+const EMPTY_CHANNEL = { name: "", kind: "webhook", severity: "high", url: "", signingKey: "", env: "", host: "", port: "587", security: "starttls", from: "", to: "", username: "", password: "" };
+
+/** Add, test, enable and remove delivery channels. Secrets go straight to the
+ *  backend, which stores them in the OS credential store; they are never shown again. */
+function ChannelsSection({ channels, reload }: { channels: ChannelRecord[]; reload: () => Promise<void> }) {
+  const { run, node } = useStatus();
+  const [f, setF] = useState(EMPTY_CHANNEL);
+  const set = (k: keyof typeof EMPTY_CHANNEL) => (e: { target: { value: string } }) => setF({ ...f, [k]: e.target.value });
+  const add = () => {
+    let config: ChannelConfig;
+    let secret: { value?: string; signing_key?: string; env?: string } | null = null;
+    if (f.kind === "webhook") {
+      config = { kind: "webhook" };
+      secret = f.env ? { env: f.env } : { value: f.url, signing_key: f.signingKey || undefined };
+    } else if (f.kind === "email") {
+      config = { kind: "email", host: f.host, port: Number(f.port), security: f.security as "starttls" | "tls" | "none", from: f.from,
+        to: f.to.split(",").map((t) => t.trim()).filter(Boolean), username: f.username || null };
+      secret = f.env ? { env: f.env } : f.password ? { value: f.password } : null;
+    } else {
+      config = { kind: "os" };
+    }
+    return socApi.addChannel(f.name, f.severity as Severity, config, secret);
+  };
+  return (
+    <Section title="Alert delivery channels">
+      <p className="soc-muted">Webhooks must use HTTPS and can be signed (HMAC-SHA256 header <code>X-CodeTwin-Signature</code>); email uses SMTP with TLS.
+        Webhook URLs, signing keys and SMTP passwords are kept in the operating system's credential store (or read from a <code>CODETWIN_SOC_*</code> environment variable for a headless agent), never in the database or logs.
+        Operating-system notifications are shown by this app while it is open.</p>
+      {node}
+      <ChannelTable channels={channels} actions={(c) => (
+        <span className="soc-actions">
+          <button className="ws-button ws-button-secondary" onClick={() => void run(() => socApi.testChannel(c.id), (r) => r.delivered ? `Test delivered via ${c.name}.` : `Test failed: ${r.error}`).then(reload)}>Send test</button>
+          <button className="ws-button ws-button-secondary" onClick={() => void run(() => socApi.updateChannel(c.id, !c.enabled, c.min_severity)).then(reload)}>{c.enabled ? "Disable" : "Enable"}</button>
+          <button className="ws-button ws-button-danger-ghost" onClick={() => void run(() => socApi.removeChannel(c.id), () => `${c.name} removed with its stored secret.`).then(reload)}>Remove</button>
+        </span>
+      )}/>
+      <div className="soc-filters">
+        <label>Name<input value={f.name} onChange={set("name")}/></label>
+        <label>Type<select value={f.kind} onChange={set("kind")}><option value="webhook">Webhook</option><option value="email">Email</option><option value="os">OS notification</option></select></label>
+        <label>From severity<select value={f.severity} onChange={set("severity")}>{SEVERITIES.map((s) => <option key={s}>{s}</option>)}</select></label>
+        {f.kind === "webhook" && <>
+          <label>HTTPS URL<input type="password" autoComplete="off" value={f.url} onChange={set("url")} placeholder="https://…"/></label>
+          <label>Signing key (optional, 16+ chars)<input type="password" autoComplete="off" value={f.signingKey} onChange={set("signingKey")}/></label>
+        </>}
+        {f.kind === "email" && <>
+          <label>SMTP host<input value={f.host} onChange={set("host")}/></label>
+          <label>Port<input type="number" className="soc-narrow" value={f.port} onChange={set("port")}/></label>
+          <label>Security<select value={f.security} onChange={set("security")}><option value="starttls">STARTTLS</option><option value="tls">TLS</option><option value="none">none (local relay only)</option></select></label>
+          <label>From<input value={f.from} onChange={set("from")}/></label>
+          <label>To (comma separated)<input value={f.to} onChange={set("to")}/></label>
+          <label>Username (optional)<input value={f.username} onChange={set("username")}/></label>
+          <label>Password<input type="password" autoComplete="off" value={f.password} onChange={set("password")}/></label>
+        </>}
+        {f.kind !== "os" && <label>…or secret from environment variable<input value={f.env} onChange={set("env")} placeholder="CODETWIN_SOC_…"/></label>}
+        <button className="ws-button ws-button-primary" disabled={!f.name.trim()} onClick={() => void run(add, (c) => `Channel ${c.name} added.`).then((c) => { if (c) setF(EMPTY_CHANNEL); return reload(); })}>Add channel</button>
+      </div>
+    </Section>
   );
 }

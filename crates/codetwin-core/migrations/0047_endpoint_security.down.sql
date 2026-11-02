@@ -1,6 +1,13 @@
--- Reverts 0057.
+-- Reverts 0047.
 DROP TABLE soc_settings;
 DROP TABLE soc_monitor_state;
+DROP TRIGGER soc_fleet_audit_no_delete;
+DROP TRIGGER soc_fleet_audit_append_only;
+DROP TABLE soc_fleet_audit;
+DROP TABLE soc_fleet_devices;
+DROP TABLE soc_fleet_tokens;
+DROP TABLE soc_feed_state;
+DROP TABLE soc_notification_channels;
 DROP TABLE soc_notification_deliveries;
 DROP TABLE soc_notifications;
 DROP TRIGGER soc_response_audit_append_only;
