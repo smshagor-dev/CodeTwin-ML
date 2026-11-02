@@ -16,6 +16,12 @@ concurrency:
 
 jobs:
   rust:
+    env:
+      # Keep workspace linking within hosted-runner memory and disk budgets.
+      CARGO_BUILD_JOBS: "2"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
     runs-on: ubuntu-latest
     # Linux Tauri dependency installation can exhaust the previous 30-minute limit
     # before Rust checks begin; keep a finite budget for the full verification job.
