@@ -273,7 +273,7 @@ pub fn p22_start(
             let contexts=request.contract.as_ref().map(|a|a.identities.clone()).unwrap_or_default();
             let mut report=browser::explore_identities(&request.browser,&runtime,&contexts,&id,job.cancel.clone(),&mut |e|event(&db,&app,&id,if e.kind=="terminal"{"browser_terminal"}else{&e.kind},&e.data))?;
             AutonomousStore(&db).transition(&id,"running","running",None,Some(&json!({"browser":report})),None,adversarial::now_ms())?;
-            if report.status!="completed" {
+            if !["completed","partial"].contains(&report.status.as_str()) {
                 AutonomousStore(&db).transition(&id,"running",&report.status,None,Some(&json!({"browser":report})),None,adversarial::now_ms())?;forget(&id);return Ok(())
             }
             if let Some(mut assessment)=request.contract {
@@ -294,7 +294,7 @@ pub fn p22_start(
                 let mut plan_json=serde_json::to_value(stored).map_err(|e|e.to_string())?;
                 browser::sanitize_evidence(&mut plan_json,&assessment.identities.iter().map(|i|i.auth.clone()).collect::<Vec<_>>());
                 let combined=json!({"browser":report,"remaining_budget":phase_budget,"hypotheses_require_confirmation":true});
-                if plan.tests.is_empty(){AutonomousStore(&db).transition(&id,"running","completed",Some(&plan_json),Some(&combined),None,adversarial::now_ms())?;forget(&id);}else{
+                if plan.tests.is_empty(){AutonomousStore(&db).transition(&id,"running",&report.status,Some(&plan_json),Some(&combined),None,adversarial::now_ms())?;forget(&id);}else{
                     let mut pending=job.pending.lock().map_err(|_|"contract registry unavailable")?;
                     if job.cancel.load(Ordering::SeqCst){AutonomousStore(&db).transition(&id,"running","cancelled",Some(&plan_json),Some(&combined),None,adversarial::now_ms())?;forget(&id);return Ok(())}
                     *pending=Some((assessment,plan));
@@ -312,7 +312,7 @@ pub fn p22_start(
                 let mut routes:Vec<_>=scan.endpoints.iter().map(|e|json!({"method":e.method,"url":e.url,"sources":[e.source],"classifications":[if e.status_code.is_some(){"confirmed_observable"}else{"unverified"}],"observed_status":e.status_code})).collect();
                 routes.extend(navigation_routes(&report).into_iter().map(|r|serde_json::to_value(r).unwrap_or(Value::Null)));
                 let mut plan=json!({"digest":"", "created_ms":adversarial::now_ms(),"routes":routes,"workflows":[],"tests":[],"coverage":{"browser_observed":report.observations.len(),"passive_requests":scan.requests_performed},"uncertainty":report.uncertainty});browser::sanitize_evidence(&mut plan,&[]);
-                AutonomousStore(&db).transition(&id,"running","completed",Some(&plan),Some(&json!({"browser":report,"scanner":{"findings":safe_findings,"requests_performed":scan.requests_performed},"unverified":"No owner authorization matrix or business invariants supplied; observed role/workflow hypotheses are not verified security findings"})),None,adversarial::now_ms())?;forget(&id);
+                AutonomousStore(&db).transition(&id,"running",&report.status,Some(&plan),Some(&json!({"browser":report,"scanner":{"findings":safe_findings,"requests_performed":scan.requests_performed},"unverified":"No owner authorization matrix or business invariants supplied; observed role/workflow hypotheses are not verified security findings"})),None,adversarial::now_ms())?;forget(&id);
             }
             Ok(())
         }));
@@ -381,7 +381,8 @@ pub fn p22_approve(
                 AutonomousStore(&db).transition(&id,"testing","testing",None,Some(&saved),None,adversarial::now_ms())
             })?;
             let mut saved=AutonomousStore(&db).get(&id)?.and_then(|s|s.report).unwrap_or(json!({}));saved["tests"]=serde_json::to_value(&report).map_err(|e|e.to_string())?;
-            AutonomousStore(&db).transition(&id,"testing",&report.status,None,Some(&saved),None,adversarial::now_ms())?;event(&db,&app,&id,"completed",&json!({"status":report.status,"findings_confirmed":report.findings.len()}))?;Ok(())
+            let terminal=if report.status=="completed"&&saved.pointer("/browser/status").and_then(Value::as_str)==Some("partial"){"partial"}else{&report.status};
+            AutonomousStore(&db).transition(&id,"testing",terminal,None,Some(&saved),None,adversarial::now_ms())?;event(&db,&app,&id,"completed",&json!({"status":terminal,"findings_confirmed":report.findings.len()}))?;Ok(())
         }));
         if !matches!(outcome,Ok(Ok(()))) {let terminal=if job.cancel.load(Ordering::SeqCst){"cancelled"}else{"failed"};let _=AutonomousStore(&db).transition(&id,"testing",terminal,None,None,Some("Adversarial test worker failed; partial evidence retained"),adversarial::now_ms());}forget(&id);
     });
