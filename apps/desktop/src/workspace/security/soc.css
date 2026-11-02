@@ -33,6 +33,12 @@
 .soc-table tbody tr:hover { background: var(--ws-surface-soft); }
 .soc-table tbody tr.selected { background: color-mix(in srgb, var(--ws-primary) 12%, transparent); }
 .soc-compact td, .soc-compact th { padding: 4px 6px; }
+/* Narrow windows: wide tables scroll inside themselves, never the page. */
+@media (max-width: 720px) {
+  .soc-table { display: block; max-width: 100%; overflow-x: auto; }
+  .soc-split > div, .soc-grid > div { min-width: 0; }
+  .soc-filters label, .soc-filters select, .soc-filters input { max-width: 100%; }
+}
 .soc-wrap { word-break: break-word; overflow-wrap: anywhere; }
 .soc-muted { color: var(--ws-muted); font-size: 12.5px; }
 .soc-error { color: var(--ws-danger); font-size: 12.5px; }

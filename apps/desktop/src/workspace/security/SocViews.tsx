@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 
 import {
+  channelTarget,
   formatAgo,
   formatMs,
   monitoringStatus,
@@ -8,12 +9,16 @@ import {
   sumCounts,
   type AlertRecord,
   type Capability,
+  type ChannelRecord,
   type Claim,
+  type FeedOverview,
   type IncidentDetail,
   type IncidentRecord,
   type InvestigationRecord,
   type OverviewResponse,
+  type RealtimeStatus,
   type SecurityEvent,
+  type ServiceStatus,
   type Severity,
 } from "./socApi";
 
@@ -276,5 +281,68 @@ export function TaskTable({ tasks, now, actions }: { tasks: OverviewResponse["ta
         ))}
       </tbody>
     </table>
+  );
+}
+
+/** Real-time FIM watcher state, or why there is none. */
+export function RealtimeStatusPanel({ status, now }: { status: RealtimeStatus | null; now?: number }) {
+  if (!status) {
+    return <p className="soc-muted">Real-time file monitoring has not run yet. It starts with desktop monitoring or the background agent; until then, changes are found by periodic scans.</p>;
+  }
+  const fresh = (now ?? Date.now()) - status.updated_ms < 5 * 60_000;
+  return (
+    <div className="soc-realtime" role="status">
+      <p><strong>Real-time file monitoring</strong> — {fresh ? "active" : `last active ${formatAgo(status.updated_ms, now)}`} ({status.owner}).
+        {" "}{status.changes} change(s) in {status.batches} batch(es); {status.overflows} overflow(s) reconciled by full scan; last change {formatAgo(status.last_change_ms, now)}.</p>
+      <p className="soc-muted">Watching: {status.watching.length ? status.watching.join(", ") : "nothing"}{status.unwatchable.length ? `. Not watchable (scanned periodically instead): ${status.unwatchable.join(", ")}` : ""}.</p>
+      {status.errors.length > 0 && <p className="soc-error">Watcher errors: {status.errors.slice(-3).join("; ")}</p>}
+    </div>
+  );
+}
+
+/** The independently installed background service, never the desktop monitor. */
+export function ServiceStatusLine({ status }: { status: ServiceStatus | null }) {
+  if (!status) return <p className="soc-muted">Checking background service…</p>;
+  const name = status.kind === "windows_service" ? "Windows service CodeTwinEndpointAgent" : "systemd unit codetwin-agent";
+  const text = status.error && !status.installed ? `could not be queried (${status.error})`
+    : !status.installed ? "is not installed"
+    : status.running ? `is running${status.pid ? ` (pid ${status.pid})` : ""}` : `is installed but ${status.state ?? "not running"}`;
+  return <p className={status.running ? "soc-ok" : "soc-muted"} role="status">Background agent: {name} {text}.</p>;
+}
+
+export function ChannelTable({ channels, actions }: { channels: ChannelRecord[]; actions?: (c: ChannelRecord) => ReactNode }) {
+  if (channels.length === 0) return <p className="soc-muted">No delivery channels. Notifications are shown in the app only.</p>;
+  return (
+    <table className="soc-table soc-compact">
+      <thead><tr><th>Channel</th><th>Type</th><th>Delivers to</th><th>From severity</th><th>Secret</th><th>Enabled</th>{actions && <th/>}</tr></thead>
+      <tbody>{channels.map((c) => (
+        <tr key={c.id}>
+          <td>{c.name}</td><td>{c.config.kind}</td><td className="soc-wrap">{channelTarget(c)}</td><td><SeverityBadge severity={c.min_severity}/></td>
+          <td>{!c.has_secret ? "none" : c.secret_source === "os_credential_store" ? "OS credential store" : <code>{c.secret_source}</code>}</td>
+          <td>{c.enabled ? "yes" : "no"}</td>
+          {actions && <td>{actions(c)}</td>}
+        </tr>
+      ))}</tbody>
+    </table>
+  );
+}
+
+export function FeedStatusTable({ feeds, now }: { feeds: FeedOverview; now?: number }) {
+  return (
+    <div>
+      <p className="soc-muted">Online advisory updates are {feeds.online_updates ? "enabled" : "disabled"}.
+        {" "}{feeds.ecosystem ? `This system maps to OSV ecosystem ${feeds.ecosystem}.` : "No OSV distribution ecosystem is available for this operating system; installed software is not assessed from online feeds."}</p>
+      {feeds.states.length > 0 && (
+        <table className="soc-table soc-compact">
+          <thead><tr><th>Source</th><th>Last success</th><th>Freshness</th><th>Packages queried</th><th>Advisories</th><th>Last error</th><th>Digest</th></tr></thead>
+          <tbody>{feeds.states.map((f) => (
+            <tr key={f.source}><td>{f.source}<br/><small>{f.endpoint}</small></td><td>{formatAgo(f.last_success_ms, now)}</td>
+              <td>{f.stale ? <span className="soc-state soc-state-open">stale</span> : <span className="soc-state soc-state-resolved">fresh</span>}</td>
+              <td>{f.packages_queried}</td><td>{f.advisories}</td><td className="soc-wrap">{f.last_error ?? "—"}</td>
+              <td><code>{f.content_sha256 ? f.content_sha256.slice(0, 12) + "…" : "—"}</code></td></tr>
+          ))}</tbody>
+        </table>
+      )}
+    </div>
   );
 }
