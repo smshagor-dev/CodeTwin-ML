@@ -21,6 +21,7 @@ describe("workspace routing", () => {
       "support",
       "workflows",
       "adversarial",
+      "autonomous-pentest",
     ]);
   });
 
