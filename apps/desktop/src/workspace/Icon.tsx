@@ -5,7 +5,8 @@ export type IconName =
   | "testing" | "deploy" | "integrations" | "settings" | "docs" | "support"
   | "search" | "bell" | "sun" | "moon" | "chevron" | "plus" | "folder"
   | "scan" | "more" | "refresh" | "trash" | "check" | "warning" | "activity"
-  | "file" | "function" | "class" | "interface" | "close" | "external" | "user";
+  | "file" | "function" | "class" | "interface" | "close" | "external" | "user"
+  | "collapse-left" | "collapse-right";
 
 const common: SVGProps<SVGSVGElement> = {
   viewBox: "0 0 24 24",
@@ -38,6 +39,8 @@ function shape(name: IconName): ReactNode {
     case "sun": return <><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M19.1 4.9l-1.4 1.4M6.3 17.7l-1.4 1.4"/></>;
     case "moon": return <path d="M20 15.2A8 8 0 0 1 8.8 4a8.5 8.5 0 1 0 11.2 11.2z"/>;
     case "chevron": return <path d="m9 6 6 6-6 6"/>;
+    case "collapse-left": return <><rect x="3.5" y="3.5" width="17" height="17" rx="4"/><path d="m13.5 8-3.6 3.6a.6.6 0 0 0 0 .8l3.6 3.6"/></>;
+    case "collapse-right": return <><rect x="3.5" y="3.5" width="17" height="17" rx="4"/><path d="m10.5 8 3.6 3.6a.6.6 0 0 1 0 .8L10.5 16"/></>;
     case "plus": return <path d="M12 5v14M5 12h14"/>;
     case "more": return <><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></>;
     case "refresh": return <><path d="M20 7v5h-5"/><path d="M19 12a7 7 0 1 0-2 5"/></>;

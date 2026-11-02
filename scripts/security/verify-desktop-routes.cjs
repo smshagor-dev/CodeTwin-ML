@@ -29,6 +29,7 @@ const routes = ['engineering', 'web-security', 'database', 'runtime', 'qa', 'ml'
     page.on('request', request => requests.push(request.url()));
     await page.route('**/*', route => route.request().url().startsWith(`${origin}/`) ? route.continue() : route.abort());
     await page.addInitScript(() => {
+      window.isTauri = true;
       window.__TAURI_INTERNALS__ = { invoke: async command => {
         if (command === 'get_app_preferences') return { display_name: 'Local Developer', theme: 'light', auto_run_security_on_import: false, auto_discover_tests_on_import: false };
         if (command === 'dataset_benchmark_status') return { datasets_root: '', root_exists: false, datasets: [] };

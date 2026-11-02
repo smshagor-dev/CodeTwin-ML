@@ -1,4 +1,3 @@
-use crate::data_dir::DataDirExt;
 use std::{
     fs,
     io::Read,
@@ -56,7 +55,7 @@ fn hash_trusted_toolchain(value: &str) -> Result<String, String> {
 fn open_database(app: &tauri::AppHandle) -> Result<Database, String> {
     let app_data_dir = app
         .path()
-        .codetwin_data_dir()
+        .app_data_dir()
         .map_err(|error| error.to_string())?;
     std::fs::create_dir_all(&app_data_dir).map_err(|error| error.to_string())?;
     Database::open(app_data_dir.join("codetwin.sqlite3")).map_err(|error| error.to_string())

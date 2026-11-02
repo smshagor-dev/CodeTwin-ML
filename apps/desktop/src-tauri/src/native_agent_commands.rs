@@ -1,4 +1,3 @@
-use crate::data_dir::DataDirExt;
 use codetwin_core::{
     native_action_log::{ActionReceipt, NativeActionLog},
     native_agent_handoffs::{AgentHandoff, AgentHandoffs, AgentVerification},
@@ -21,7 +20,7 @@ use crate::{reserve_assessment, AppState};
 fn open_db(app: &tauri::AppHandle) -> Result<Database, String> {
     let dir = app
         .path()
-        .codetwin_data_dir()
+        .app_data_dir()
         .map_err(|error| error.to_string())?;
     std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
     Database::open(dir.join("codetwin.sqlite3")).map_err(|error| error.to_string())

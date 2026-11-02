@@ -1,4 +1,3 @@
-use crate::data_dir::DataDirExt;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use codetwin_core::{
@@ -20,7 +19,7 @@ impl Drop for RunGuard {
 fn open_db(app: &tauri::AppHandle) -> Result<Database, String> {
     let dir = app
         .path()
-        .codetwin_data_dir()
+        .app_data_dir()
         .map_err(|error| error.to_string())?;
     std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
     Database::open(dir.join("codetwin.sqlite3")).map_err(|error| error.to_string())
