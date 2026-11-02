@@ -213,3 +213,36 @@ fn online_updates_are_opt_in_and_distribution_aware() {
     );
     assert_eq!(feeds::distro_ecosystem("ID=arch\n"), None);
 }
+
+/// Live check against the real OSV.dev API with a synthetic inventory (no
+/// data from this machine). Network-dependent, so ignored by default:
+/// `cargo test -p endpoint-security --test advisory_feed -- --ignored`.
+#[test]
+#[ignore]
+fn live_osv_reports_known_ubuntu_openssl_advisories() {
+    let db = Database::open_in_memory().unwrap();
+    let synthetic = "Package: libssl3\nStatus: install ok installed\nSource: openssl\nVersion: 3.0.2-0ubuntu1\n";
+    let soc = setup(&db, synthetic);
+    let report = feeds::refresh_osv(
+        &soc,
+        ASSET,
+        &OsvClient::official().unwrap(),
+        "Ubuntu:22.04:LTS",
+    )
+    .unwrap();
+    assert!(
+        report.vulnerability_ids > 0 && report.advisories_stored > 0,
+        "{report:?}"
+    );
+    let corr = vuln::correlate(&soc, ASSET).unwrap();
+    assert!(corr.open_findings > 0, "{corr:?}");
+    let state = &feeds::states(&soc).unwrap()[0];
+    assert_eq!(state.endpoint, "https://api.osv.dev");
+    println!(
+        "live OSV: {} ids, {} advisories stored, {} open findings, digest {}",
+        report.vulnerability_ids,
+        report.advisories_stored,
+        corr.open_findings,
+        report.content_sha256
+    );
+}
