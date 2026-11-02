@@ -12,7 +12,9 @@ let config,
   closing,
   stopped = false,
   serial = 0,
-  requests = 0;
+  requests = 0,
+  activeRoutes = 0,
+  lastNetworkActivity = 0;
 const emit = (type, data = {}) =>
   process.stdout.write(JSON.stringify({ version: 1, type, ...data }) + "\n");
 const digest = (s) => createHash("sha256").update(s).digest("hex");
@@ -107,6 +109,17 @@ function upstream(request) {
     emit("request", { id, url: request.url(), method: request.method() });
   });
 }
+// A click may start a rate-limited burst of API calls before updating the DOM.
+// Inspect the next state only after traffic settles, with a finite wait for
+// polling pages. A fixed delay can miss multi-step SPA controls entirely.
+async function settle(page) {
+  const deadline = Date.now() + 5000;
+  while (!stopped && Date.now() < deadline) {
+    if (!activeRoutes && !pending.size && Date.now() - lastNetworkActivity >= 500)
+      return;
+    await page.waitForTimeout(100);
+  }
+}
 async function run(c) {
   config = c;
   if (
@@ -155,6 +168,8 @@ async function run(c) {
   });
   await context.routeWebSocket("**/*", (socket) => socket.close());
   await context.route("**/*", async (route) => {
+    activeRoutes++;
+    lastNetworkActivity = Date.now();
     const req = route.request(),
       start = Date.now();
     try {
@@ -203,6 +218,9 @@ async function run(c) {
       });
     } catch {
       await route.abort().catch(() => {});
+    } finally {
+      activeRoutes--;
+      lastNetworkActivity = Date.now();
     }
   });
   context.on("page", (p) => {
@@ -237,7 +255,7 @@ async function run(c) {
         waitUntil: "domcontentloaded",
         timeout: 12000,
       });
-      await page.waitForTimeout(300);
+      await settle(page);
     } catch {
       emit("navigation_failed", { url: location(target) });
       continue;
@@ -340,7 +358,7 @@ async function run(c) {
           .locator("a[href],button,[role=button],input,select,textarea,form")
           .nth(candidate.index)
           .click({ timeout: 1500, noWaitAfter: true });
-        await page.waitForTimeout(350);
+        await settle(page);
       } catch {
         emit("action_skipped", {
           reason: "element unavailable or navigation failed",
@@ -365,7 +383,9 @@ lines.on("line", (line) => {
     const message = JSON.parse(line);
     if (message.type === "start" && !config) {
       config = message;
-      run(message).catch(() => close(stopped ? "cancelled" : "failed"));
+      run(message).catch(() => close(
+        browser && !browser.isConnected() ? "interrupted" : stopped ? "cancelled" : "failed",
+      ));
     } else if (message.type === "response") {
       const p = pending.get(message.id);
       pending.delete(message.id);

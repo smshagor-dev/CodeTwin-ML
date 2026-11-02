@@ -364,7 +364,7 @@ fn browser_cancellation_and_real_browser_disconnect_are_truthful() {
     } else {
         root().join("node_modules/playwright-core")
     };
-    std::fs::write(&wrapper,format!("const p=require({});const launch=p.chromium.launch.bind(p.chromium);p.chromium.launch=async options=>{{const browser=await launch(options);setTimeout(()=>browser.close(),300);return browser;}};require({});",serde_json::to_string(&package.to_string_lossy()).unwrap(),serde_json::to_string(&engine.to_string_lossy()).unwrap())).unwrap();
+    std::fs::write(&wrapper,format!("const p=require({});const launch=p.chromium.launch.bind(p.chromium);p.chromium.launch=async options=>{{const browser=await launch(options);const makeContext=browser.newContext.bind(browser);browser.newContext=async settings=>{{const context=await makeContext(settings);context.once(\"page\",()=>setTimeout(()=>browser.close(),300));return context;}};return browser;}};require({});",serde_json::to_string(&package.to_string_lossy()).unwrap(),serde_json::to_string(&engine.to_string_lossy()).unwrap())).unwrap();
     let mut rt = runtime();
     rt.engine = wrapper;
     let crashed = browser::explore(
