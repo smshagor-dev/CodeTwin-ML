@@ -257,6 +257,10 @@ async function run(c) {
       });
       await settle(page);
     } catch {
+      if (page.isClosed() || !browser.isConnected()) {
+        await close("interrupted");
+        return;
+      }
       emit("navigation_failed", { url: location(target) });
       continue;
     }
@@ -360,6 +364,10 @@ async function run(c) {
           .click({ timeout: 1500, noWaitAfter: true });
         await settle(page);
       } catch {
+        if (page.isClosed() || !browser.isConnected()) {
+          await close("interrupted");
+          return;
+        }
         emit("action_skipped", {
           reason: "element unavailable or navigation failed",
         });
