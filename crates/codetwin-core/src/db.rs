@@ -77,10 +77,14 @@ const DOWN_MIGRATIONS: &[(i64, &str)] = &[
         57,
         include_str!("../migrations/0057_signed_workflow_reports.down.sql"),
     ),
+    (
+        58,
+        include_str!("../migrations/0058_adversarial_web_security.down.sql"),
+    ),
 ];
 
 /// Highest schema version this build applies.
-pub const LATEST_SCHEMA_VERSION: i64 = 57;
+pub const LATEST_SCHEMA_VERSION: i64 = 58;
 /// Pre-migration backups retained next to the database file.
 const MIGRATION_BACKUPS_KEPT: usize = 3;
 
@@ -297,6 +301,10 @@ impl Database {
         self.apply_migration(55, MIGRATION_0055)?;
         self.apply_migration(56, MIGRATION_0056)?;
         self.apply_migration(57, MIGRATION_0057)?;
+        self.apply_migration(
+            58,
+            include_str!("../migrations/0058_adversarial_web_security.sql"),
+        )?;
         Ok(())
     }
 
@@ -371,7 +379,10 @@ mod tests {
             let db = Database::open(&path).expect("upgrade");
             assert_eq!(db.schema_version().unwrap(), Some(LATEST_SCHEMA_VERSION));
         }
-        let kept = backups(dir.path(), "codetwin.sqlite3.pre-v54-v57-");
+        let kept = backups(
+            dir.path(),
+            &format!("codetwin.sqlite3.pre-v54-v{LATEST_SCHEMA_VERSION}-"),
+        );
         assert_eq!(kept.len(), 3, "older backups are pruned");
         let restored = Database::open(&kept[0]).expect("backup opens and migrates");
         assert_eq!(

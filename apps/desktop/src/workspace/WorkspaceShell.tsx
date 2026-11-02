@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 
 import { validateWebsiteUrl, workspaceApi } from "./api";
 import { Icon, type IconName } from "./Icon";
@@ -19,6 +19,7 @@ import { AgentsPage, DeploymentsPage, DocumentationPage, SupportPage } from "./p
 import { WorkflowsPage } from "./pages/WorkflowsPage";
 import { AssessmentWorkspace } from "./pages/AssessmentWorkspace";
 import "./shell.css";
+const AdversarialPage=lazy(()=>import("./pages/AdversarialPage").then(m=>({default:m.AdversarialPage})));
 
 type NavItem = { route: WorkspaceRoute; label: string; icon: IconName; tab?: string; disabled?: string };
 
@@ -49,11 +50,13 @@ const modeNav: Record<TargetMode, NavItem[]> = {
   web: [
     { route: "websites", label: "Websites", icon: "websites" },
     { route: "security", label: "Security", icon: "security" },
+    { route: "adversarial", label: "Adversarial P2", icon: "security" },
   ],
 };
 
 /** Existing areas stay reachable; nothing was removed by the redesign. */
 const moreNav: NavItem[] = [
+  { route: "adversarial", label: "Adversarial P2", icon: "security" },
   { route: "dashboard", label: "Overview", icon: "dashboard" },
   { route: "projects", label: "Targets", icon: "projects" },
   { route: "websites", label: "Websites", icon: "websites" },
@@ -112,6 +115,7 @@ function NavLinks({ items, route }: { items: NavItem[]; route: WorkspaceRoute })
 
 export function workspaceRoutePage(route: WorkspaceRoute) {
   switch (route) {
+    case "adversarial": return <Suspense fallback={<LoadingState label="Loading adversarial workspace…"/>}><AdversarialPage/></Suspense>;
     case "workspace": return <AssessmentWorkspace/>;
     case "dashboard": return <DashboardPage/>;
     case "projects": return <ProjectsPage/>;

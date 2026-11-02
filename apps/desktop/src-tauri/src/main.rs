@@ -1,3 +1,4 @@
+mod adversarial_commands;
 mod benchmark_commands;
 mod data_dir;
 mod database_commands;
@@ -1095,6 +1096,9 @@ fn main() {
             // Endpoint security: built-in rules, monitor tasks, stale agents and
             // responses interrupted mid-execution.
             soc_commands::bootstrap(database.connection()).map_err(std::io::Error::other)?;
+            codetwin_core::adversarial_store::AdversarialStore::new(&database)
+                .recover(web_security_testing::adversarial::now_ms())
+                .map_err(std::io::Error::other)?;
             app.manage(AppState {
                 database: Mutex::new(database),
                 database_path,
@@ -1111,6 +1115,11 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            adversarial_commands::p2_prepare,
+            adversarial_commands::p2_run,
+            adversarial_commands::p2_sessions,
+            adversarial_commands::p2_session,
+            adversarial_commands::p2_cancel,
             prepare_network_assessment,
             approve_network_assessment,
             run_network_assessment,

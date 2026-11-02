@@ -1,0 +1,289 @@
+{
+  "scope": {
+    "target_url": "http://127.0.0.1:9087",
+    "allowed_hostnames": [
+      "127.0.0.1"
+    ],
+    "allowed_subdomains": [],
+    "allowed_paths": [
+      "/"
+    ],
+    "excluded_paths": [],
+    "max_crawl_depth": 2,
+    "max_requests": 500,
+    "concurrency": 1,
+    "timeout_ms": 1000,
+    "response_limit_bytes": 65536,
+    "redirect_limit": 0,
+    "retry_limit": 0,
+    "active_testing": true,
+    "allow_non_idempotent_methods": true,
+    "allow_private_networks": true,
+    "enable_timing_probes": false,
+    "authorization_confirmed": true
+  },
+  "project_id": null,
+  "source_seeds": [
+    {
+      "url": "http://127.0.0.1:9087/legacy/cashback",
+      "discovery_url": "http://127.0.0.1:9087/legacy/cashback",
+      "method": "POST",
+      "parameter_names": [],
+      "parameter_locations": {},
+      "content_type": null,
+      "source_label": "source_route:lab:cashback"
+    },
+    {
+      "url": "http://127.0.0.1:9087/openapi.json",
+      "discovery_url": "http://127.0.0.1:9087/openapi.json",
+      "method": "GET",
+      "parameter_names": [],
+      "parameter_locations": {},
+      "content_type": null,
+      "source_label": "openapi"
+    }
+  ],
+  "browser_seeds": [
+    {
+      "url": "http://127.0.0.1:9087/admin/orders",
+      "discovery_url": "http://127.0.0.1:9087/admin/orders",
+      "method": "GET",
+      "parameter_names": [],
+      "parameter_locations": {},
+      "content_type": null,
+      "source_label": "browser_observed_request"
+    },
+    {
+      "url": "http://127.0.0.1:9087/shop",
+      "discovery_url": "http://127.0.0.1:9087/shop",
+      "method": "GET",
+      "parameter_names": [],
+      "parameter_locations": {},
+      "content_type": null,
+      "source_label": "browser_navigation"
+    }
+  ],
+  "identities": [
+    {
+      "id": "anonymous",
+      "role": "anonymous",
+      "tenant": "",
+      "synthetic": true,
+      "auth": {
+        "cookie_header": null,
+        "bearer_token": null,
+        "custom_headers": []
+      }
+    },
+    {
+      "id": "regular",
+      "role": "user",
+      "tenant": "tenant-a",
+      "synthetic": true,
+      "auth": {
+        "cookie_header": null,
+        "bearer_token": "synthetic-user-secret",
+        "custom_headers": []
+      }
+    },
+    {
+      "id": "admin",
+      "role": "admin",
+      "tenant": "tenant-a",
+      "synthetic": true,
+      "auth": {
+        "cookie_header": null,
+        "bearer_token": "synthetic-admin-secret",
+        "custom_headers": []
+      }
+    },
+    {
+      "id": "other",
+      "role": "cross_tenant",
+      "tenant": "tenant-b",
+      "synthetic": true,
+      "auth": {
+        "cookie_header": null,
+        "bearer_token": "synthetic-other-secret",
+        "custom_headers": []
+      }
+    }
+  ],
+  "authorization": [
+    {
+      "method": "GET",
+      "path": "/admin/orders",
+      "allowed_roles": [
+        "admin"
+      ],
+      "tenant_isolated": false,
+      "read_only": true
+    },
+    {
+      "method": "GET",
+      "path": "/tenant-a/orders",
+      "allowed_roles": [
+        "user",
+        "admin",
+        "cross_tenant"
+      ],
+      "tenant_isolated": true,
+      "owner_tenant": "tenant-a",
+      "read_only": true
+    }
+  ],
+  "workflows": [
+    {
+      "id": "cashback",
+      "owner_tenant": "tenant-a",
+      "actor_id": "regular",
+      "state_path": "/state?case={{case_id}}",
+      "state_pointer": "/phase",
+      "transitions": [
+        {
+          "id": "pay",
+          "from": "created",
+          "to": "settled",
+          "method": "POST",
+          "path": "/pay",
+          "body": {
+            "tenant": "{{tenant}}",
+            "transaction_id": "{{case_id}}"
+          },
+          "prerequisites": [],
+          "allowed_roles": [
+            "user",
+            "admin"
+          ]
+        },
+        {
+          "id": "cashback",
+          "from": "settled",
+          "to": "rewarded",
+          "method": "POST",
+          "path": "/legacy/cashback",
+          "body": {
+            "tenant": "{{tenant}}",
+            "transaction_id": "{{case_id}}"
+          },
+          "prerequisites": [
+            "pay"
+          ],
+          "allowed_roles": [
+            "user",
+            "admin"
+          ]
+        },
+        {
+          "id": "refund",
+          "from": "settled",
+          "to": "refunded",
+          "method": "POST",
+          "path": "/refund",
+          "body": {
+            "tenant": "{{tenant}}",
+            "transaction_id": "{{case_id}}"
+          },
+          "prerequisites": [
+            "pay"
+          ],
+          "allowed_roles": [
+            "user",
+            "admin"
+          ]
+        }
+      ],
+      "invariants": [
+        {
+          "id": "payment_before_cashback",
+          "description": "Cashback requires settled payment",
+          "when": {
+            "pointer": "/credits",
+            "operator": "gt",
+            "value": 0
+          },
+          "must": {
+            "pointer": "/paid",
+            "operator": "eq",
+            "value": true
+          },
+          "impact": "Synthetic wallet credited without payment"
+        },
+        {
+          "id": "reward_once",
+          "description": "Reward may be credited only once",
+          "when": {
+            "pointer": "/credits",
+            "operator": "gt",
+            "value": 0
+          },
+          "must": {
+            "pointer": "/credits",
+            "operator": "lte",
+            "value": 1
+          },
+          "impact": "Duplicate wallet credit through request replay"
+        },
+        {
+          "id": "refund_eligibility",
+          "description": "Refund requires an eligible paid transaction",
+          "when": {
+            "pointer": "/refunded",
+            "operator": "eq",
+            "value": true
+          },
+          "must": {
+            "pointer": "/paid",
+            "operator": "eq",
+            "value": true
+          },
+          "impact": "Refund against an unpaid synthetic order"
+        }
+      ]
+    },
+    {
+      "id": "admin",
+      "owner_tenant": "tenant-a",
+      "actor_id": "admin",
+      "state_path": "/state?case={{case_id}}",
+      "state_pointer": "/phase",
+      "transitions": [
+        {
+          "id": "admin-reward",
+          "from": "created",
+          "to": "admin_rewarded",
+          "method": "POST",
+          "path": "/admin/reward",
+          "body": {
+            "tenant": "{{tenant}}",
+            "transaction_id": "{{case_id}}"
+          },
+          "prerequisites": [],
+          "allowed_roles": [
+            "admin"
+          ]
+        }
+      ],
+      "invariants": [
+        {
+          "id": "admin_required",
+          "description": "Admin operations require admin enforcement",
+          "when": {
+            "pointer": "/admin_count",
+            "operator": "gt",
+            "value": 0
+          },
+          "must": {
+            "pointer": "/admin_role",
+            "operator": "eq",
+            "value": "admin"
+          },
+          "impact": "Privilege escalation in synthetic admin workflow"
+        }
+      ]
+    }
+  ],
+  "sandbox_origin": "http://127.0.0.1:9087",
+  "synthetic_data_confirmed": true,
+  "environment": "local"
+}

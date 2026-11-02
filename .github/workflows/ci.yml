@@ -146,3 +146,4 @@ jobs:
           node scripts/security/verify-tool-catalog.cjs
           node scripts/security/verify-assessment-jobs.cjs
           node scripts/security/verify-soc-workspace.cjs
+          node scripts/security/verify-adversarial-workspace.cjs

@@ -1,0 +1,101 @@
+.p2-page {
+  display: grid;
+  gap: 18px;
+  min-width: 0;
+}
+.p2-card {
+  border: 1px solid var(--ws-border, #bac3cf);
+  border-radius: 12px;
+  padding: 20px;
+  min-width: 0;
+}
+.p2-card h2 {
+  margin: 0 0 12px;
+  font-size: 18px;
+}
+.p2-card label {
+  display: block;
+  margin: 12px 0;
+}
+.p2-card p,
+.p2-card li {
+  line-height: 1.6;
+}
+.p2-card select {
+  max-width: 100%;
+  padding: 8px;
+}
+.p2-metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 12px;
+}
+.p2-metrics > div {
+  padding: 16px;
+  border: 1px solid var(--ws-border, #bac3cf);
+  border-radius: 10px;
+}
+.p2-metrics strong {
+  display: block;
+  font-size: 24px;
+}
+.p2-scroll {
+  overflow: auto;
+}
+.p2-scroll table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+.p2-scroll th,
+.p2-scroll td {
+  padding: 10px;
+  text-align: left;
+  border-bottom: 1px solid var(--ws-border, #bac3cf);
+  vertical-align: top;
+  overflow-wrap: anywhere;
+  min-width: 100px;
+}
+.p2-graph {
+  max-width: 460px;
+  color: var(--ws-accent, #487cb8);
+}
+.p2-graph svg {
+  width: 100%;
+  max-height: 500px;
+}
+.p2-graph rect {
+  fill: var(--ws-bg, #fff);
+  stroke: currentColor;
+}
+.p2-graph text {
+  fill: currentColor;
+  font-size: 16px;
+}
+.p2-error {
+  color: #bd253b;
+}
+.p2-finding {
+  border-left: 4px solid #c44330;
+  padding: 4px 16px;
+  margin: 16px 0;
+}
+.p2-page dd {
+  margin: 4px 0 12px;
+  overflow-wrap: anywhere;
+}
+.p2-page details {
+  padding: 10px 0;
+  border-bottom: 1px solid var(--ws-border, #bac3cf);
+}
+.p2-page summary {
+  cursor: pointer;
+}
+@media (max-width: 600px) {
+  .p2-card {
+    padding: 12px;
+  }
+  .p2-card input[type="file"] {
+    max-width: 100%;
+  }
+}

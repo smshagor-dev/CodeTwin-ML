@@ -1,3 +1,4 @@
+pub mod adversarial_store;
 pub mod git_commit;
 pub mod git_publication;
 pub use git_commit::{

@@ -20,6 +20,7 @@ describe("workspace routing", () => {
       "documentation",
       "support",
       "workflows",
+      "adversarial",
     ]);
   });
 
