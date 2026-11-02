@@ -16,6 +16,7 @@ mod runtime_commands;
 mod security_campaign_commands;
 mod security_fix_commands;
 mod semantic_memory_commands;
+mod soc_commands;
 mod supply_chain_commands;
 mod web_policy_commands;
 mod web_security_commands;
@@ -1088,6 +1089,9 @@ fn main() {
             // Reconcile interrupted workflow runs: stale leases are released,
             // uncertain side effects blocked and running runs paused.
             workflow_commands::recover_workflows(&database_path).map_err(std::io::Error::other)?;
+            // Endpoint security: built-in rules, monitor tasks, stale agents and
+            // responses interrupted mid-execution.
+            soc_commands::bootstrap(database.connection()).map_err(std::io::Error::other)?;
             app.manage(AppState {
                 database: Mutex::new(database),
                 database_path,
@@ -1439,6 +1443,60 @@ fn main() {
             intelligence_commands::embed_project_memory,
             intelligence_commands::compare_workflow_runs,
             intelligence_commands::diagnose_workflow_stall,
+            soc_commands::soc_overview,
+            soc_commands::soc_capabilities,
+            soc_commands::soc_enroll_local,
+            soc_commands::soc_assets,
+            soc_commands::soc_asset_history,
+            soc_commands::soc_set_asset_criticality,
+            soc_commands::soc_revoke_asset,
+            soc_commands::soc_events,
+            soc_commands::soc_import_events,
+            soc_commands::soc_rules,
+            soc_commands::soc_save_rule,
+            soc_commands::soc_set_rule_enabled,
+            soc_commands::soc_test_rule,
+            soc_commands::soc_add_ioc,
+            soc_commands::soc_remove_ioc,
+            soc_commands::soc_alerts,
+            soc_commands::soc_alert,
+            soc_commands::soc_ack_alert,
+            soc_commands::soc_false_positive,
+            soc_commands::soc_incidents,
+            soc_commands::soc_incident,
+            soc_commands::soc_set_incident_status,
+            soc_commands::soc_incident_note,
+            soc_commands::soc_assign_incident,
+            soc_commands::soc_export_incident,
+            soc_commands::soc_save_incident_report,
+            soc_commands::soc_investigate,
+            soc_commands::soc_prioritize,
+            soc_commands::soc_fim_paths,
+            soc_commands::soc_fim_add,
+            soc_commands::soc_fim_remove,
+            soc_commands::soc_fim_set_enabled,
+            soc_commands::soc_fim_baseline,
+            soc_commands::soc_inventory,
+            soc_commands::soc_posture,
+            soc_commands::soc_vulnerabilities,
+            soc_commands::soc_import_advisories,
+            soc_commands::soc_set_vulnerability_status,
+            soc_commands::soc_responses,
+            soc_commands::soc_propose_response,
+            soc_commands::soc_approve_response,
+            soc_commands::soc_reject_response,
+            soc_commands::soc_cancel_response,
+            soc_commands::soc_execute_response,
+            soc_commands::soc_rollback_response,
+            soc_commands::soc_notifications,
+            soc_commands::soc_ack_notification,
+            soc_commands::soc_configure_task,
+            soc_commands::soc_run_task,
+            soc_commands::soc_settings,
+            soc_commands::soc_set_setting,
+            soc_commands::soc_apply_retention,
+            soc_commands::soc_desktop_monitor_start,
+            soc_commands::soc_desktop_monitor_stop,
             semantic_memory_commands::local_embedding_model_status,
             semantic_memory_commands::download_local_embedding_model,
             semantic_memory_commands::start_memory_indexing,

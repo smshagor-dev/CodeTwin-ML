@@ -114,7 +114,7 @@ fn cloud_client(app: &tauri::AppHandle) -> Result<Option<(Arc<ChatClient>, Strin
 }
 
 /// The loopback local model, when configured and enabled.
-fn local_provider(app: &tauri::AppHandle) -> Result<Option<LocalProvider>, String> {
+pub(crate) fn local_provider(app: &tauri::AppHandle) -> Result<Option<LocalProvider>, String> {
     let Some(s) = CloudSettings::new(&db(app)?).provider(LOCAL_PROVIDER)? else {
         return Ok(None);
     };

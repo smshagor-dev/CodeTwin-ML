@@ -1,0 +1,1046 @@
+{
+  "alerts": [
+    {
+      "acknowledged_by": null,
+      "acknowledged_ms": null,
+      "asset_id": "asset-dashboard-host",
+      "confidence": 0.9,
+      "created_ms": 1793605065063,
+      "event_count": 1,
+      "evidence": {
+        "event_ids": [
+          "evt_efc41302c3768482f73d6d8d"
+        ],
+        "group_key": "asset_id=asset-dashboard-host|fields.path=/srv/fixture\\app.conf",
+        "kind": "deterministic_rule_match",
+        "matched_conditions": [
+          "source.collector eq \"fim\" (observed \"fim\")",
+          "category eq \"file\" (observed \"file\")",
+          "action in [\"modified\",\"deleted\",\"permissions_changed\",\"created\"] (observed \"modified\")"
+        ],
+        "rule_id": "ct.fim.monitored_file_changed",
+        "rule_sha256": "5dd5a813742d8974c77cfc67a8aa406b4bc8192bc3844f61fcfbaee780cdfb9e",
+        "rule_version": 1,
+        "trigger_event_id": "evt_efc41302c3768482f73d6d8d"
+      },
+      "first_ms": 1793605065062,
+      "group_key": "asset_id=asset-dashboard-host|fields.path=/srv/fixture\\app.conf",
+      "id": "alt_9f7844afa37a857feef75a43",
+      "incident_id": "inc_b189b79fa0849277acc7f23d",
+      "last_ms": 1793605065062,
+      "mitre": [
+        {
+          "name": "Stored Data Manipulation",
+          "tactic": "impact",
+          "technique": "T1565.001"
+        }
+      ],
+      "review_note": null,
+      "rule_id": "ct.fim.monitored_file_changed",
+      "rule_version": 1,
+      "severity": "medium",
+      "status": "open",
+      "title": "Monitored file changed on asset-dashboard-host",
+      "updated_ms": 1793605065063
+    },
+    {
+      "acknowledged_by": null,
+      "acknowledged_ms": null,
+      "asset_id": "asset-dashboard-host",
+      "confidence": 0.7,
+      "created_ms": 1793605065065,
+      "event_count": 2,
+      "evidence": {
+        "event_ids": [
+          "evt_1e571fde40e8da1ee780a613",
+          "evt_b8f167b3ac7292f424f2ec6d"
+        ],
+        "group_key": "asset_id=asset-dashboard-host|fields.user=svc-backup",
+        "kind": "deterministic_rule_match",
+        "matched_conditions": [
+          "category eq \"auth\" (observed \"auth\")",
+          "action eq \"login_success\" (observed \"login_success\")",
+          "ordered sequence of 2 steps completed within 600s"
+        ],
+        "rule_id": "ct.auth.failures_then_success",
+        "rule_sha256": "b909f87b28c1ae17e46bdd5a1226598d3a2fa222b69c1a04e19ac9ee9fe00982",
+        "rule_version": 1,
+        "trigger_event_id": "evt_b8f167b3ac7292f424f2ec6d"
+      },
+      "first_ms": 1793604949065,
+      "group_key": "asset_id=asset-dashboard-host|fields.user=svc-backup",
+      "id": "alt_f788e16c2e94a08dae3c64c6",
+      "incident_id": "inc_b189b79fa0849277acc7f23d",
+      "last_ms": 1793604954065,
+      "mitre": [
+        {
+          "name": "Brute Force",
+          "tactic": "credential-access",
+          "technique": "T1110"
+        },
+        {
+          "name": "Valid Accounts",
+          "tactic": "initial-access",
+          "technique": "T1078"
+        }
+      ],
+      "review_note": null,
+      "rule_id": "ct.auth.failures_then_success",
+      "rule_version": 1,
+      "severity": "critical",
+      "status": "open",
+      "title": "Successful logon after failures on asset-dashboard-host",
+      "updated_ms": 1793605065065
+    },
+    {
+      "acknowledged_by": null,
+      "acknowledged_ms": null,
+      "asset_id": "asset-dashboard-host",
+      "confidence": 0.8,
+      "created_ms": 1793605065065,
+      "event_count": 5,
+      "evidence": {
+        "event_ids": [
+          "evt_ac2f8c461796c85e99e91c01",
+          "evt_2bd9f969da59ee185e5c4954",
+          "evt_94955410563178c2a26febc0",
+          "evt_47a98b8905b89e097ca9c2ac",
+          "evt_1e571fde40e8da1ee780a613"
+        ],
+        "group_key": "asset_id=asset-dashboard-host|fields.user=svc-backup",
+        "kind": "deterministic_rule_match",
+        "matched_conditions": [
+          "category eq \"auth\" (observed \"auth\")",
+          "action eq \"login_failed\" (observed \"login_failed\")",
+          "5 matching events within 300s (threshold 5)"
+        ],
+        "rule_id": "ct.auth.repeated_failures",
+        "rule_sha256": "74284dea36cd0e45459ef076da00c7593e8cb25c0b192e0c68dcc9d49f714fcf",
+        "rule_version": 1,
+        "trigger_event_id": "evt_1e571fde40e8da1ee780a613"
+      },
+      "first_ms": 1793604945065,
+      "group_key": "asset_id=asset-dashboard-host|fields.user=svc-backup",
+      "id": "alt_74910d5c6b663480e689342c",
+      "incident_id": "inc_b189b79fa0849277acc7f23d",
+      "last_ms": 1793604949065,
+      "mitre": [
+        {
+          "name": "Brute Force",
+          "tactic": "credential-access",
+          "technique": "T1110"
+        }
+      ],
+      "review_note": null,
+      "rule_id": "ct.auth.repeated_failures",
+      "rule_version": 1,
+      "severity": "high",
+      "status": "open",
+      "title": "Repeated authentication failures on asset-dashboard-host",
+      "updated_ms": 1793605065065
+    }
+  ],
+  "incident": {
+    "detail": {
+      "alerts": [
+        {
+          "acknowledged_by": null,
+          "acknowledged_ms": null,
+          "asset_id": "asset-dashboard-host",
+          "confidence": 0.8,
+          "created_ms": 1793605065065,
+          "event_count": 5,
+          "evidence": {
+            "event_ids": [
+              "evt_ac2f8c461796c85e99e91c01",
+              "evt_2bd9f969da59ee185e5c4954",
+              "evt_94955410563178c2a26febc0",
+              "evt_47a98b8905b89e097ca9c2ac",
+              "evt_1e571fde40e8da1ee780a613"
+            ],
+            "group_key": "asset_id=asset-dashboard-host|fields.user=svc-backup",
+            "kind": "deterministic_rule_match",
+            "matched_conditions": [
+              "category eq \"auth\" (observed \"auth\")",
+              "action eq \"login_failed\" (observed \"login_failed\")",
+              "5 matching events within 300s (threshold 5)"
+            ],
+            "rule_id": "ct.auth.repeated_failures",
+            "rule_sha256": "74284dea36cd0e45459ef076da00c7593e8cb25c0b192e0c68dcc9d49f714fcf",
+            "rule_version": 1,
+            "trigger_event_id": "evt_1e571fde40e8da1ee780a613"
+          },
+          "first_ms": 1793604945065,
+          "group_key": "asset_id=asset-dashboard-host|fields.user=svc-backup",
+          "id": "alt_74910d5c6b663480e689342c",
+          "incident_id": "inc_b189b79fa0849277acc7f23d",
+          "last_ms": 1793604949065,
+          "mitre": [
+            {
+              "name": "Brute Force",
+              "tactic": "credential-access",
+              "technique": "T1110"
+            }
+          ],
+          "review_note": null,
+          "rule_id": "ct.auth.repeated_failures",
+          "rule_version": 1,
+          "severity": "high",
+          "status": "open",
+          "title": "Repeated authentication failures on asset-dashboard-host",
+          "updated_ms": 1793605065065
+        },
+        {
+          "acknowledged_by": null,
+          "acknowledged_ms": null,
+          "asset_id": "asset-dashboard-host",
+          "confidence": 0.7,
+          "created_ms": 1793605065065,
+          "event_count": 2,
+          "evidence": {
+            "event_ids": [
+              "evt_1e571fde40e8da1ee780a613",
+              "evt_b8f167b3ac7292f424f2ec6d"
+            ],
+            "group_key": "asset_id=asset-dashboard-host|fields.user=svc-backup",
+            "kind": "deterministic_rule_match",
+            "matched_conditions": [
+              "category eq \"auth\" (observed \"auth\")",
+              "action eq \"login_success\" (observed \"login_success\")",
+              "ordered sequence of 2 steps completed within 600s"
+            ],
+            "rule_id": "ct.auth.failures_then_success",
+            "rule_sha256": "b909f87b28c1ae17e46bdd5a1226598d3a2fa222b69c1a04e19ac9ee9fe00982",
+            "rule_version": 1,
+            "trigger_event_id": "evt_b8f167b3ac7292f424f2ec6d"
+          },
+          "first_ms": 1793604949065,
+          "group_key": "asset_id=asset-dashboard-host|fields.user=svc-backup",
+          "id": "alt_f788e16c2e94a08dae3c64c6",
+          "incident_id": "inc_b189b79fa0849277acc7f23d",
+          "last_ms": 1793604954065,
+          "mitre": [
+            {
+              "name": "Brute Force",
+              "tactic": "credential-access",
+              "technique": "T1110"
+            },
+            {
+              "name": "Valid Accounts",
+              "tactic": "initial-access",
+              "technique": "T1078"
+            }
+          ],
+          "review_note": null,
+          "rule_id": "ct.auth.failures_then_success",
+          "rule_version": 1,
+          "severity": "critical",
+          "status": "open",
+          "title": "Successful logon after failures on asset-dashboard-host",
+          "updated_ms": 1793605065065
+        },
+        {
+          "acknowledged_by": null,
+          "acknowledged_ms": null,
+          "asset_id": "asset-dashboard-host",
+          "confidence": 0.9,
+          "created_ms": 1793605065063,
+          "event_count": 1,
+          "evidence": {
+            "event_ids": [
+              "evt_efc41302c3768482f73d6d8d"
+            ],
+            "group_key": "asset_id=asset-dashboard-host|fields.path=/srv/fixture\\app.conf",
+            "kind": "deterministic_rule_match",
+            "matched_conditions": [
+              "source.collector eq \"fim\" (observed \"fim\")",
+              "category eq \"file\" (observed \"file\")",
+              "action in [\"modified\",\"deleted\",\"permissions_changed\",\"created\"] (observed \"modified\")"
+            ],
+            "rule_id": "ct.fim.monitored_file_changed",
+            "rule_sha256": "5dd5a813742d8974c77cfc67a8aa406b4bc8192bc3844f61fcfbaee780cdfb9e",
+            "rule_version": 1,
+            "trigger_event_id": "evt_efc41302c3768482f73d6d8d"
+          },
+          "first_ms": 1793605065062,
+          "group_key": "asset_id=asset-dashboard-host|fields.path=/srv/fixture\\app.conf",
+          "id": "alt_9f7844afa37a857feef75a43",
+          "incident_id": "inc_b189b79fa0849277acc7f23d",
+          "last_ms": 1793605065062,
+          "mitre": [
+            {
+              "name": "Stored Data Manipulation",
+              "tactic": "impact",
+              "technique": "T1565.001"
+            }
+          ],
+          "review_note": null,
+          "rule_id": "ct.fim.monitored_file_changed",
+          "rule_version": 1,
+          "severity": "medium",
+          "status": "open",
+          "title": "Monitored file changed on asset-dashboard-host",
+          "updated_ms": 1793605065063
+        }
+      ],
+      "history": [
+        {
+          "actor": "detection-engine",
+          "at_ms": 1793605065063,
+          "from_value": null,
+          "id": 1,
+          "kind": "created",
+          "note": "Opened from alert alt_9f7844afa37a857feef75a43 (ct.fim.monitored_file_changed)",
+          "to_value": "open"
+        },
+        {
+          "actor": "detection-engine",
+          "at_ms": 1793605065063,
+          "from_value": null,
+          "id": 2,
+          "kind": "link",
+          "note": "Linked alert from rule ct.fim.monitored_file_changed v1",
+          "to_value": "alt_9f7844afa37a857feef75a43"
+        },
+        {
+          "actor": "detection-engine",
+          "at_ms": 1793605065065,
+          "from_value": null,
+          "id": 3,
+          "kind": "link",
+          "note": "Linked alert from rule ct.auth.repeated_failures v1",
+          "to_value": "alt_74910d5c6b663480e689342c"
+        },
+        {
+          "actor": "detection-engine",
+          "at_ms": 1793605065065,
+          "from_value": "medium",
+          "id": 4,
+          "kind": "escalate",
+          "note": "Severity raised: highest linked alert severity is high",
+          "to_value": "high"
+        },
+        {
+          "actor": "detection-engine",
+          "at_ms": 1793605065065,
+          "from_value": null,
+          "id": 5,
+          "kind": "link",
+          "note": "Linked alert from rule ct.auth.failures_then_success v1",
+          "to_value": "alt_f788e16c2e94a08dae3c64c6"
+        },
+        {
+          "actor": "detection-engine",
+          "at_ms": 1793605065065,
+          "from_value": "high",
+          "id": 6,
+          "kind": "escalate",
+          "note": "Severity raised: highest linked alert severity is critical",
+          "to_value": "critical"
+        },
+        {
+          "actor": "fixture-analyst",
+          "at_ms": 1793605065071,
+          "from_value": null,
+          "id": 7,
+          "kind": "investigation",
+          "note": "Investigation generated by deterministic",
+          "to_value": "inv_38296d1106c5669c71155675"
+        }
+      ],
+      "incident": {
+        "alert_count": 3,
+        "asset_id": "asset-dashboard-host",
+        "assignee": null,
+        "confidence": 0.9,
+        "created_ms": 1793605065063,
+        "first_ms": 1793604945065,
+        "id": "inc_b189b79fa0849277acc7f23d",
+        "last_ms": 1793605065062,
+        "severity": "critical",
+        "status": "open",
+        "title": "Monitored file changed on asset-dashboard-host",
+        "updated_ms": 1793605065065
+      },
+      "related_assets": [
+        "asset-dashboard-host"
+      ],
+      "root_causes": [
+        {
+          "basis": "earliest event linked to this incident",
+          "event_ids": [
+            "evt_ac2f8c461796c85e99e91c01"
+          ],
+          "kind": "earliest_activity",
+          "value": "Failed logon for svc-backup"
+        },
+        {
+          "basis": "appears in 6 of 7 correlated events",
+          "event_ids": [
+            "evt_ac2f8c461796c85e99e91c01",
+            "evt_2bd9f969da59ee185e5c4954",
+            "evt_94955410563178c2a26febc0",
+            "evt_47a98b8905b89e097ca9c2ac",
+            "evt_1e571fde40e8da1ee780a613",
+            "evt_b8f167b3ac7292f424f2ec6d"
+          ],
+          "kind": "account",
+          "value": "svc-backup"
+        },
+        {
+          "basis": "appears in 1 of 7 correlated events",
+          "event_ids": [
+            "evt_efc41302c3768482f73d6d8d"
+          ],
+          "kind": "file",
+          "value": "/srv/fixture\\app.conf"
+        },
+        {
+          "basis": "appears in 6 of 7 correlated events",
+          "event_ids": [
+            "evt_ac2f8c461796c85e99e91c01",
+            "evt_2bd9f969da59ee185e5c4954",
+            "evt_94955410563178c2a26febc0",
+            "evt_47a98b8905b89e097ca9c2ac",
+            "evt_1e571fde40e8da1ee780a613",
+            "evt_b8f167b3ac7292f424f2ec6d"
+          ],
+          "kind": "source_address",
+          "value": "198.51.100.23"
+        }
+      ],
+      "timeline": [
+        {
+          "alert_ids": [
+            "alt_74910d5c6b663480e689342c"
+          ],
+          "event": {
+            "action": "login_failed",
+            "asset_id": "asset-dashboard-host",
+            "category": "auth",
+            "collector": "auth",
+            "dedup_key": "asset-dashboard-host|auth|fx-0",
+            "event_ms": 1793604945065,
+            "fields": {
+              "source_ip": "198.51.100.23",
+              "user": "svc-backup"
+            },
+            "id": "evt_ac2f8c461796c85e99e91c01",
+            "ingested_ms": 1793605065065,
+            "redacted": [],
+            "schema_version": 1,
+            "severity": "info",
+            "source_kind": "system",
+            "summary": "Failed logon for svc-backup"
+          },
+          "rule_ids": [
+            "ct.auth.repeated_failures"
+          ]
+        },
+        {
+          "alert_ids": [
+            "alt_74910d5c6b663480e689342c"
+          ],
+          "event": {
+            "action": "login_failed",
+            "asset_id": "asset-dashboard-host",
+            "category": "auth",
+            "collector": "auth",
+            "dedup_key": "asset-dashboard-host|auth|fx-1",
+            "event_ms": 1793604946065,
+            "fields": {
+              "source_ip": "198.51.100.23",
+              "user": "svc-backup"
+            },
+            "id": "evt_2bd9f969da59ee185e5c4954",
+            "ingested_ms": 1793605065065,
+            "redacted": [],
+            "schema_version": 1,
+            "severity": "info",
+            "source_kind": "system",
+            "summary": "Failed logon for svc-backup"
+          },
+          "rule_ids": [
+            "ct.auth.repeated_failures"
+          ]
+        },
+        {
+          "alert_ids": [
+            "alt_74910d5c6b663480e689342c"
+          ],
+          "event": {
+            "action": "login_failed",
+            "asset_id": "asset-dashboard-host",
+            "category": "auth",
+            "collector": "auth",
+            "dedup_key": "asset-dashboard-host|auth|fx-2",
+            "event_ms": 1793604947065,
+            "fields": {
+              "source_ip": "198.51.100.23",
+              "user": "svc-backup"
+            },
+            "id": "evt_94955410563178c2a26febc0",
+            "ingested_ms": 1793605065065,
+            "redacted": [],
+            "schema_version": 1,
+            "severity": "info",
+            "source_kind": "system",
+            "summary": "Failed logon for svc-backup"
+          },
+          "rule_ids": [
+            "ct.auth.repeated_failures"
+          ]
+        },
+        {
+          "alert_ids": [
+            "alt_74910d5c6b663480e689342c"
+          ],
+          "event": {
+            "action": "login_failed",
+            "asset_id": "asset-dashboard-host",
+            "category": "auth",
+            "collector": "auth",
+            "dedup_key": "asset-dashboard-host|auth|fx-3",
+            "event_ms": 1793604948065,
+            "fields": {
+              "source_ip": "198.51.100.23",
+              "user": "svc-backup"
+            },
+            "id": "evt_47a98b8905b89e097ca9c2ac",
+            "ingested_ms": 1793605065065,
+            "redacted": [],
+            "schema_version": 1,
+            "severity": "info",
+            "source_kind": "system",
+            "summary": "Failed logon for svc-backup"
+          },
+          "rule_ids": [
+            "ct.auth.repeated_failures"
+          ]
+        },
+        {
+          "alert_ids": [
+            "alt_74910d5c6b663480e689342c",
+            "alt_f788e16c2e94a08dae3c64c6"
+          ],
+          "event": {
+            "action": "login_failed",
+            "asset_id": "asset-dashboard-host",
+            "category": "auth",
+            "collector": "auth",
+            "dedup_key": "asset-dashboard-host|auth|fx-4",
+            "event_ms": 1793604949065,
+            "fields": {
+              "source_ip": "198.51.100.23",
+              "user": "svc-backup"
+            },
+            "id": "evt_1e571fde40e8da1ee780a613",
+            "ingested_ms": 1793605065065,
+            "redacted": [],
+            "schema_version": 1,
+            "severity": "info",
+            "source_kind": "system",
+            "summary": "Failed logon for svc-backup"
+          },
+          "rule_ids": [
+            "ct.auth.repeated_failures",
+            "ct.auth.failures_then_success"
+          ]
+        },
+        {
+          "alert_ids": [
+            "alt_f788e16c2e94a08dae3c64c6"
+          ],
+          "event": {
+            "action": "login_success",
+            "asset_id": "asset-dashboard-host",
+            "category": "auth",
+            "collector": "auth",
+            "dedup_key": "asset-dashboard-host|auth|fx-success",
+            "event_ms": 1793604954065,
+            "fields": {
+              "source_ip": "198.51.100.23",
+              "user": "svc-backup"
+            },
+            "id": "evt_b8f167b3ac7292f424f2ec6d",
+            "ingested_ms": 1793605065065,
+            "redacted": [],
+            "schema_version": 1,
+            "severity": "info",
+            "source_kind": "system",
+            "summary": "Successful logon for svc-backup"
+          },
+          "rule_ids": [
+            "ct.auth.failures_then_success"
+          ]
+        },
+        {
+          "alert_ids": [
+            "alt_9f7844afa37a857feef75a43"
+          ],
+          "event": {
+            "action": "modified",
+            "asset_id": "asset-dashboard-host",
+            "category": "file",
+            "collector": "fim",
+            "dedup_key": "b0af08d822c9ae2928e27d89b545c8cd101f225ee346fc0807b644a423316113",
+            "event_ms": 1793605065062,
+            "fields": {
+              "kind": "file",
+              "monitored_root": "/srv/fixture",
+              "mtime_ms": 1793605065061,
+              "path": "/srv/fixture\\app.conf",
+              "readonly_after": false,
+              "readonly_before": false,
+              "sha256_after": "3e23e8160039594a33894f6564e1b1348bbd7a0088d42c4acb73eeaed59c009d",
+              "sha256_before": "ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb",
+              "size_after": 1,
+              "size_before": 1
+            },
+            "id": "evt_efc41302c3768482f73d6d8d",
+            "ingested_ms": 1793605065063,
+            "redacted": [],
+            "schema_version": 1,
+            "severity": "medium",
+            "source_kind": "file",
+            "summary": "Monitored file modified: /srv/fixture\\app.conf"
+          },
+          "rule_ids": [
+            "ct.fim.monitored_file_changed"
+          ]
+        }
+      ],
+      "timeline_truncated": false
+    },
+    "investigations": [
+      {
+        "created_ms": 1793605065071,
+        "evidence_refs": 14,
+        "generator": "deterministic",
+        "id": "inv_38296d1106c5669c71155675",
+        "incident_id": "inc_b189b79fa0849277acc7f23d",
+        "rejected_claims": 0,
+        "report": {
+          "affected_assets": [
+            {
+              "evidence": [
+                "inc_b189b79fa0849277acc7f23d"
+              ],
+              "text": "Asset asset-dashboard-host (criticality normal)."
+            },
+            {
+              "evidence": [
+                "evt_ac2f8c461796c85e99e91c01",
+                "evt_2bd9f969da59ee185e5c4954",
+                "evt_94955410563178c2a26febc0",
+                "evt_47a98b8905b89e097ca9c2ac",
+                "evt_1e571fde40e8da1ee780a613",
+                "evt_b8f167b3ac7292f424f2ec6d"
+              ],
+              "text": "source_ip '198.51.100.23' appears in 6 event(s)."
+            },
+            {
+              "evidence": [
+                "evt_ac2f8c461796c85e99e91c01",
+                "evt_2bd9f969da59ee185e5c4954",
+                "evt_94955410563178c2a26febc0",
+                "evt_47a98b8905b89e097ca9c2ac",
+                "evt_1e571fde40e8da1ee780a613",
+                "evt_b8f167b3ac7292f424f2ec6d"
+              ],
+              "text": "user 'svc-backup' appears in 6 event(s)."
+            },
+            {
+              "evidence": [
+                "evt_efc41302c3768482f73d6d8d"
+              ],
+              "text": "path '/srv/fixture\\app.conf' appears in 1 event(s)."
+            }
+          ],
+          "changes_since_previous": [],
+          "evidence_index": [
+            "alt_74910d5c6b663480e689342c",
+            "alt_9f7844afa37a857feef75a43",
+            "alt_f788e16c2e94a08dae3c64c6",
+            "ct.auth.failures_then_success",
+            "ct.auth.repeated_failures",
+            "ct.fim.monitored_file_changed",
+            "evt_1e571fde40e8da1ee780a613",
+            "evt_2bd9f969da59ee185e5c4954",
+            "evt_47a98b8905b89e097ca9c2ac",
+            "evt_94955410563178c2a26febc0",
+            "evt_ac2f8c461796c85e99e91c01",
+            "evt_b8f167b3ac7292f424f2ec6d",
+            "evt_efc41302c3768482f73d6d8d",
+            "inc_b189b79fa0849277acc7f23d"
+          ],
+          "generated_ms": 1793605065071,
+          "generator": "deterministic",
+          "hypotheses": [],
+          "incident_id": "inc_b189b79fa0849277acc7f23d",
+          "investigation_steps": [
+            {
+              "evidence": [
+                "alt_74910d5c6b663480e689342c",
+                "ct.auth.repeated_failures"
+              ],
+              "text": "[ct.auth.repeated_failures] Check the source addresses of the failures and whether they are internal."
+            },
+            {
+              "evidence": [
+                "alt_74910d5c6b663480e689342c",
+                "ct.auth.repeated_failures"
+              ],
+              "text": "[ct.auth.repeated_failures] Verify whether the account was subsequently logged on successfully."
+            },
+            {
+              "evidence": [
+                "alt_f788e16c2e94a08dae3c64c6",
+                "ct.auth.failures_then_success"
+              ],
+              "text": "[ct.auth.failures_then_success] Confirm with the account owner that the successful logon was theirs."
+            },
+            {
+              "evidence": [
+                "alt_f788e16c2e94a08dae3c64c6",
+                "ct.auth.failures_then_success"
+              ],
+              "text": "[ct.auth.failures_then_success] Review activity performed by the account after the logon."
+            },
+            {
+              "evidence": [
+                "alt_9f7844afa37a857feef75a43",
+                "ct.fim.monitored_file_changed"
+              ],
+              "text": "[ct.fim.monitored_file_changed] Compare sha256_before and sha256_after with a known-good copy or package manifest."
+            },
+            {
+              "evidence": [
+                "alt_9f7844afa37a857feef75a43",
+                "ct.fim.monitored_file_changed"
+              ],
+              "text": "[ct.fim.monitored_file_changed] Check which account and process had write access to the file at the change time."
+            },
+            {
+              "evidence": [
+                "alt_9f7844afa37a857feef75a43",
+                "ct.fim.monitored_file_changed"
+              ],
+              "text": "[ct.fim.monitored_file_changed] If the change is expected, approve a FIM rebaseline; otherwise quarantine the file for review."
+            }
+          ],
+          "limitations": [
+            "Statements are derived only from persisted CodeTwin records; activity not captured by enabled collectors is not represented."
+          ],
+          "priority": {
+            "basis": "severity critical x15, confidence 0.90 x15, asset criticality normal (+5), 0 open vulnerabilities, 0 failing hardening checks",
+            "score": 78.5
+          },
+          "rejected_claims": [],
+          "remediation": [
+            {
+              "evidence": [
+                "alt_74910d5c6b663480e689342c"
+              ],
+              "text": "Reset the affected account's credentials and review where it logged on from; CodeTwin does not change accounts automatically."
+            },
+            {
+              "evidence": [
+                "alt_f788e16c2e94a08dae3c64c6"
+              ],
+              "text": "Reset the affected account's credentials and review where it logged on from; CodeTwin does not change accounts automatically."
+            },
+            {
+              "evidence": [
+                "alt_9f7844afa37a857feef75a43"
+              ],
+              "text": "If the file change is not authorized, propose the approved 'quarantine_file' response; if it is authorized, propose 'fim_rebaseline'."
+            }
+          ],
+          "root_cause_candidates": [
+            {
+              "evidence": [
+                "evt_ac2f8c461796c85e99e91c01"
+              ],
+              "text": "Candidate (earliest_activity): Failed logon for svc-backup — earliest event linked to this incident."
+            },
+            {
+              "evidence": [
+                "evt_ac2f8c461796c85e99e91c01",
+                "evt_2bd9f969da59ee185e5c4954",
+                "evt_94955410563178c2a26febc0",
+                "evt_47a98b8905b89e097ca9c2ac",
+                "evt_1e571fde40e8da1ee780a613",
+                "evt_b8f167b3ac7292f424f2ec6d"
+              ],
+              "text": "Candidate (account): svc-backup — appears in 6 of 7 correlated events."
+            },
+            {
+              "evidence": [
+                "evt_efc41302c3768482f73d6d8d"
+              ],
+              "text": "Candidate (file): /srv/fixture\\app.conf — appears in 1 of 7 correlated events."
+            },
+            {
+              "evidence": [
+                "evt_ac2f8c461796c85e99e91c01",
+                "evt_2bd9f969da59ee185e5c4954",
+                "evt_94955410563178c2a26febc0",
+                "evt_47a98b8905b89e097ca9c2ac",
+                "evt_1e571fde40e8da1ee780a613",
+                "evt_b8f167b3ac7292f424f2ec6d"
+              ],
+              "text": "Candidate (source_address): 198.51.100.23 — appears in 6 of 7 correlated events."
+            }
+          ],
+          "summary": [
+            {
+              "evidence": [
+                "inc_b189b79fa0849277acc7f23d",
+                "alt_74910d5c6b663480e689342c",
+                "alt_f788e16c2e94a08dae3c64c6",
+                "alt_9f7844afa37a857feef75a43"
+              ],
+              "text": "Incident 'Monitored file changed on asset-dashboard-host' on asset asset-dashboard-host is open with critical severity; 3 alert(s) from 3 rule(s) correlate 7 event(s) between 1793604945065 and 1793605065062 (epoch ms)."
+            }
+          ],
+          "timeline": [
+            {
+              "evidence": [
+                "evt_ac2f8c461796c85e99e91c01"
+              ],
+              "text": "1793604945065 — asset-dashboard-host [auth:login_failed] Failed logon for svc-backup"
+            },
+            {
+              "evidence": [
+                "evt_2bd9f969da59ee185e5c4954"
+              ],
+              "text": "1793604946065 — asset-dashboard-host [auth:login_failed] Failed logon for svc-backup"
+            },
+            {
+              "evidence": [
+                "evt_94955410563178c2a26febc0"
+              ],
+              "text": "1793604947065 — asset-dashboard-host [auth:login_failed] Failed logon for svc-backup"
+            },
+            {
+              "evidence": [
+                "evt_47a98b8905b89e097ca9c2ac"
+              ],
+              "text": "1793604948065 — asset-dashboard-host [auth:login_failed] Failed logon for svc-backup"
+            },
+            {
+              "evidence": [
+                "evt_1e571fde40e8da1ee780a613"
+              ],
+              "text": "1793604949065 — asset-dashboard-host [auth:login_failed] Failed logon for svc-backup"
+            },
+            {
+              "evidence": [
+                "evt_b8f167b3ac7292f424f2ec6d"
+              ],
+              "text": "1793604954065 — asset-dashboard-host [auth:login_success] Successful logon for svc-backup"
+            },
+            {
+              "evidence": [
+                "evt_efc41302c3768482f73d6d8d"
+              ],
+              "text": "1793605065062 — asset-dashboard-host [file:modified] Monitored file modified: /srv/fixture\\app.conf"
+            }
+          ],
+          "why_triggered": [
+            {
+              "evidence": [
+                "alt_74910d5c6b663480e689342c",
+                "ct.auth.repeated_failures",
+                "evt_ac2f8c461796c85e99e91c01",
+                "evt_2bd9f969da59ee185e5c4954",
+                "evt_94955410563178c2a26febc0",
+                "evt_47a98b8905b89e097ca9c2ac",
+                "evt_1e571fde40e8da1ee780a613"
+              ],
+              "text": "Rule ct.auth.repeated_failures v1 (high) matched 5 event(s): category eq \"auth\" (observed \"auth\"); action eq \"login_failed\" (observed \"login_failed\"); 5 matching events within 300s (threshold 5). ATT&CK: T1110 Brute Force."
+            },
+            {
+              "evidence": [
+                "alt_f788e16c2e94a08dae3c64c6",
+                "ct.auth.failures_then_success",
+                "evt_1e571fde40e8da1ee780a613",
+                "evt_b8f167b3ac7292f424f2ec6d"
+              ],
+              "text": "Rule ct.auth.failures_then_success v1 (critical) matched 2 event(s): category eq \"auth\" (observed \"auth\"); action eq \"login_success\" (observed \"login_success\"); ordered sequence of 2 steps completed within 600s. ATT&CK: T1110 Brute Force, T1078 Valid Accounts."
+            },
+            {
+              "evidence": [
+                "alt_9f7844afa37a857feef75a43",
+                "ct.fim.monitored_file_changed",
+                "evt_efc41302c3768482f73d6d8d"
+              ],
+              "text": "Rule ct.fim.monitored_file_changed v1 (medium) matched 1 event(s): source.collector eq \"fim\" (observed \"fim\"); category eq \"file\" (observed \"file\"); action in [\"modified\",\"deleted\",\"permissions_changed\",\"created\"] (observed \"modified\"). ATT&CK: T1565.001 Stored Data Manipulation."
+            }
+          ]
+        }
+      }
+    ],
+    "responses": []
+  },
+  "overview": {
+    "desktop_monitor_running": false,
+    "hostname": "dashboard-host",
+    "local_asset_id": "asset-dashboard-host",
+    "overview": {
+      "agents": [],
+      "assets": 1,
+      "background_monitoring_active": false,
+      "events_24h": 8,
+      "events_by_severity_24h": {
+        "info": 7,
+        "medium": 1
+      },
+      "failing_posture_checks": 0,
+      "fim_paths": 1,
+      "generated_ms": 1793605065071,
+      "ingest": [
+        {
+          "accepted": 6,
+          "collector": "auth",
+          "dropped": 0,
+          "duplicates": 0,
+          "last_error": null,
+          "rejected": 0,
+          "updated_ms": 1793605065065
+        },
+        {
+          "accepted": 2,
+          "collector": "fim",
+          "dropped": 0,
+          "duplicates": 0,
+          "last_error": null,
+          "rejected": 0,
+          "updated_ms": 1793605065063
+        }
+      ],
+      "invalid_rules": [],
+      "open_alerts_by_severity": {
+        "critical": 1,
+        "high": 1,
+        "medium": 1
+      },
+      "open_incidents_by_severity": {
+        "critical": 1
+      },
+      "open_vulnerabilities": 0,
+      "unacknowledged_notifications": 2
+    },
+    "tasks": [
+      {
+        "consecutive_failures": 0,
+        "enabled": true,
+        "interval_secs": 120,
+        "last_error": null,
+        "last_run_ms": null,
+        "last_success_ms": null,
+        "last_summary": null,
+        "next_due_ms": 0,
+        "running_since_ms": null,
+        "task": "auth"
+      },
+      {
+        "consecutive_failures": 0,
+        "enabled": true,
+        "interval_secs": 300,
+        "last_error": null,
+        "last_run_ms": null,
+        "last_success_ms": null,
+        "last_summary": null,
+        "next_due_ms": 0,
+        "running_since_ms": null,
+        "task": "fim"
+      },
+      {
+        "consecutive_failures": 0,
+        "enabled": true,
+        "interval_secs": 21600,
+        "last_error": null,
+        "last_run_ms": null,
+        "last_success_ms": null,
+        "last_summary": null,
+        "next_due_ms": 0,
+        "running_since_ms": null,
+        "task": "packages"
+      },
+      {
+        "consecutive_failures": 0,
+        "enabled": true,
+        "interval_secs": 3600,
+        "last_error": null,
+        "last_run_ms": null,
+        "last_success_ms": null,
+        "last_summary": null,
+        "next_due_ms": 0,
+        "running_since_ms": null,
+        "task": "posture"
+      },
+      {
+        "consecutive_failures": 0,
+        "enabled": true,
+        "interval_secs": 120,
+        "last_error": null,
+        "last_run_ms": null,
+        "last_success_ms": null,
+        "last_summary": null,
+        "next_due_ms": 0,
+        "running_since_ms": null,
+        "task": "processes"
+      },
+      {
+        "consecutive_failures": 0,
+        "enabled": true,
+        "interval_secs": 86400,
+        "last_error": null,
+        "last_run_ms": null,
+        "last_success_ms": null,
+        "last_summary": null,
+        "next_due_ms": 0,
+        "running_since_ms": null,
+        "task": "retention"
+      },
+      {
+        "consecutive_failures": 0,
+        "enabled": true,
+        "interval_secs": 900,
+        "last_error": null,
+        "last_run_ms": null,
+        "last_success_ms": null,
+        "last_summary": null,
+        "next_due_ms": 0,
+        "running_since_ms": null,
+        "task": "services"
+      },
+      {
+        "consecutive_failures": 0,
+        "enabled": true,
+        "interval_secs": 600,
+        "last_error": null,
+        "last_run_ms": null,
+        "last_success_ms": null,
+        "last_summary": null,
+        "next_due_ms": 0,
+        "running_since_ms": null,
+        "task": "startup"
+      },
+      {
+        "consecutive_failures": 0,
+        "enabled": true,
+        "interval_secs": 21600,
+        "last_error": null,
+        "last_run_ms": null,
+        "last_success_ms": null,
+        "last_summary": null,
+        "next_due_ms": 0,
+        "running_since_ms": null,
+        "task": "vulnerabilities"
+      }
+    ]
+  }
+}
