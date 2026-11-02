@@ -48,6 +48,7 @@ const MIGRATION_0043: &str = include_str!("../migrations/0043_native_action_log.
 const MIGRATION_0044: &str = include_str!("../migrations/0044_native_security_flows.sql");
 const MIGRATION_0045: &str = include_str!("../migrations/0045_native_flow_followups.sql");
 const MIGRATION_0046: &str = include_str!("../migrations/0046_native_flow_queue.sql");
+const MIGRATION_0047: &str = include_str!("../migrations/0047_endpoint_security.sql");
 const MIGRATION_0027: &str = include_str!("../migrations/0027_security_finding_reviews.sql");
 const MIGRATION_0026: &str = include_str!("../migrations/0026_secret_history_scanning.sql");
 
@@ -162,6 +163,7 @@ impl Database {
         self.apply_migration(44, MIGRATION_0044)?;
         self.apply_migration(45, MIGRATION_0045)?;
         self.apply_migration(46, MIGRATION_0046)?;
+        self.apply_migration(47, MIGRATION_0047)?;
         Ok(())
     }
 
@@ -220,10 +222,10 @@ mod tests {
                 row.get(0)
             })
             .expect("query migrations");
-        assert_eq!(count, 46);
+        assert_eq!(count, 47);
         for version in [
             10i64, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30,
-            31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46,
+            31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47,
         ] {
             let applied: i64 = db
                 .connection()
@@ -235,6 +237,43 @@ mod tests {
                 .expect("query migration version");
             assert_eq!(applied, 1);
         }
+    }
+
+    #[test]
+    fn endpoint_security_migration_rolls_back_and_reapplies() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("soc.sqlite3");
+        let soc_tables = |db: &Database| -> i64 {
+            db.connection()
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name LIKE 'soc\\_%' ESCAPE '\\'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap()
+        };
+        {
+            let db = Database::open(&path).expect("open");
+            assert_eq!(soc_tables(&db), 32);
+            db.connection()
+                .execute(
+                    "INSERT INTO soc_assets (id, hostname, os, enrollment, enrolled_by, enrolled_ms)
+                     VALUES ('asset-h', 'h', 'linux', 'local', 't', 1)",
+                    [],
+                )
+                .unwrap();
+            db.connection()
+                .execute_batch(include_str!(
+                    "../migrations/0047_endpoint_security.down.sql"
+                ))
+                .expect("down migration");
+            db.connection()
+                .execute("DELETE FROM schema_migrations WHERE version = 47", [])
+                .unwrap();
+            assert_eq!(soc_tables(&db), 0);
+        }
+        let db = Database::open(&path).expect("reapply");
+        assert_eq!(soc_tables(&db), 32);
     }
 
     #[test]

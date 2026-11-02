@@ -7,12 +7,13 @@ import { GuidedSecurityOperator } from "../security/GuidedSecurityOperator";
 import { StaticSecurityPanel } from "../security/StaticSecurityPanel";
 import { NetworkAssessmentPanel } from "../security/NetworkAssessmentPanel";
 import { SupplyChainPanel } from "../security/SupplyChainPanel";
+import { SocWorkspace } from "../security/SocWorkspace";
 
 export function SecurityPage() {
-  type Mode = "developer" | "web" | "source" | "supply" | "benchmark" | "network";
+  type Mode = "developer" | "web" | "source" | "supply" | "benchmark" | "network" | "soc";
   const [mode, setMode] = useState<Mode>(() => {
     const requested = new URLSearchParams(window.location.hash.split("?")[1] ?? "").get("mode");
-    return ["developer", "web", "source", "supply", "benchmark", "network"].includes(requested ?? "") ? requested as Mode : "developer";
+    return ["developer", "web", "source", "supply", "benchmark", "network", "soc"].includes(requested ?? "") ? requested as Mode : "developer";
   });
 
   return (
@@ -41,8 +42,13 @@ export function SecurityPage() {
         <button role="tab" aria-selected={mode === "benchmark"} className={mode === "benchmark" ? "active" : ""} onClick={() => setMode("benchmark")}>
           Dataset Benchmarks
         </button>
+        <button role="tab" aria-selected={mode === "soc"} className={mode === "soc" ? "active" : ""} onClick={() => setMode("soc")}>
+          Endpoint Security Operations
+        </button>
       </div>
-      {mode === "developer" ? (
+      {mode === "soc" ? (
+        <SocWorkspace/>
+      ) : mode === "developer" ? (
         <GuidedSecurityOperator/>
       ) : mode === "web" ? (
         <AuthorizedWebSecurityPanel/>

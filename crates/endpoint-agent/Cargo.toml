@@ -1,0 +1,21 @@
+[package]
+name = "endpoint-agent"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "CodeTwin endpoint security agent: runs the local monitoring scheduler independently of the desktop UI."
+
+[[bin]]
+name = "codetwin-agent"
+path = "src/main.rs"
+
+[dependencies]
+codetwin-core = { path = "../codetwin-core" }
+endpoint-security = { path = "../endpoint-security" }
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-service = "0.8"
