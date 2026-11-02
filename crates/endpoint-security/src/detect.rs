@@ -363,19 +363,19 @@ impl Detector {
                     Some(&format!("Opened from alert {alert_id} ({})", def.id)),
                 )?;
                 report.incidents_created.push(id.clone());
-                if def.severity >= Severity::High {
-                    if let Some(n) = notify(
-                        conn,
-                        &format!("incident:{id}:{}", def.severity.as_str()),
-                        def.severity,
-                        &format!("New {} incident: {}", def.severity.as_str(), def.name),
-                        &format!("Asset {} — opened from alert {alert_id}.", ev.asset_id),
-                        Some(&id),
-                        Some(alert_id),
-                        now,
-                    )? {
-                        report.notifications.push(n);
-                    }
+                // Every incident is recorded; delivery channels route by
+                // their own minimum severity.
+                if let Some(n) = notify(
+                    conn,
+                    &format!("incident:{id}:{}", def.severity.as_str()),
+                    def.severity,
+                    &format!("New {} incident: {}", def.severity.as_str(), def.name),
+                    &format!("Asset {} — opened from alert {alert_id}.", ev.asset_id),
+                    Some(&id),
+                    Some(alert_id),
+                    now,
+                )? {
+                    report.notifications.push(n);
                 }
                 id
             }
@@ -456,19 +456,17 @@ pub fn refresh_incident(
             Some(to.as_str()),
             Some(&format!("Severity raised: {reason}")),
         )?;
-        if to >= Severity::High {
-            if let Some(n) = notify(
-                conn,
-                &format!("incident:{incident_id}:{}", to.as_str()),
-                to,
-                &format!("Incident escalated to {}: {title}", to.as_str()),
-                &format!("Asset {asset_id} — {reason}."),
-                Some(incident_id),
-                None,
-                now,
-            )? {
-                report.notifications.push(n);
-            }
+        if let Some(n) = notify(
+            conn,
+            &format!("incident:{incident_id}:{}", to.as_str()),
+            to,
+            &format!("Incident escalated to {}: {title}", to.as_str()),
+            &format!("Asset {asset_id} — {reason}."),
+            Some(incident_id),
+            None,
+            now,
+        )? {
+            report.notifications.push(n);
         }
     }
     if !report.incidents_created.iter().any(|i| i == incident_id)

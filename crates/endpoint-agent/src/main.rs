@@ -1,6 +1,6 @@
 //! `codetwin-agent` — runs CodeTwin's endpoint monitoring scheduler as a
-//! standalone process (or under a service manager the administrator set
-//! up), independent of the desktop window.
+//! standalone process or as a native Windows service / systemd unit that an
+//! administrator installed, independent of the desktop window.
 //!
 //! The agent never elevates itself, never hides, opens no network listener
 //! and only monitors the local machine after explicit enrollment.
@@ -11,9 +11,13 @@ use std::time::Duration;
 use codetwin_core::Database;
 use endpoint_security::collectors::{capabilities, host_identity, is_privileged};
 use endpoint_security::monitor::{self, MonitorContext};
+use endpoint_security::realtime::{self, RealtimeFim};
 use endpoint_security::util::now_ms;
 use endpoint_security::{response, Soc};
 use serde_json::json;
+
+#[cfg(windows)]
+mod winsvc;
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const APP_IDENTIFIER: &str = "dev.smshagor.codetwinml";
@@ -23,7 +27,7 @@ const USAGE: &str = "codetwin-agent <command> [--db PATH]
 
 Commands:
   enroll [--actor NAME]      Explicitly enroll this machine for monitoring
-  run [--once] [--mode standalone|service] [--tick-secs N]
+  run [--once] [--mode standalone|service] [--tick-secs N] [--no-realtime]
                              Run the monitoring scheduler until stopped
   stop                       Ask a running agent to shut down gracefully
   status                     Print agents, monitor tasks and open findings
@@ -31,10 +35,14 @@ Commands:
   fim-add PATH [--exclude PATTERN]...
                              Explicitly add a folder or file to integrity monitoring
   fim-list                   List monitored paths
-  service-unit               Print service-manager configuration to install
-                             the agent (run it yourself as administrator)
+  service install [--confirm] | uninstall | start | stop | restart | status
+                             Windows: manage the native service (administrator
+                             prompt required except for status; install only
+                             prints its plan until --confirm is given)
+  service-unit               Print a systemd unit (Linux) to install yourself
 
---db defaults to the CodeTwin desktop database in the user's app data folder.";
+--db defaults to the CodeTwin desktop database in the user's app data folder
+(for `service`, %ProgramData%\\CodeTwin\\endpoint\\codetwin.sqlite3).";
 
 fn default_db() -> Option<PathBuf> {
     let base = if cfg!(windows) {
@@ -49,13 +57,17 @@ fn default_db() -> Option<PathBuf> {
     Some(base.join(APP_IDENTIFIER).join("codetwin.sqlite3"))
 }
 
+#[derive(Clone)]
 struct Args {
     command: String,
     db: PathBuf,
+    db_given: bool,
     once: bool,
     mode: String,
     tick_secs: u64,
     actor: String,
+    realtime: bool,
+    confirm: bool,
     positional: Vec<String>,
     exclusions: Vec<String>,
 }
@@ -66,19 +78,27 @@ fn parse_args() -> Result<Args, String> {
     let mut args = Args {
         command,
         db: default_db().ok_or("cannot determine the default database path; pass --db")?,
+        db_given: false,
         once: false,
         mode: "standalone".into(),
         tick_secs: 15,
         actor: std::env::var("USERNAME")
             .or_else(|_| std::env::var("USER"))
             .unwrap_or_else(|_| "local-admin".into()),
+        realtime: true,
+        confirm: false,
         positional: Vec::new(),
         exclusions: Vec::new(),
     };
     while let Some(flag) = it.next() {
         match flag.as_str() {
-            "--db" => args.db = PathBuf::from(it.next().ok_or("--db needs a path")?),
+            "--db" => {
+                args.db = PathBuf::from(it.next().ok_or("--db needs a path")?);
+                args.db_given = true;
+            }
             "--once" => args.once = true,
+            "--no-realtime" => args.realtime = false,
+            "--confirm" => args.confirm = true,
             "--mode" => {
                 args.mode = it.next().ok_or("--mode needs a value")?;
                 if !["standalone", "service"].contains(&args.mode.as_str()) {
@@ -137,7 +157,9 @@ fn open(db: &Path) -> Result<Database, String> {
     Ok(database)
 }
 
-fn run(args: &Args) -> Result<(), String> {
+/// Run the scheduler and real-time FIM until `should_stop` (a service
+/// manager stop) or the stop file appears; with `--once`, one pass only.
+fn run(args: &Args, should_stop: &dyn Fn() -> bool) -> Result<(), String> {
     let database = open(&args.db)?;
     let soc = Soc::new(database.connection());
     let recovered_tasks = monitor::recover_interrupted(soc.conn).map_err(|e| e.to_string())?;
@@ -163,16 +185,32 @@ fn run(args: &Args) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     let stop_file = args.db.with_file_name(STOP_FILE);
     let _ = std::fs::remove_file(&stop_file);
+    let stopping = || should_stop() || stop_file.exists();
     log(
         "started",
         json!({"agent_id": agent_id, "asset_id": asset_id, "mode": args.mode, "privileged": privileged,
         "recovered_tasks": recovered_tasks, "stale_agents": stale_agents, "interrupted_responses": interrupted_responses}),
     );
+    let mut realtime = if args.realtime && !args.once {
+        match RealtimeFim::start(&soc, &asset_id, &format!("agent:{agent_id}")) {
+            Ok(rt) => {
+                log("realtime_started", json!(rt.status()));
+                Some(rt)
+            }
+            Err(e) => {
+                // Periodic FIM scanning still covers every path.
+                log("realtime_unavailable", json!({"error": e.to_string()}));
+                None
+            }
+        }
+    } else {
+        None
+    };
     let cancel = AtomicBool::new(false);
     let mut failure: Option<String> = None;
     let mut consecutive_errors = 0;
     loop {
-        if stop_file.exists() {
+        if stopping() {
             log("stop_requested", json!({}));
             break;
         }
@@ -207,11 +245,30 @@ fn run(args: &Args) -> Result<(), String> {
         if args.once {
             break;
         }
+        // Between ticks, process real-time file changes as they arrive
+        // (one-second slices so a stop request is honoured promptly).
         for _ in 0..args.tick_secs {
-            if stop_file.exists() {
+            if stopping() {
                 break;
             }
-            std::thread::sleep(Duration::from_secs(1));
+            match realtime.as_mut() {
+                Some(rt) => match rt.pump(&soc, &asset_id, Duration::from_secs(1)) {
+                    Ok(reports) => {
+                        for r in reports {
+                            log(
+                                "realtime_change",
+                                json!({"path": r.path, "created": r.created,
+                                "modified": r.modified, "deleted": r.deleted, "permissions_changed": r.permissions_changed}),
+                            );
+                        }
+                    }
+                    Err(e) => {
+                        log("realtime_error", json!({"error": e.to_string()}));
+                        realtime = None;
+                    }
+                },
+                None => std::thread::sleep(Duration::from_secs(1)),
+            }
         }
     }
     soc.stop_agent(&agent_id, failure.as_deref())
@@ -227,13 +284,10 @@ fn service_unit(args: &Args) -> String {
         .unwrap_or_else(|_| "codetwin-agent".into());
     let db = args.db.display();
     if cfg!(windows) {
-        format!(
-            "Run in an elevated PowerShell to start the agent at logon of this user (no SYSTEM rights):\n\n\
-             schtasks /Create /TN \"CodeTwin Endpoint Agent\" /SC ONLOGON /RL LIMITED /TR \"\\\"{exe}\\\" run --mode service --db \\\"{db}\\\"\"\n\n\
-             For elevated collection (Security event log), an administrator may use /RL HIGHEST instead.\n\
-             Remove with: schtasks /Delete /TN \"CodeTwin Endpoint Agent\" /F\n\
-             Note: a native Windows SCM service is not implemented; the scheduled task is the supported service mode."
-        )
+        "On Windows use the native service instead (from an Administrator prompt):\n\n  \
+         codetwin-agent service install            (prints the plan)\n  \
+         codetwin-agent service install --confirm  (registers and starts it)\n"
+            .to_string()
     } else {
         format!(
             "# Save as /etc/systemd/system/codetwin-agent.service, then (as root):\n\
@@ -244,6 +298,49 @@ fn service_unit(args: &Args) -> String {
              [Install]\nWantedBy=multi-user.target\n"
         )
     }
+}
+
+#[cfg(windows)]
+fn service_command(args: &Args) -> Result<serde_json::Value, String> {
+    let db = if args.db_given {
+        args.db.clone()
+    } else {
+        winsvc::default_service_db()
+    };
+    match args.positional.first().map(String::as_str) {
+        Some("status") | None => winsvc::status(),
+        Some("install") => {
+            let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+            let plan = winsvc::install_plan(&exe, &db);
+            if !args.confirm {
+                return Ok(json!({"dry_run": true, "plan": plan,
+                    "next": "review the plan, then rerun from an Administrator prompt with --confirm"}));
+            }
+            if !is_privileged() {
+                return Err("installing the service needs an elevated (Administrator) prompt; the agent does not elevate itself".into());
+            }
+            // Explicit enrollment of this machine into the service database.
+            let database = open(&db)?;
+            let id = host_identity();
+            Soc::new(database.connection())
+                .enroll_local_asset(&id.hostname, &id.os, &id.os_version, &args.actor)
+                .map_err(|e| e.to_string())?;
+            drop(database);
+            winsvc::install(&exe, &db)?;
+            let started = winsvc::start()?;
+            Ok(json!({"installed": true, "plan": plan, "status": started}))
+        }
+        Some("uninstall") => winsvc::uninstall(),
+        Some("start") => winsvc::start(),
+        Some("stop") => winsvc::stop(),
+        Some("restart") => winsvc::restart(),
+        Some(other) => Err(format!("unknown service action {other}\n\n{USAGE}")),
+    }
+}
+
+#[cfg(not(windows))]
+fn service_command(_args: &Args) -> Result<serde_json::Value, String> {
+    Err("native service control is Windows-only; on Linux install the systemd unit from `codetwin-agent service-unit`".into())
 }
 
 fn main() {
@@ -263,7 +360,16 @@ fn main() {
             log("enrolled", json!(asset));
             Ok(())
         }),
-        "run" => run(&args),
+        "run" => run(&args, &|| false),
+        #[cfg(windows)]
+        "service-host" => {
+            let mut service_args = args.clone();
+            service_args.mode = "service".into();
+            winsvc::run_as_service(Box::new(move |stop| run(&service_args, stop)))
+        }
+        "service" => service_command(&args).map(|v| {
+            println!("{}", serde_json::to_string_pretty(&v).unwrap_or_default());
+        }),
         "stop" => std::fs::write(args.db.with_file_name(STOP_FILE), b"stop")
             .map(|_| log("stop_requested", json!({"db": args.db})))
             .map_err(|e| e.to_string()),
@@ -271,10 +377,16 @@ fn main() {
             let soc = Soc::new(db.connection());
             let overview = soc.overview().map_err(|e| e.to_string())?;
             let tasks = monitor::tasks(soc.conn).map_err(|e| e.to_string())?;
+            let realtime = realtime::last_status(&soc).map_err(|e| e.to_string())?;
+            #[cfg(windows)]
+            let service = winsvc::status().unwrap_or_else(|e| json!({"error": e}));
+            #[cfg(not(windows))]
+            let service = json!({"native_service": "not applicable (use systemd)"});
             println!(
                 "{}",
-                serde_json::to_string_pretty(&json!({"overview": overview, "tasks": tasks}))
-                    .unwrap_or_default()
+                serde_json::to_string_pretty(&json!({"overview": overview, "tasks": tasks,
+                    "fim_realtime": realtime, "windows_service": service}))
+                .unwrap_or_default()
             );
             Ok(())
         }),

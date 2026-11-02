@@ -11,11 +11,14 @@
 //! Storage is the CodeTwin SQLite database (migration 0047). Every type here
 //! borrows a `rusqlite::Connection`; the caller owns opening and migrating it.
 
+pub mod alerting;
 pub mod analyst;
 pub mod collectors;
 pub mod detect;
+pub mod feeds;
 pub mod fim;
 pub mod monitor;
+pub mod realtime;
 pub mod redact;
 pub mod response;
 pub mod rules;

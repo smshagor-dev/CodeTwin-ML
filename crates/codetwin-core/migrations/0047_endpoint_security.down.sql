@@ -1,6 +1,8 @@
 -- Reverts 0047.
 DROP TABLE soc_settings;
 DROP TABLE soc_monitor_state;
+DROP TABLE soc_feed_state;
+DROP TABLE soc_notification_channels;
 DROP TABLE soc_notification_deliveries;
 DROP TABLE soc_notifications;
 DROP TRIGGER soc_response_audit_append_only;

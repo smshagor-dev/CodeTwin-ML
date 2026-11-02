@@ -11,14 +11,18 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use codetwin_core::Database;
-use endpoint_security::analyst;
+use endpoint_security::alerting::{self, ChannelConfig, ChannelSecret, SystemSecrets};
+use endpoint_security::analyst::{self, AnalystModel};
 use endpoint_security::collectors::{self, capabilities, host_identity, is_privileged};
+use endpoint_security::feeds::{self, OsvClient};
 use endpoint_security::monitor::{self, MonitorContext};
+use endpoint_security::realtime::{self, RealtimeFim};
 use endpoint_security::response::{self, ResponseContext};
 use endpoint_security::store::{AlertFilter, EventFilter};
 use endpoint_security::{fim, vuln, RawEvent, Severity, Soc};
 use serde_json::{json, Value};
 use tauri::{Emitter, Manager};
+use tauri_plugin_notification::NotificationExt;
 
 type Out<T> = Result<T, String>;
 
@@ -401,6 +405,29 @@ pub async fn soc_save_incident_report(
 
 // ------------------------------------------------------------- analyst
 
+/// The configured OpenAI-compatible model, only when it runs on this
+/// machine (CODETWIN_MODEL_ENDPOINT on loopback). It gets no tools; its
+/// hypotheses are validated against the evidence index by `analyst`.
+struct LocalAnalyst {
+    model: String,
+}
+
+impl AnalystModel for LocalAnalyst {
+    fn name(&self) -> String {
+        format!("local:{}", self.model)
+    }
+    fn complete(&self, system: &str, user: &str) -> Result<String, String> {
+        codetwin_core::native_agent_reasoning::loopback_completion(system, user, 1200)
+            .map(|(_, text)| text)
+    }
+}
+
+#[tauri::command]
+pub async fn soc_analyst_model_status() -> Out<Value> {
+    let status = codetwin_core::native_agent_reasoning::loopback_model_status();
+    Ok(json!({"available": status.configured, "detail": status.detail}))
+}
+
 #[tauri::command]
 pub async fn soc_investigate(
     app: tauri::AppHandle,
@@ -408,12 +435,24 @@ pub async fn soc_investigate(
     use_local_model: bool,
 ) -> Out<Value> {
     with_soc(app, move |soc, _| {
-        // This build has no local model client, so reports are the
-        // deterministic, evidence-bound analysis only.
-        if use_local_model {
-            return Err("Model hypotheses are not available in this build; run the investigation without a model.".into());
-        }
-        let record = analyst::investigate(soc, &incident_id, &operator(), None).map_err(err)?;
+        let model = if use_local_model {
+            let status = codetwin_core::native_agent_reasoning::loopback_model_status();
+            if !status.configured {
+                return Err(format!("No local model is available: {}", status.detail));
+            }
+            Some(LocalAnalyst {
+                model: std::env::var("CODETWIN_MODEL_ID").unwrap_or_default(),
+            })
+        } else {
+            None
+        };
+        let record = analyst::investigate(
+            soc,
+            &incident_id,
+            &operator(),
+            model.as_ref().map(|m| m as &dyn AnalystModel),
+        )
+        .map_err(err)?;
         Ok(json!(record))
     })
     .await
@@ -741,6 +780,25 @@ fn deliver_notifications(soc: &Soc, app: &tauri::AppHandle) {
             .map_err(|e| e.to_string());
         let _ = soc.record_delivery(&n.id, "in_app_toast", result.err().as_deref());
     }
+    // Native OS notifications for enabled `os` channels.
+    let Ok(channels) = alerting::channels(soc) else {
+        return;
+    };
+    for ch in channels
+        .into_iter()
+        .filter(|c| c.enabled && matches!(c.config, ChannelConfig::Os {}))
+    {
+        for n in alerting::pending_for(soc, &ch.id).unwrap_or_default() {
+            let result = app
+                .notification()
+                .builder()
+                .title(format!("CodeTwin {}: {}", n.severity, n.title))
+                .body(n.body.clone())
+                .show()
+                .map_err(|e| e.to_string());
+            let _ = soc.record_delivery(&n.id, &ch.id, result.err().as_deref());
+        }
+    }
 }
 
 struct DesktopMonitor {
@@ -792,39 +850,12 @@ pub async fn soc_desktop_monitor_start(app: tauri::AppHandle) -> Out<Value> {
     drop(guard);
     let thread_agent = agent_id.clone();
     std::thread::spawn(move || {
-        let mut failure = None;
-        while !cancel.load(Ordering::Relaxed) {
-            let database = match db(&app) {
-                Ok(d) => d,
-                Err(e) => {
-                    failure = Some(e);
-                    break;
-                }
-            };
-            let soc = Soc::new(database.connection());
-            if let Err(e) = soc.heartbeat(&thread_agent) {
-                failure = Some(e.to_string());
-                break;
+        let failure = match db(&app) {
+            Ok(database) => {
+                run_desktop_monitor(&app, &database, &thread_agent, &asset, privileged, &cancel)
             }
-            let ctx = MonitorContext {
-                asset_id: &asset,
-                privileged,
-                cancel: &cancel,
-            };
-            if let Ok(runs) = monitor::run_due(&soc, &ctx) {
-                if !runs.is_empty() {
-                    let _ = app.emit("soc://monitor", &runs);
-                }
-            }
-            deliver_notifications(&soc, &app);
-            drop(database);
-            for _ in 0..15 {
-                if cancel.load(Ordering::Relaxed) {
-                    break;
-                }
-                std::thread::sleep(Duration::from_secs(1));
-            }
-        }
+            Err(e) => Some(e),
+        };
         if let Ok(database) = db(&app) {
             let _ = Soc::new(database.connection()).stop_agent(&thread_agent, failure.as_deref());
         }
@@ -837,6 +868,54 @@ pub async fn soc_desktop_monitor_start(app: tauri::AppHandle) -> Out<Value> {
     Ok(json!({"running": true, "agent_id": agent_id}))
 }
 
+/// Scheduler ticks every 15 s with real-time FIM processed in between.
+/// Returns the failure that stopped it, if any.
+fn run_desktop_monitor(
+    app: &tauri::AppHandle,
+    database: &Database,
+    agent_id: &str,
+    asset: &str,
+    privileged: bool,
+    cancel: &AtomicBool,
+) -> Option<String> {
+    let soc = Soc::new(database.connection());
+    // Real-time FIM while the window is open; periodic scans remain.
+    let mut rt = RealtimeFim::start(&soc, asset, &format!("desktop:{agent_id}")).ok();
+    while !cancel.load(Ordering::Relaxed) {
+        if let Err(e) = soc.heartbeat(agent_id) {
+            return Some(e.to_string());
+        }
+        let ctx = MonitorContext {
+            asset_id: asset,
+            privileged,
+            cancel,
+        };
+        if let Ok(runs) = monitor::run_due(&soc, &ctx) {
+            if !runs.is_empty() {
+                let _ = app.emit("soc://monitor", &runs);
+            }
+        }
+        deliver_notifications(&soc, app);
+        for _ in 0..15 {
+            if cancel.load(Ordering::Relaxed) {
+                break;
+            }
+            match rt.as_mut() {
+                Some(watcher) => match watcher.pump(&soc, asset, Duration::from_secs(1)) {
+                    Ok(reports) if !reports.is_empty() => {
+                        let _ = app.emit("soc://fim", &reports);
+                        deliver_notifications(&soc, app);
+                    }
+                    Ok(_) => {}
+                    Err(_) => rt = None,
+                },
+                None => std::thread::sleep(Duration::from_secs(1)),
+            }
+        }
+    }
+    None
+}
+
 #[tauri::command]
 pub async fn soc_desktop_monitor_stop() -> Out<Value> {
     let guard = desktop_monitor()
@@ -846,4 +925,194 @@ pub async fn soc_desktop_monitor_stop() -> Out<Value> {
         m.cancel.store(true, Ordering::Relaxed);
     }
     Ok(json!({"stopping": guard.is_some()}))
+}
+
+// ------------------------------------------------- notification channels
+
+#[tauri::command]
+pub async fn soc_channels(app: tauri::AppHandle) -> Out<Value> {
+    with_soc(app, |soc, _| {
+        Ok(json!(alerting::channels(soc).map_err(err)?))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn soc_add_channel(
+    app: tauri::AppHandle,
+    name: String,
+    min_severity: String,
+    config: ChannelConfig,
+    secret: Option<ChannelSecret>,
+) -> Out<Value> {
+    with_soc(app, move |soc, _| {
+        let min = Severity::parse(&min_severity).ok_or("unknown severity")?;
+        let ch = alerting::add_channel(
+            soc,
+            &SystemSecrets,
+            &name,
+            min,
+            config,
+            secret.unwrap_or_default(),
+            &operator(),
+        )
+        .map_err(err)?;
+        Ok(json!(ch))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn soc_update_channel(
+    app: tauri::AppHandle,
+    id: String,
+    enabled: bool,
+    min_severity: String,
+) -> Out<Value> {
+    with_soc(app, move |soc, _| {
+        let min = Severity::parse(&min_severity).ok_or("unknown severity")?;
+        Ok(json!(
+            alerting::set_channel(soc, &id, enabled, min).map_err(err)?
+        ))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn soc_remove_channel(app: tauri::AppHandle, id: String) -> Out<()> {
+    with_soc(app, move |soc, _| {
+        alerting::remove_channel(soc, &SystemSecrets, &id).map_err(err)
+    })
+    .await
+}
+
+/// Send a labelled test message now. OS channels are shown by this app.
+#[tauri::command]
+pub async fn soc_test_channel(app: tauri::AppHandle, id: String) -> Out<Value> {
+    with_soc(app, move |soc, app| {
+        let ch = alerting::get_channel(soc, &id).map_err(err)?;
+        if matches!(ch.config, ChannelConfig::Os {}) {
+            let result = app
+                .notification()
+                .builder()
+                .title("CodeTwin test notification")
+                .body(format!(
+                    "Test for channel \"{}\". No incident is involved.",
+                    ch.name
+                ))
+                .show()
+                .map_err(|e| e.to_string());
+            return Ok(
+                json!({"channel": ch.id, "delivered": result.is_ok(), "error": result.err()}),
+            );
+        }
+        alerting::test_channel(soc, &SystemSecrets, &id, &operator()).map_err(err)
+    })
+    .await
+}
+
+// ------------------------------------------------------ advisory feeds
+
+#[tauri::command]
+pub async fn soc_feed_states(app: tauri::AppHandle) -> Out<Value> {
+    with_soc(app, |soc, _| {
+        let os_release = std::fs::read_to_string("/etc/os-release").ok();
+        Ok(json!({
+            "online_updates": feeds::online_enabled(soc).map_err(err)?,
+            "ecosystem": os_release.as_deref().and_then(feeds::distro_ecosystem),
+            "states": feeds::states(soc).map_err(err)?,
+        }))
+    })
+    .await
+}
+
+/// Refresh now. Online updates must already be enabled by the operator.
+#[tauri::command]
+pub async fn soc_refresh_feed(app: tauri::AppHandle) -> Out<Value> {
+    with_soc(app, |soc, _| {
+        if !feeds::online_enabled(soc).map_err(err)? {
+            return Err("Online advisory updates are disabled. Enable them first; package names and versions are sent to OSV.dev.".into());
+        }
+        let asset = require_local_asset(soc)?;
+        let os_release = std::fs::read_to_string("/etc/os-release").ok();
+        let ecosystem = os_release
+            .as_deref()
+            .and_then(feeds::distro_ecosystem)
+            .ok_or("OSV distribution advisories are available for Debian and Ubuntu only; packages on this system remain not assessed.")?;
+        let client = OsvClient::official().map_err(err)?;
+        let report = feeds::refresh_osv(soc, &asset, &client, &ecosystem).map_err(err)?;
+        let correlation = vuln::correlate(soc, &asset).map_err(err)?;
+        Ok(json!({"feed": report, "correlation": correlation}))
+    })
+    .await
+}
+
+// ------------------------------------------- real-time FIM / service state
+
+#[tauri::command]
+pub async fn soc_realtime_status(app: tauri::AppHandle) -> Out<Value> {
+    with_soc(app, |soc, _| {
+        Ok(json!(realtime::last_status(soc).map_err(err)?))
+    })
+    .await
+}
+
+/// State of the independently installed background service (read-only).
+#[tauri::command]
+pub async fn soc_service_status() -> Out<Value> {
+    tauri::async_runtime::spawn_blocking(service_status)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[cfg(windows)]
+fn service_status() -> Value {
+    use windows_service::service::{ServiceAccess, ServiceState};
+    use windows_service::service_manager::{ServiceManager, ServiceManagerAccess};
+    let manager = match ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)
+    {
+        Ok(m) => m,
+        Err(e) => return json!({"kind": "windows_service", "error": e.to_string()}),
+    };
+    match manager.open_service("CodeTwinEndpointAgent", ServiceAccess::QUERY_STATUS) {
+        Ok(svc) => match svc.query_status() {
+            Ok(st) => json!({"kind": "windows_service", "installed": true,
+                "running": st.current_state == ServiceState::Running,
+                "state": format!("{:?}", st.current_state).to_lowercase(), "pid": st.process_id}),
+            Err(e) => json!({"kind": "windows_service", "installed": true, "error": e.to_string()}),
+        },
+        Err(_) => json!({"kind": "windows_service", "installed": false, "running": false}),
+    }
+}
+
+#[cfg(not(windows))]
+fn service_status() -> Value {
+    match collectors::run_bounded(
+        "systemctl",
+        &[
+            "show",
+            "codetwin-agent",
+            "-p",
+            "LoadState",
+            "-p",
+            "ActiveState",
+        ],
+        Duration::from_secs(5),
+    ) {
+        Ok((_, out, _)) => {
+            let field = |k: &str| {
+                out.lines()
+                    .find_map(|l| l.strip_prefix(&format!("{k}=")))
+                    .unwrap_or_default()
+                    .trim()
+                    .to_string()
+            };
+            let (load, active) = (field("LoadState"), field("ActiveState"));
+            json!({"kind": "systemd", "installed": load == "loaded",
+                "running": active == "active", "state": active})
+        }
+        Err(e) => {
+            json!({"kind": "systemd", "installed": false, "running": false, "error": e.to_string()})
+        }
+    }
 }

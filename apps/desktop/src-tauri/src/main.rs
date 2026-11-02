@@ -1035,6 +1035,7 @@ fn main() {
 
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_notification::init())
         .setup(|app| {
             let app_data_dir = app.path().app_data_dir()?;
             std::fs::create_dir_all(&app_data_dir)?;
@@ -1396,6 +1397,16 @@ fn main() {
             soc_commands::soc_apply_retention,
             soc_commands::soc_desktop_monitor_start,
             soc_commands::soc_desktop_monitor_stop,
+            soc_commands::soc_analyst_model_status,
+            soc_commands::soc_channels,
+            soc_commands::soc_add_channel,
+            soc_commands::soc_update_channel,
+            soc_commands::soc_remove_channel,
+            soc_commands::soc_test_channel,
+            soc_commands::soc_feed_states,
+            soc_commands::soc_refresh_feed,
+            soc_commands::soc_realtime_status,
+            soc_commands::soc_service_status,
         ])
         .run(tauri::generate_context!())
         .expect("error while running CodeTwin ML");

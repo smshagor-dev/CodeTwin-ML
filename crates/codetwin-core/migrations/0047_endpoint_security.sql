@@ -339,6 +339,36 @@ CREATE TABLE soc_notification_deliveries (
     at_ms INTEGER NOT NULL
 );
 
+-- Delivery channels. Secrets (webhook URLs, signing keys, SMTP passwords)
+-- are never stored here: secret_ref names an OS credential-store entry
+-- ("keyring:<id>") or an environment variable ("env:CODETWIN_SOC_...").
+CREATE TABLE soc_notification_channels (
+    id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL CHECK(kind IN ('webhook','email','os')),
+    name TEXT NOT NULL,
+    enabled INTEGER NOT NULL CHECK(enabled IN (0,1)),
+    min_severity TEXT NOT NULL CHECK(min_severity IN ('info','low','medium','high','critical')),
+    config_json TEXT NOT NULL,
+    secret_ref TEXT CHECK(secret_ref IS NULL OR secret_ref LIKE 'keyring:%' OR secret_ref LIKE 'env:CODETWIN!_SOC!_%' ESCAPE '!'),
+    created_by TEXT NOT NULL,
+    created_ms INTEGER NOT NULL,
+    updated_ms INTEGER NOT NULL
+);
+
+-- Online advisory feed state: freshness, last error and a digest of what
+-- was fetched, so stale or failed updates are visible.
+CREATE TABLE soc_feed_state (
+    source TEXT PRIMARY KEY,
+    ecosystem TEXT NOT NULL,
+    endpoint TEXT NOT NULL,
+    last_attempt_ms INTEGER,
+    last_success_ms INTEGER,
+    last_error TEXT,
+    packages_queried INTEGER NOT NULL DEFAULT 0,
+    advisories INTEGER NOT NULL DEFAULT 0,
+    content_sha256 TEXT
+);
+
 CREATE TABLE soc_monitor_state (
     task TEXT PRIMARY KEY,
     enabled INTEGER NOT NULL CHECK(enabled IN (0,1)),

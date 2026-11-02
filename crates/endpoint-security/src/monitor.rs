@@ -15,7 +15,7 @@ use crate::collectors::{self, InventorySync};
 use crate::schema::{RawEvent, Severity, SourceKind};
 use crate::store::Soc;
 use crate::util::{now_ms, truncate};
-use crate::{fim, vuln, Result, SocError};
+use crate::{alerting, feeds, fim, vuln, Result, SocError};
 
 /// (task, default interval seconds, enabled by default)
 pub const DEFAULT_TASKS: &[(&str, i64, bool)] = &[
@@ -28,6 +28,7 @@ pub const DEFAULT_TASKS: &[(&str, i64, bool)] = &[
     ("posture", 3_600, true),
     ("vulnerabilities", 21_600, true),
     ("retention", 86_400, true),
+    ("notifications", 60, true),
 ];
 
 const MAX_BACKOFF_SECS: i64 = 6 * 3600;
@@ -271,8 +272,16 @@ fn execute(soc: &Soc, ctx: &MonitorContext, task: &str) -> Result<Value> {
                       "regressions": ingest.accepted}),
             )
         }
-        "vulnerabilities" => Ok(serde_json::to_value(vuln::correlate(soc, ctx.asset_id)?)?),
+        "vulnerabilities" => {
+            let os_release = std::fs::read_to_string("/etc/os-release").ok();
+            let feed = feeds::refresh_if_due(soc, ctx.asset_id, os_release.as_deref())?;
+            Ok(json!({"feed": feed, "correlation": vuln::correlate(soc, ctx.asset_id)?}))
+        }
         "retention" => Ok(serde_json::to_value(soc.apply_retention()?)?),
+        "notifications" => Ok(serde_json::to_value(alerting::deliver_pending(
+            soc,
+            &alerting::SystemSecrets,
+        )?)?),
         other => Err(SocError::NotFound(format!("monitor task {other}"))),
     }
 }

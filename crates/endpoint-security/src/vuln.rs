@@ -173,19 +173,28 @@ pub fn import_advisories(soc: &Soc, json_text: &str) -> Result<ImportReport> {
     }
     let feed: AdvisoryFeed = serde_json::from_str(json_text)
         .map_err(|e| SocError::Invalid(format!("advisory feed: {e}")))?;
-    if feed.source.trim().is_empty() || feed.source.len() > 120 {
+    store_advisories(soc, &feed.source, feed.advisories)
+}
+
+/// Validate and upsert advisories from one source (local file or feed).
+pub fn store_advisories(
+    soc: &Soc,
+    source: &str,
+    advisories: Vec<Advisory>,
+) -> Result<ImportReport> {
+    if source.trim().is_empty() || source.len() > 120 {
         return Err(SocError::Invalid(
             "feed source must be 1-120 characters".into(),
         ));
     }
     let now = now_ms();
     let mut report = ImportReport {
-        source: feed.source.clone(),
+        source: source.to_string(),
         imported: 0,
         rejected: Vec::new(),
     };
     let tx = soc.conn.unchecked_transaction()?;
-    for adv in feed.advisories {
+    for adv in advisories {
         let problem = if adv.id.is_empty() || adv.id.len() > 120 {
             Some("id must be 1-120 characters")
         } else if adv.package.trim().is_empty() || adv.package.len() > 256 {
@@ -233,7 +242,7 @@ pub fn import_advisories(soc: &Soc, json_text: &str) -> Result<ImportReport> {
                 serde_json::to_string(&adv.cwe)?,
                 adv.severity.as_str(),
                 truncate(&adv.summary, 2000),
-                feed.source,
+                source,
                 published,
                 now
             ],
@@ -314,15 +323,15 @@ pub fn correlate(soc: &Soc, asset_id: &str) -> Result<CorrelationReport> {
     let packages = stmt
         .query_map([asset_id], |r| {
             let detail: String = r.get(2)?;
-            let eco = serde_json::from_str::<Value>(&detail)
-                .ok()
-                .and_then(|d| d["ecosystem"].as_str().map(String::from))
-                .unwrap_or_default();
+            let detail = serde_json::from_str::<Value>(&detail).unwrap_or(Value::Null);
+            let text = |k: &str| detail[k].as_str().map(String::from);
             Ok((
                 r.get::<_, String>(0)?,
                 r.get::<_, String>(1)?,
-                eco,
+                text("ecosystem").unwrap_or_default(),
                 r.get::<_, i64>(3)?,
+                // Distribution advisories name the source package.
+                text("source").zip(text("source_version")),
             ))
         })?
         .collect::<std::result::Result<Vec<_>, _>>()?;
@@ -335,17 +344,35 @@ pub fn correlate(soc: &Soc, asset_id: &str) -> Result<CorrelationReport> {
     let covers = |eco: &str| eco_covered.iter().any(|e| e == "any" || e == eco);
     let unassessed = packages
         .iter()
-        .filter(|(_, _, eco, _)| !covers(eco))
+        .filter(|(_, _, eco, _, _)| !covers(eco))
         .count();
     let tx = soc.conn.unchecked_transaction()?;
     let mut matched_ids = Vec::new();
     let mut new_findings = 0;
-    for (name, version, eco, observed) in &packages {
+    for (name, version, eco, observed, src) in &packages {
         for (adv, source, imported) in &advisories {
-            if !(adv.ecosystem == "any" || adv.ecosystem == *eco) || !package_matches(adv, name) {
+            if !(adv.ecosystem == "any" || adv.ecosystem == *eco) {
                 continue;
             }
-            let Some(range) = adv.affected.iter().find(|r| in_range(version, r)) else {
+            // Match the binary package, or its source package compared at
+            // the source version.
+            let mut candidates = vec![(name.as_str(), version.as_str(), "package")];
+            if let Some((sname, sver)) = src {
+                if sname != name {
+                    candidates.push((sname.as_str(), sver.as_str(), "source_package"));
+                }
+            }
+            let Some((range, matched_name, matched_version, basis)) =
+                candidates.iter().find_map(|(n, v, basis)| {
+                    if !package_matches(adv, n) {
+                        return None;
+                    }
+                    adv.affected
+                        .iter()
+                        .find(|r| in_range(v, r))
+                        .map(|r| (r, *n, *v, *basis))
+                })
+            else {
                 continue;
             };
             let id = stable_id("vul", &format!("{asset_id}|{name}|{version}|{}", adv.id));
@@ -354,6 +381,7 @@ pub fn correlate(soc: &Soc, asset_id: &str) -> Result<CorrelationReport> {
             .min(10.0);
             let evidence = json!({
                 "package": name, "installed_version": version, "ecosystem": eco, "inventory_observed_ms": observed,
+                "matched_on": basis, "matched_name": matched_name, "matched_version": matched_version,
                 "advisory_id": adv.id, "advisory_source": source, "advisory_imported_ms": imported,
                 "matched_range": range, "cve": adv.cve, "cwe": adv.cwe, "summary": adv.summary,
                 "risk_basis": format!("severity {} x asset criticality {criticality} ({factor}) + {failing_posture} failing posture checks", adv.severity.as_str()),

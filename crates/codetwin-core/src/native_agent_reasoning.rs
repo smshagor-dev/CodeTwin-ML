@@ -134,6 +134,47 @@ fn validate_endpoint(value: &str) -> Result<Url, String> {
     Ok(url)
 }
 
+/// Whether a model is configured and runs on this machine. Security
+/// evidence (endpoint telemetry) may only be sent to a loopback model.
+pub fn loopback_model_status() -> ModelReadiness {
+    match ModelConfig::from_env() {
+        Ok(c) if is_loopback(&c.endpoint) => ModelReadiness {
+            configured: true,
+            detail: format!("Local model {} at {}", c.model, c.endpoint),
+        },
+        Ok(c) => ModelReadiness {
+            configured: false,
+            detail: format!(
+                "Configured model endpoint {} is not on this machine; endpoint security evidence is only sent to a loopback model",
+                c.endpoint.host_str().unwrap_or_default()
+            ),
+        },
+        Err(e) => ModelReadiness {
+            configured: false,
+            detail: e,
+        },
+    }
+}
+
+/// Read-only completion against the configured model, refused unless the
+/// endpoint is loopback. Returns (model id, text). No tools are exposed.
+pub fn loopback_completion(
+    system: &str,
+    input: &str,
+    max_tokens: u32,
+) -> Result<(String, String), String> {
+    let config = ModelConfig::from_env()?;
+    if !is_loopback(&config.endpoint) {
+        return Err("Endpoint security evidence is only sent to a model on this machine (loopback endpoint)".into());
+    }
+    let text = config.complete(system, input, max_tokens.min(4000))?;
+    Ok((config.model, text))
+}
+
+fn is_loopback(url: &Url) -> bool {
+    ["localhost", "127.0.0.1", "::1", "[::1]"].contains(&url.host_str().unwrap_or_default())
+}
+
 const ALLOWED_ROLES: [&str; 6] = ["scout", "source", "secrets", "qa", "database", "runtime"];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
