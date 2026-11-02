@@ -6,6 +6,8 @@ members = [
   "crates/database-analyzer",
   "crates/dataset-benchmark",
   "crates/dependency-audit",
+  "crates/endpoint-agent",
+  "crates/endpoint-security",
   "crates/lsp-enrichment",
   "crates/model-gateway",
   "crates/project-discovery",

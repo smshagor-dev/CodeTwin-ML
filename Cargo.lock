@@ -738,6 +738,7 @@ version = "0.1.0"
 dependencies = [
  "codetwin-core",
  "dataset-benchmark",
+ "endpoint-security",
  "libc",
  "model-gateway",
  "project-discovery",
@@ -1446,6 +1447,32 @@ name = "endi"
 version = "1.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "66b7e2430c6dff6a955451e2cfc438f09cea1965a9d6f87f7e3b90decc014099"
+
+[[package]]
+name = "endpoint-agent"
+version = "0.1.0"
+dependencies = [
+ "codetwin-core",
+ "endpoint-security",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "endpoint-security"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "codetwin-core",
+ "regex",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror 2.0.21",
+ "walkdir",
+]
 
 [[package]]
 name = "enum-as-inner"

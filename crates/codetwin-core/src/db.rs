@@ -60,6 +60,7 @@ const MIGRATION_0053: &str = include_str!("../migrations/0053_temporal_memory.sq
 const MIGRATION_0054: &str = include_str!("../migrations/0054_semantic_memory.sql");
 const MIGRATION_0055: &str = include_str!("../migrations/0055_citation_verification.sql");
 const MIGRATION_0056: &str = include_str!("../migrations/0056_signed_workflow_reports.sql");
+const MIGRATION_0057: &str = include_str!("../migrations/0057_endpoint_security.sql");
 
 /// Reverse migrations, newest last. `rollback_to` refuses to cross a
 /// version that has none.
@@ -76,10 +77,14 @@ const DOWN_MIGRATIONS: &[(i64, &str)] = &[
         56,
         include_str!("../migrations/0056_signed_workflow_reports.down.sql"),
     ),
+    (
+        57,
+        include_str!("../migrations/0057_endpoint_security.down.sql"),
+    ),
 ];
 
 /// Highest schema version this build applies.
-pub const LATEST_SCHEMA_VERSION: i64 = 56;
+pub const LATEST_SCHEMA_VERSION: i64 = 57;
 /// Pre-migration backups retained next to the database file.
 const MIGRATION_BACKUPS_KEPT: usize = 3;
 
@@ -295,6 +300,7 @@ impl Database {
         self.apply_migration(54, MIGRATION_0054)?;
         self.apply_migration(55, MIGRATION_0055)?;
         self.apply_migration(56, MIGRATION_0056)?;
+        self.apply_migration(57, MIGRATION_0057)?;
         Ok(())
     }
 
@@ -369,7 +375,7 @@ mod tests {
             let db = Database::open(&path).expect("upgrade");
             assert_eq!(db.schema_version().unwrap(), Some(LATEST_SCHEMA_VERSION));
         }
-        let kept = backups(dir.path(), "codetwin.sqlite3.pre-v53-v56-");
+        let kept = backups(dir.path(), "codetwin.sqlite3.pre-v53-v57-");
         assert_eq!(kept.len(), 3, "older backups are pruned");
         let restored = Database::open(&kept[0]).expect("backup opens and migrates");
         assert_eq!(
@@ -382,6 +388,38 @@ mod tests {
         Database::open(&fresh).expect("fresh");
         Database::open(&fresh).expect("reopen");
         assert!(backups(dir.path(), "fresh.sqlite3.pre-v").is_empty());
+    }
+
+    #[test]
+    fn endpoint_security_migration_rolls_back_and_reapplies() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("soc.sqlite3");
+        let soc_tables = |db: &Database| -> i64 {
+            db.connection()
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name LIKE 'soc\\_%' ESCAPE '\\'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap()
+        };
+        {
+            let db = Database::open(&path).expect("open");
+            assert_eq!(soc_tables(&db), 27);
+            db.connection()
+                .execute(
+                    "INSERT INTO soc_assets (id, hostname, os, enrollment, enrolled_by, enrolled_ms)
+                     VALUES ('asset-h', 'h', 'linux', 'local', 't', 1)",
+                    [],
+                )
+                .unwrap();
+            db.rollback_to(56).expect("rollback");
+            assert_eq!(soc_tables(&db), 0);
+            assert_eq!(db.schema_version().unwrap(), Some(56));
+        }
+        let db = Database::open(&path).expect("reapply");
+        assert_eq!(db.schema_version().unwrap(), Some(LATEST_SCHEMA_VERSION));
+        assert_eq!(soc_tables(&db), 27);
     }
 
     #[test]
