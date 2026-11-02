@@ -39,7 +39,7 @@ impl ModelConfig {
         let token = env::var("CODETWIN_MODEL_TOKEN")
             .ok()
             .filter(|s| !s.is_empty());
-        let local = ["localhost", "127.0.0.1", "::1"].contains(&url.host_str().unwrap_or_default());
+        let local = is_loopback_endpoint(&url);
         if !local && token.is_none() {
             return Err("Remote model requests require a configured API token".into());
         }
@@ -71,9 +71,14 @@ impl ModelConfig {
                 { "role": "user", "content": input }
             ]
         });
-        let mut request = Client::builder()
+        let mut client = Client::builder()
             .timeout(Duration::from_secs(45))
-            .redirect(Policy::none())
+            .redirect(Policy::none());
+        // Never send local incident evidence through an environment-configured proxy.
+        if is_loopback_endpoint(&self.endpoint) {
+            client = client.no_proxy();
+        }
+        let mut request = client
             .build()
             .map_err(to_error)?
             .post(self.endpoint.clone())
@@ -121,10 +126,9 @@ fn validate_endpoint(value: &str) -> Result<Url, String> {
     {
         return Err("Model endpoint must not contain credentials, query or fragment".into());
     }
-    let host = url
-        .host_str()
+    url.host_str()
         .ok_or("Model endpoint is missing a hostname")?;
-    let local = ["localhost", "127.0.0.1", "::1"].contains(&host);
+    let local = is_loopback_endpoint(&url);
     if url.scheme() != "https" && !(local && url.scheme() == "http") {
         return Err("Model API must use HTTPS except for loopback connections".into());
     }
@@ -132,6 +136,64 @@ fn validate_endpoint(value: &str) -> Result<Url, String> {
         return Err("Use the full OpenAI-compatible /chat/completions endpoint".into());
     }
     Ok(url)
+}
+
+fn is_loopback_endpoint(url: &Url) -> bool {
+    let host = url.host_str().unwrap_or_default();
+    host == "localhost"
+        || host
+            .trim_matches(['[', ']'])
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
+}
+
+/// Resolve only the conventional localhost alias without consulting DNS.
+/// The local analyst must never send incident evidence to a remote provider.
+fn validate_loopback_endpoint(value: &str) -> Result<Url, String> {
+    let mut url = validate_endpoint(value)?;
+    if !is_loopback_endpoint(&url) {
+        return Err("Security evidence is only sent to a model on this machine".into());
+    }
+    if url.host_str() == Some("localhost") {
+        url.set_host(Some("127.0.0.1"))
+            .map_err(|_| "Invalid local model endpoint".to_string())?;
+    }
+    Ok(url)
+}
+
+fn loopback_config() -> Result<ModelConfig, String> {
+    let mut config = ModelConfig::from_env()?;
+    config.endpoint = validate_loopback_endpoint(config.endpoint.as_str())?;
+    Ok(config)
+}
+
+/// Configuration readiness only; this does not claim the model is reachable.
+pub fn loopback_model_status() -> ModelReadiness {
+    match loopback_config() {
+        Ok(_) => ModelReadiness {
+            configured: true,
+            detail: "A loopback-only model endpoint is configured; reachability is unverified"
+                .into(),
+        },
+        Err(detail) => ModelReadiness {
+            configured: false,
+            detail,
+        },
+    }
+}
+
+/// Bounded, tool-free local inference for the opt-in SOC analyst.
+pub fn loopback_completion(
+    system: &str,
+    user: &str,
+    max_tokens: u32,
+) -> Result<(String, String), String> {
+    if system.len() > 32_768 || user.len() > 32_768 || !(1..=4096).contains(&max_tokens) {
+        return Err("Local model input or token budget exceeded its limit".into());
+    }
+    let config = loopback_config()?;
+    let output = config.complete(system, user, max_tokens)?;
+    Ok((config.model, output))
 }
 
 const ALLOWED_ROLES: [&str; 6] = ["scout", "source", "secrets", "qa", "database", "runtime"];
@@ -387,6 +449,31 @@ mod tests {
         let planner = NativeReviewReasoner::new(&db);
         assert!(planner.suggest_roles("missing", "Review", false).is_err());
         assert!(planner.suggest_roles("missing", "Review", true).is_err());
+    }
+
+    #[test]
+    fn soc_model_endpoint_is_pinned_to_loopback() {
+        let url = validate_loopback_endpoint("http://localhost:8080/v1/chat/completions").unwrap();
+        assert_eq!(url.host_str(), Some("127.0.0.1"));
+        for allowed in [
+            "http://127.0.0.1:8080/v1/chat/completions",
+            "http://127.1.2.3:8080/v1/chat/completions",
+            "http://[::1]:8080/v1/chat/completions",
+        ] {
+            assert!(validate_loopback_endpoint(allowed).is_ok(), "{allowed}");
+        }
+        for denied in [
+            "https://api.example.org/v1/chat/completions",
+            "https://localhost.evil.example/v1/chat/completions",
+            "http://192.168.1.2/v1/chat/completions",
+            "http://user:pass@127.0.0.1/v1/chat/completions",
+            "http://127.0.0.1/v1/chat/completions?redirect=remote",
+        ] {
+            assert!(validate_loopback_endpoint(denied).is_err(), "{denied}");
+        }
+        assert!(loopback_completion("", "", 0).is_err());
+        assert!(loopback_completion("", "", 4097).is_err());
+        assert!(loopback_completion("", &"x".repeat(32_769), 1).is_err());
     }
 
     #[test]

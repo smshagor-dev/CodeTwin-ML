@@ -1,4 +1,5 @@
 mod access_policy;
+pub mod adversarial;
 pub use access_policy::{
     object_policy_report_metadata, object_policy_scan_outcome, run_object_access_policy,
     AccessPolicyOutcome, AccessPolicyStatus, ObjectAccessPolicy,

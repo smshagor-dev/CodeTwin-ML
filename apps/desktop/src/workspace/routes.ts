@@ -14,6 +14,7 @@ export const workspaceRoutes = [
   "documentation",
   "support",
   "workflows",
+  "adversarial",
 ] as const;
 
 export const advancedRoutes = [

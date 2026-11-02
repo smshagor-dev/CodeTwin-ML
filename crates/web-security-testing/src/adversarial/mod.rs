@@ -1,0 +1,416 @@
+//! Owner-approved, synthetic business-logic tests. Transport, DNS pinning,
+//! redirection, credential isolation and budgets reuse the existing scanner.
+use crate::{
+    AuthContext, CheckConfig, RequestBudget, ScanConfig, ScopeConfig, ScopePolicy, ScopedRequester,
+    SourceEndpointSeed,
+};
+use reqwest::Method;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+pub fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis()
+        .min(u128::from(u64::MAX)) as u64
+}
+fn hash(s: impl AsRef<[u8]>) -> String {
+    format!("{:x}", Sha256::digest(s.as_ref()))
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Identity {
+    pub id: String,
+    pub role: String,
+    pub tenant: String,
+    pub synthetic: bool,
+    pub auth: AuthContext,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct RoutePolicy {
+    pub method: String,
+    pub path: String,
+    pub allowed_roles: Vec<String>,
+    pub tenant_isolated: bool,
+    #[serde(default)]
+    pub read_only: bool,
+    #[serde(default)]
+    pub owner_tenant: Option<String>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Transition {
+    pub id: String,
+    pub from: String,
+    pub to: String,
+    pub method: String,
+    pub path: String,
+    pub body: Value,
+    pub prerequisites: Vec<String>,
+    pub allowed_roles: Vec<String>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Predicate {
+    pub pointer: String,
+    pub operator: String,
+    pub value: Value,
+}
+impl Predicate {
+    fn evaluate(&self, state: &Value) -> Option<bool> {
+        let v = state.pointer(&self.pointer)?;
+        match self.operator.as_str() {
+            "eq" => Some(v == &self.value),
+            "gt" | "lte" => {
+                let order = if let (Some(a), Some(b)) = (v.as_i64(), self.value.as_i64()) {
+                    Some(a.cmp(&b))
+                } else if let (Some(a), Some(b)) = (v.as_u64(), self.value.as_u64()) {
+                    Some(a.cmp(&b))
+                } else {
+                    v.as_f64()?.partial_cmp(&self.value.as_f64()?)
+                }?;
+                Some(if self.operator == "gt" {
+                    order.is_gt()
+                } else {
+                    !order.is_gt()
+                })
+            }
+            _ => None,
+        }
+    }
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Invariant {
+    pub id: String,
+    pub description: String,
+    pub when: Predicate,
+    pub must: Predicate,
+    pub impact: String,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Workflow {
+    pub id: String,
+    pub owner_tenant: String,
+    pub actor_id: String,
+    pub state_path: String,
+    #[serde(default)]
+    pub state_pointer: Option<String>,
+    pub transitions: Vec<Transition>,
+    pub invariants: Vec<Invariant>,
+}
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SandboxEnvironment {
+    Local,
+    Staging,
+}
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Assessment {
+    pub environment: SandboxEnvironment,
+    pub scope: ScopeConfig,
+    pub project_id: Option<String>,
+    pub source_seeds: Vec<SourceEndpointSeed>,
+    /// Captured browser navigation and network evidence, supplied by the owner.
+    pub browser_seeds: Vec<SourceEndpointSeed>,
+    pub identities: Vec<Identity>,
+    pub authorization: Vec<RoutePolicy>,
+    pub workflows: Vec<Workflow>,
+    pub sandbox_origin: String,
+    pub synthetic_data_confirmed: bool,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct InventoryRoute {
+    pub method: String,
+    pub url: String,
+    pub sources: Vec<String>,
+    pub classifications: Vec<String>,
+    pub observed_status: Option<u16>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct TestCase {
+    pub id: String,
+    pub kind: String,
+    pub identity_id: String,
+    pub workflow_id: Option<String>,
+    pub transition_id: Option<String>,
+    pub method: String,
+    pub path: String,
+    pub expected_allowed: bool,
+    pub setup: Vec<String>,
+    pub repeat: usize,
+    pub requires_mutation_approval: bool,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Plan {
+    pub digest: String,
+    pub created_ms: u64,
+    pub routes: Vec<InventoryRoute>,
+    pub workflows: Vec<Workflow>,
+    pub tests: Vec<TestCase>,
+    pub coverage: BTreeMap<String, usize>,
+    pub uncertainty: Vec<String>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Approval {
+    pub digest: String,
+    pub expires_ms: u64,
+    pub state_changes_approved: bool,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Finding {
+    pub id: String,
+    pub rule: String,
+    pub test_id: String,
+    pub timestamp_ms: u64,
+    pub confidence: String,
+    pub impact: String,
+    pub expected: String,
+    pub actual: String,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct TestResult {
+    pub test_id: String,
+    pub status: String,
+    pub identity_id: String,
+    pub method: String,
+    pub url: String,
+    pub timestamp_ms: u64,
+    pub response_status: Option<u16>,
+    pub response_sha256: Option<String>,
+    pub state_before_sha256: Option<String>,
+    pub state_after_sha256: Option<String>,
+    pub reason: Option<String>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Report {
+    pub session_id: String,
+    pub digest: String,
+    pub started_ms: u64,
+    pub finished_ms: u64,
+    pub status: String,
+    pub results: Vec<TestResult>,
+    pub findings: Vec<Finding>,
+    pub requests_used: usize,
+}
+
+fn validate(a: &Assessment) -> Result<ScopePolicy, String> {
+    if a.identities.len() > 16
+        || a.workflows.len() > 16
+        || a.authorization.len() > 200
+        || a.source_seeds.len() + a.browser_seeds.len() > 1000
+    {
+        return Err("assessment exceeds bounded input limits".into());
+    }
+    if serde_json::to_vec(a).map_err(|e| e.to_string())?.len() > 262_144 {
+        return Err("assessment contract exceeds 256 KiB".into());
+    }
+    let policy = ScopePolicy::new(a.scope.clone()).map_err(|e| e.to_string())?;
+    if matches!(a.environment, SandboxEnvironment::Local) {
+        let is_loopback = match policy.target().host() {
+            Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+            Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+            _ => false,
+        };
+        let hosts_local = policy.config().allowed_hostnames.iter().all(|h| {
+            h.trim_matches(['[', ']'])
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(|ip| ip.is_loopback())
+        });
+        if !is_loopback || !hosts_local || !policy.config().allowed_subdomains.is_empty() {
+            return Err("local sandbox requires literal loopback addresses and no subdomains; named isolated targets require an explicit staging contract".into());
+        }
+    }
+    let mut ids = BTreeSet::new();
+    for i in &a.identities {
+        if i.tenant.len() > 64
+            || !i
+                .tenant
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        {
+            return Err("tenant identifiers must be bounded alphanumeric labels".into());
+        }
+        if !i.synthetic
+            || i.id.is_empty()
+            || i.id.len() > 128
+            || !ids.insert(&i.id)
+            || !["anonymous", "user", "admin", "cross_tenant"].contains(&i.role.as_str())
+        {
+            return Err(
+                "distinct owner-provided synthetic identities with supported roles are required"
+                    .into(),
+            );
+        }
+        if i.role == "anonymous" && i.auth != AuthContext::default() {
+            return Err("anonymous identity must not carry credentials".into());
+        }
+    }
+    let origin = policy.target().origin().ascii_serialization();
+    if a.sandbox_origin != origin {
+        return Err("sandbox origin must exactly match the authorized target origin".into());
+    }
+    let mut workflow_ids = BTreeSet::new();
+    for w in &a.workflows {
+        if w.id.is_empty() || w.id.len() > 128 || !workflow_ids.insert(&w.id) {
+            return Err("workflow identifiers must be nonempty and unique".into());
+        }
+        if w.state_pointer
+            .as_ref()
+            .is_some_and(|p| !p.starts_with('/'))
+        {
+            return Err("invalid workflow state pointer".into());
+        }
+        if w.invariants.is_empty() && w.state_pointer.is_none() {
+            return Err("workflow requires a verifiable invariant or state pointer".into());
+        }
+        if w.transitions.len() > 32
+            || w.invariants.len() > 32
+            || !a
+                .identities
+                .iter()
+                .any(|i| i.id == w.actor_id && i.tenant == w.owner_tenant)
+        {
+            return Err("workflow exceeds limits or has no synthetic owning actor".into());
+        }
+        if !w.state_path.contains("{{case_id}}") {
+            return Err("state readback must bind the isolated synthetic case identifier".into());
+        }
+        assert_path(&policy, &w.state_path)?;
+        let unique: BTreeSet<_> = w.transitions.iter().map(|t| &t.id).collect();
+        if unique.len() != w.transitions.len() {
+            return Err("duplicate transition identifier".into());
+        }
+        for t in &w.transitions {
+            if t.id.is_empty()
+                || t.id.len() > 128
+                || t.from.is_empty()
+                || t.to.is_empty()
+                || t.from.len() > 128
+                || t.to.len() > 128
+            {
+                return Err("workflow labels must be bounded nonempty identifiers".into());
+            }
+            if !t.path.contains("{{case_id}}") && !t.body.to_string().contains("{{case_id}}") {
+                return Err(
+                    "workflow operations must bind the isolated synthetic case identifier".into(),
+                );
+            }
+            assert_path(&policy, &t.path)?;
+            if !["GET", "POST", "PUT", "PATCH", "DELETE"].contains(&t.method.as_str())
+                || t.body.to_string().len() > 16_384
+            {
+                return Err("invalid transition method or oversized synthetic body".into());
+            }
+            prerequisites(w, &t.id, &mut BTreeSet::new(), &mut Vec::new())?;
+        }
+        let mut rule_ids = BTreeSet::new();
+        for rule in &w.invariants {
+            if rule.id.is_empty()
+                || rule.id.len() > 128
+                || rule.description.len() > 1024
+                || rule.impact.len() > 1024
+                || !rule_ids.insert(&rule.id)
+            {
+                return Err("invariant identifiers must be nonempty and unique".into());
+            }
+            for p in [&rule.when, &rule.must] {
+                if p.pointer.len() > 512
+                    || p.value.is_array()
+                    || p.value.is_object()
+                    || p.value.to_string().len() > 4096
+                    || !p.pointer.starts_with('/')
+                    || !["eq", "gt", "lte"].contains(&p.operator.as_str())
+                {
+                    return Err("invalid invariant predicate".into());
+                }
+            }
+        }
+    }
+    for r in &a.authorization {
+        if r.tenant_isolated && r.owner_tenant.as_ref().is_none_or(|t| t.is_empty()) {
+            return Err(
+                "tenant-isolated authorization policies require an explicit owner tenant".into(),
+            );
+        }
+        if !r.read_only && !r.path.contains("{{case_id}}") {
+            return Err("potentially mutating authorization routes must bind a synthetic case ID; use a workflow contract for request bodies".into());
+        }
+        if r.read_only && !["GET", "HEAD", "OPTIONS"].contains(&r.method.as_str()) {
+            return Err("read-only authorization contracts require safe HTTP methods".into());
+        }
+        assert_path(&policy, &r.path)?;
+        if !["GET", "HEAD", "OPTIONS", "POST", "PUT", "PATCH", "DELETE"]
+            .contains(&r.method.as_str())
+        {
+            return Err("invalid authorization method".into());
+        }
+    }
+    Ok(policy)
+}
+fn assert_path(policy: &ScopePolicy, path: &str) -> Result<url::Url, String> {
+    if path.len() > 2048 || !path.starts_with('/') || path.starts_with("//") || path.contains('#') {
+        return Err("only same-origin absolute paths are accepted".into());
+    }
+    let u = policy.target().join(path).map_err(|e| e.to_string())?;
+    if u.origin() != policy.target().origin() {
+        return Err("cross-origin route rejected".into());
+    }
+    policy.assert_url(&u).map_err(|e| e.to_string())?;
+    Ok(u)
+}
+fn prerequisites(
+    w: &Workflow,
+    id: &str,
+    visiting: &mut BTreeSet<String>,
+    out: &mut Vec<String>,
+) -> Result<(), String> {
+    if !visiting.insert(id.into()) {
+        return Err("cyclic workflow prerequisites".into());
+    }
+    let t = w
+        .transitions
+        .iter()
+        .find(|t| t.id == id)
+        .ok_or("unknown workflow prerequisite")?;
+    for p in &t.prerequisites {
+        if !out.contains(p) {
+            prerequisites(w, p, visiting, out)?;
+            out.push(p.clone());
+        }
+    }
+    visiting.remove(id);
+    Ok(())
+}
+
+mod discovery;
+mod executor;
+mod planner;
+pub use discovery::prepare;
+pub use executor::{execute, execute_with_progress};
+use planner::build_tests;
+
+#[cfg(test)]
+mod predicate_tests {
+    use super::*;
+    #[test]
+    fn integer_money_limits_do_not_round_above_double_precision() {
+        let p = Predicate {
+            pointer: "/amount".into(),
+            operator: "gt".into(),
+            value: serde_json::json!(9007199254740992_u64),
+        };
+        assert_eq!(
+            p.evaluate(&serde_json::json!({"amount":9007199254740993_u64})),
+            Some(true)
+        );
+        assert_eq!(p.evaluate(&serde_json::json!({})), None);
+    }
+}
