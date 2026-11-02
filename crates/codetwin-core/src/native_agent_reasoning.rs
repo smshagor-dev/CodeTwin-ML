@@ -126,7 +126,8 @@ fn validate_endpoint(value: &str) -> Result<Url, String> {
     {
         return Err("Model endpoint must not contain credentials, query or fragment".into());
     }
-    url.host_str().ok_or("Model endpoint is missing a hostname")?;
+    url.host_str()
+        .ok_or("Model endpoint is missing a hostname")?;
     let local = is_loopback_endpoint(&url);
     if url.scheme() != "https" && !(local && url.scheme() == "http") {
         return Err("Model API must use HTTPS except for loopback connections".into());
@@ -171,7 +172,8 @@ pub fn loopback_model_status() -> ModelReadiness {
     match loopback_config() {
         Ok(_) => ModelReadiness {
             configured: true,
-            detail: "A loopback-only model endpoint is configured; reachability is unverified".into(),
+            detail: "A loopback-only model endpoint is configured; reachability is unverified"
+                .into(),
         },
         Err(detail) => ModelReadiness {
             configured: false,
