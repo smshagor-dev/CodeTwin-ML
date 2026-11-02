@@ -21,6 +21,7 @@ const origin = 'http://127.0.0.1:4174';
       window.fixture = JSON.parse(sessionStorage.getItem('assessmentFixture') || 'null') || { calls: [], jobs: { a: [], b: [] }, failed: false, stale: false, failPlan: false, theme: 'light' };
       window.addEventListener('beforeunload', () => sessionStorage.setItem('assessmentFixture', JSON.stringify(window.fixture)));
       const projects = ['a','b'].map(id => ({ id, display_name: 'Project ' + id, root_path: '/local/' + id, file_count: 1, symbol_count: 1, language_count: 1, last_index_status: 'completed', last_indexed_at: date }));
+      window.isTauri = true;
       window.__TAURI_INTERNALS__ = { invoke: async (command, args = {}) => {
         const f = window.fixture; f.calls.push({ command, args });
         if (command === 'list_projects') return projects;
