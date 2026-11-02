@@ -4,7 +4,7 @@ CodeTwin's own local-first endpoint security layer: host telemetry, a
 normalized event pipeline, declarative detection, incident correlation, file
 integrity monitoring, posture and offline vulnerability correlation, an
 evidence-bound analyst and human-approved response. It shares the CodeTwin
-SQLite database (migration `0057_endpoint_security`) and does not depend on,
+SQLite database (migration `0047_endpoint_security`) and does not depend on,
 embed or copy any external SIEM/XDR. Wazuh, Falco, osquery, Sigma and
 Velociraptor were used only as architectural references; no rules or code
 were taken from them.
@@ -109,11 +109,12 @@ collector concurrently; stale claims are released after 30 minutes.
 
 `analyst::investigate` builds a report in which every statement cites ids
 from an evidence index (incident, alerts, rules, events, posture checks,
-vulnerability observations, succeeded responses). With the configured local
-loopback model, hypotheses may be added; the case file is fenced as untrusted
-data, the model gets no tools, and hypotheses citing unknown ids, mentioning
+vulnerability observations, succeeded responses). The library also accepts
+an `AnalystModel` for hypotheses: the case file is fenced as untrusted data,
+the model gets no tools, and hypotheses citing unknown ids, mentioning
 unknown ids, or asserting remediation without a succeeded response are
-rejected and listed. Security evidence is not sent to cloud providers.
+rejected and listed. The desktop build has no model client, so it produces
+the deterministic report only. Security evidence is never sent off the machine.
 
 ## Response
 
@@ -148,7 +149,8 @@ not implemented.
 
 Remote multi-endpoint enrollment and authenticated transport (no listener is
 opened), kernel-level telemetry, real-time file watchers, Windows SCM service,
-online advisory updates, OS/email/webhook notifications, macOS collectors.
+online advisory updates, OS/email/webhook notifications, macOS collectors,
+model-backed analyst hypotheses in the desktop app.
 
 ## Dependencies
 
