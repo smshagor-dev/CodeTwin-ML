@@ -4,7 +4,9 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { workspaceApi } from "../api";
 import { Icon, type IconName } from "../Icon";
 import { navigate } from "../routes";
-import type { GuidedSecuritySessionRecord } from "../types";
+import { GUIDED_AUTHORIZATION_STATEMENT } from "../security/guidedSecurityModel";
+import type { GuidedSecuritySessionRecord, WebsiteRecord } from "../types";
+import { Modal } from "../ui";
 import { useWorkspace } from "../WorkspaceContext";
 import {
   assessmentApi, EMPTY_FILTER, formatClock, formatDuration, matches, maxSeq, mergeItems, SEVERITIES, toLogLine,
@@ -17,8 +19,15 @@ import "../assessment.css";
 
 /** Terminal header metadata shared by local workflow runs and web guided sessions. */
 type StreamMeta = { id: string; state: string; goal: string; outcome: string | null; live: boolean };
-const SOURCE_KEY = "codetwin.workspace.sourceWeb";
 const EMPTY_WEB_FILTER = { severity: null, category: null, confidence: null, endpoint: null, status: null };
+
+const WEB_AUTH_KEY = "codetwin.webauth.";
+function isWebAuthorized(id: string): boolean {
+  try { return window.localStorage.getItem(WEB_AUTH_KEY + id) === "1"; } catch { return false; }
+}
+function rememberWebAuth(id: string) {
+  try { window.localStorage.setItem(WEB_AUTH_KEY + id, "1"); } catch { /* storage unavailable */ }
+}
 
 const RENDER_STEP = 600;
 const PANEL_KEY = "codetwin.workspace.contextPanel";
@@ -48,15 +57,16 @@ function download(name: string, text: string, type: string) {
 const ACTIVE = new Set(["running", "validating", "queued", "awaiting_approval", "paused", "planned"]);
 
 export function AssessmentWorkspace() {
-  const { projects, activeProjectId, setActiveProjectId, setToast, scanNow } = useWorkspace();
+  const {
+    projects, websites, activeProjectId, setActiveProjectId, setToast, scanNow, scanWebNow,
+    pickAndImportProject, setWebsiteComposerOpen, targetMode: source,
+  } = useWorkspace();
   const projectId = activeProjectId ?? projects[0]?.id ?? null;
   const project = projects.find((p) => p.id === projectId) ?? null;
   const onError = useCallback((e: unknown) => setToast({ tone: "error", message: String(e) }), [setToast]);
 
   // Both targets — a local codebase (workflow runs) and a web target (guided
-  // sessions) — render in this one terminal; `source` switches between them.
-  const [source, setSource] = useState<"local" | "web">(() => (readPref(SOURCE_KEY, false) ? "web" : "local"));
-  const setSourceMode = (next: "local" | "web") => { setSource(next); writePref(SOURCE_KEY, next === "web"); };
+  // sessions) — render in this one terminal; the shell's Local/Web toggle picks `source`.
 
   const [runs, setRuns] = useState<WorkflowRun[]>([]);
   const [runId, setRunId] = useState<string | null>(null);
@@ -72,6 +82,13 @@ export function AssessmentWorkspace() {
   const [model, setModel] = useState<string>("Local analyzers");
   const [panelOpen, setPanelOpen] = useState(() => readPref(PANEL_KEY, true));
   const [now, setNow] = useState(() => Date.now());
+  const [importing, setImporting] = useState(false);
+  const [websiteId, setWebsiteId] = useState<string | null>(null);
+  const [webStarting, setWebStarting] = useState(false);
+  // Web authorization popup — asked once per target, then remembered.
+  const [authTarget, setAuthTarget] = useState<WebsiteRecord | null>(null);
+  const [authConfirmed, setAuthConfirmed] = useState(false);
+  const website = websites.find((w) => w.id === websiteId) ?? websites[0] ?? null;
   const cursor = useRef(0);
 
   const loadRuns = useCallback(async () => {
@@ -195,6 +212,36 @@ export function AssessmentWorkspace() {
     catch { /* toast already shown */ } finally { setScanning(false); }
   }
 
+  async function importProject() {
+    setImporting(true);
+    try { await pickAndImportProject(); } finally { setImporting(false); }
+  }
+
+  async function runWebScan(target: WebsiteRecord) {
+    setWebStarting(true);
+    try {
+      const session = await scanWebNow(target);
+      await loadWebSessions();
+      setWebSessionId(session.id);
+    } catch { /* toast already shown */ } finally {
+      setWebStarting(false);
+    }
+  }
+
+  function startWebScan(target: WebsiteRecord) {
+    if (isWebAuthorized(target.id)) { void runWebScan(target); return; }
+    setAuthConfirmed(false);
+    setAuthTarget(target);
+  }
+
+  function confirmWebAuth() {
+    if (!authTarget || !authConfirmed) return;
+    rememberWebAuth(authTarget.id);
+    const target = authTarget;
+    setAuthTarget(null);
+    void runWebScan(target);
+  }
+
   const run = detail?.run ?? null;
   const elapsed = run?.started_ms ? (run.finished_ms ?? now) - run.started_ms : null;
   const pendingApprovals = detail?.approvals.filter((a) => a.status === "pending") ?? [];
@@ -204,31 +251,21 @@ export function AssessmentWorkspace() {
     : (webSession ? { id: webSession.id, state: webSession.status, goal: "Authorized web assessment · " + webSession.target_url, outcome: ["completed", "failed", "cancelled"].includes(webSession.status) ? webSession.status : null, live: webLive } : null);
   const target = source === "local" ? (project?.display_name ?? "project") : (webSession ? webSession.target_url.replace(/^https?:\/\//, "") : "web target");
 
-  const sourceToggle = (
-    <div className="aw-seg aw-source-seg" role="group" aria-label="Scan source">
-      {(["local", "web"] as const).map((s) => (
-        <button key={s} type="button" aria-pressed={source === s} className={source === s ? "active" : ""} onClick={() => setSourceMode(s)}>{s === "local" ? "Local" : "Web"}</button>
-      ))}
-    </div>
-  );
-
   if (source === "local" && !projectId) {
     return (
       <div className="aw aw-empty">
         <h1>Workspace</h1>
-        {sourceToggle}
-        <p>Index a project first, or switch to <strong>Web</strong> to assess a URL. Assessments run against an authorized scope.</p>
-        <button type="button" className="aw-btn aw-btn-primary" onClick={() => navigate("launch")}>Choose a target</button>
+        <p>Import a repository folder to index and assess it, or switch to <strong>Web</strong> to assess a URL. Assessments run against an authorized scope.</p>
+        <button type="button" className="aw-btn aw-btn-primary" disabled={importing} onClick={() => void importProject()}>{importing ? "Selecting folder…" : "+ Import project folder"}</button>
       </div>
     );
   }
 
   return (
-    <div className={"aw" + (panelOpen ? " aw-with-panel" : "")}>
+    <div className={"aw aw-mode-" + source + (panelOpen ? " aw-with-panel" : "")}>
       <header className="aw-header">
         <div className="aw-heading">
           <div className="aw-selectors">
-            {sourceToggle}
             {source === "local" ? <>
               <label className="aw-select-field"><span>Target</span>
                 <select aria-label="Project" value={projectId ?? ""} onChange={(e) => setActiveProjectId(e.target.value)}>
@@ -241,14 +278,20 @@ export function AssessmentWorkspace() {
                   {runs.map((r) => <option key={r.id} value={r.id}>{r.goal.slice(0, 80)}</option>)}
                 </select>
               </label>
-            </> : (
+            </> : <>
+              <label className="aw-select-field"><span>Target</span>
+                <select aria-label="Website" value={website?.id ?? ""} onChange={(e) => setWebsiteId(e.target.value || null)}>
+                  {!websites.length && <option value="">No websites yet</option>}
+                  {websites.map((w) => <option key={w.id} value={w.id}>{w.display_name}</option>)}
+                </select>
+              </label>
               <label className="aw-select-field aw-select-wide"><span>Web scan</span>
                 <select aria-label="Web scan" value={webSessionId ?? ""} onChange={(e) => setWebSessionId(e.target.value || null)}>
                   {!webSessions.length && <option value="">No web scans yet</option>}
                   {webSessions.map((s) => <option key={s.id} value={s.id}>{s.target_url.replace(/^https?:\/\//, "")} · {s.status}</option>)}
                 </select>
               </label>
-            )}
+            </>}
           </div>
           <div className="aw-meta">
             {meta && <span className={"aw-state aw-state-" + meta.state} role="status"><i aria-hidden="true"/>{meta.state.replaceAll("_", " ")}</span>}
@@ -265,9 +308,11 @@ export function AssessmentWorkspace() {
             {(run?.state === "paused" || run?.state === "blocked") && <button type="button" className="aw-btn" onClick={() => void control(() => workflowApi.resume(run.id))}>Resume</button>}
             {run && !TERMINAL_RUN_STATES.includes(run.state) && <button type="button" className="aw-btn aw-btn-danger" onClick={() => void control(() => workflowApi.cancel(run.id))}>Stop</button>}
             <button type="button" className={"aw-btn" + (composing ? "" : "")} onClick={() => setComposing((c) => !c)}>{composing ? "Cancel" : "+ New"}</button>
+            <button type="button" className="aw-btn" disabled={importing} onClick={() => void importProject()}>{importing ? "Selecting…" : "Import folder"}</button>
           </>}
           {source === "web" && <>
-            <button type="button" className="aw-btn aw-btn-primary" onClick={() => navigate("launch")}>+ New web scan</button>
+            <button type="button" className="aw-btn aw-btn-primary" disabled={!website || webStarting} onClick={() => { if (website) startWebScan(website); }}>{webStarting ? "Starting…" : "Scan now"}</button>
+            <button type="button" className="aw-btn" onClick={() => setWebsiteComposerOpen(true)}>+ Add website</button>
             <button type="button" className="aw-btn" disabled={!webSessionId} onClick={() => { if (webSessionId) void refreshWeb(webSessionId); }}>Refresh</button>
           </>}
           <button type="button" className="aw-btn aw-icon" aria-pressed={panelOpen} aria-label={panelOpen ? "Hide context panel" : "Show context panel"} title={panelOpen ? "Hide context panel" : "Show context panel"} onClick={() => { setPanelOpen(!panelOpen); writePref(PANEL_KEY, !panelOpen); }}>{panelOpen ? "⇥" : "⇤"}</button>
@@ -284,7 +329,7 @@ export function AssessmentWorkspace() {
             <LiveStream items={items} filter={filter} setFilter={setFilter} meta={meta} projectId={source === "local" ? (projectId ?? "") : (webSession?.project_id ?? "")} target={target}
               onChanged={() => { if (source === "local" && runId) { cursor.current = 0; void refresh(runId); } else if (webSessionId) void refreshWeb(webSessionId); }} onError={onError}/>
           ) : (
-            <div className="aw-placeholder">{source === "local" ? <>No assessment selected. Press <strong>Scan now</strong> to start the full read-only scan.</> : <>No web scan selected. Press <strong>+ New web scan</strong> to start one.</>}</div>
+            <div className="aw-placeholder">{source === "local" ? <>No assessment selected. Press <strong>Scan now</strong> to start the full read-only scan.</> : <>No web scan selected. Pick a target and press <strong>Scan now</strong>, or <strong>+ Add website</strong> first.</>}</div>
           )}
         </section>
         {source === "local" && panelOpen && detail && (
@@ -297,6 +342,25 @@ export function AssessmentWorkspace() {
             elapsed={webSession.started_at ? (webSession.finished_at ? Date.parse(webSession.finished_at) : now) - Date.parse(webSession.started_at) : null}/>
         )}
       </div>
+
+      <Modal
+        open={!!authTarget}
+        onClose={() => setAuthTarget(null)}
+        title="Confirm authorization"
+        description={authTarget ? `Before CodeTwin tests ${authTarget.display_name} (${authTarget.normalized_url}), confirm you are allowed to.` : ""}
+        footer={<>
+          <button className="ws-button ws-button-secondary" onClick={() => setAuthTarget(null)}>Cancel</button>
+          <button className="ws-button ws-button-primary" onClick={confirmWebAuth} disabled={!authConfirmed}>
+            <Icon name="security"/>Authorize &amp; scan
+          </button>
+        </>}
+      >
+        <label className="ws-field" style={{ flexDirection: "row", alignItems: "flex-start", gap: 10 }}>
+          <input type="checkbox" checked={authConfirmed} onChange={(e) => setAuthConfirmed(e.target.checked)} style={{ width: "auto", marginTop: 3 }}/>
+          <span>{GUIDED_AUTHORIZATION_STATEMENT}</span>
+        </label>
+        <p className="ws-form-help">This confirmation is recorded and remembered for this target. CodeTwin runs a bounded, authorized-production assessment — no destructive or state-changing actions.</p>
+      </Modal>
     </div>
   );
 }

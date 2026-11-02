@@ -62,7 +62,7 @@ export function DesktopRoot() {
   const [route, setRoute] = useState<AppRoute>(() => parseRoute(window.location.hash));
 
   useEffect(() => {
-    if (!window.location.hash) window.location.hash = "#/launch";
+    if (!window.location.hash) window.location.hash = "#/workspace";
     const update = () => setRoute(parseRoute(window.location.hash));
     window.addEventListener("hashchange", update);
     return () => window.removeEventListener("hashchange", update);

@@ -47,7 +47,6 @@ html[data-theme="dark"] .ws-sidebar { background: #0f1012; }
   display: grid; place-items: center; background: var(--ws-surface); color: var(--ws-muted);
   border: 1px solid var(--ws-border); cursor: pointer; padding: 0;
 }
-.ws-collapse svg { transform: rotate(90deg); }
 .ws-collapse:focus-visible, .ws-sidebar a:focus-visible, .ws-sidebar summary:focus-visible { outline: 2px solid var(--ws-primary); outline-offset: 2px; }
 .ws-nav-disabled { display: flex; align-items: center; gap: 10px; padding: 8px 12px; opacity: .45; cursor: not-allowed; }
 .ws-sidebar-more > summary { display: flex; align-items: center; gap: 10px; padding: 8px 12px; cursor: pointer; color: var(--ws-muted); list-style: none; }
@@ -57,7 +56,6 @@ html[data-theme="dark"] .ws-sidebar { background: #0f1012; }
 
 /* Collapsed: icon rail with tooltips from each link's title. */
 .ws-app.ws-collapsed { grid-template-columns: 64px minmax(0, 1fr); }
-.ws-collapsed .ws-collapse svg { transform: rotate(-90deg); }
 .ws-collapsed .ws-sidebar nav a > span,
 .ws-collapsed .ws-sidebar summary > span,
 .ws-collapsed .ws-sidebar summary > svg:last-child,
@@ -104,3 +102,160 @@ html[data-theme="dark"] .ws-sidebar { background: #0f1012; }
 
 /* Content fills the main column at any width; keep comfortable gutters. */
 .ws-main .ws-content { max-width: none; width: 100%; margin: 0; }
+
+/* ---- VS Code–style workbench: every region is its own rounded panel, separated
+   by a small gap on a darker frame, with a status bar along the bottom. ---- */
+.ws-app { --ws-gap: 8px; --ws-frame: #e6e7eb; --ws-panel-radius: 10px; }
+html[data-theme="dark"] .ws-app { --ws-frame: #0a0b0d; }
+@media (prefers-color-scheme: dark) { html[data-theme="system"] .ws-app { --ws-frame: #0a0b0d; } }
+
+@media (min-width: 701px) {
+  .ws-app {
+    height: 100vh;
+    min-height: 0;
+    overflow: hidden;
+    padding: var(--ws-gap);
+    gap: var(--ws-gap);
+    grid-template-rows: minmax(0, 1fr) auto;
+    background: var(--ws-frame);
+  }
+  .ws-app .ws-sidebar,
+  html[data-theme] .ws-app .ws-sidebar {
+    position: relative;
+    top: auto;
+    height: auto;
+    min-height: 0;
+    background: var(--ws-surface);
+    border: 1px solid var(--ws-border);
+    border-radius: var(--ws-panel-radius);
+  }
+  .ws-sidebar-resize { right: calc(-3px - var(--ws-gap) / 2); }
+  .ws-app .ws-main { display: flex; flex-direction: column; gap: var(--ws-gap); min-height: 0; }
+  .ws-app .ws-topbar {
+    position: relative;
+    flex: none;
+    height: 48px;
+    padding: 0 10px 0 8px;
+    gap: 14px;
+    background: var(--ws-surface);
+    border: 1px solid var(--ws-border);
+    border-radius: var(--ws-panel-radius);
+    backdrop-filter: none;
+  }
+  .ws-app .ws-main .ws-content {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+    padding: 24px 28px 32px;
+    background: var(--ws-surface);
+    border: 1px solid var(--ws-border);
+    border-radius: var(--ws-panel-radius);
+    scrollbar-width: thin;
+  }
+  /* The assessment terminal is already a framed panel: let it fill the content panel. */
+  .ws-app .ws-main .ws-content:has(> .aw) { padding: 0; background: transparent; border: 0; }
+  .ws-content > .aw { height: 100%; }
+  .ws-operation-banner { top: 64px; }
+  .ws-toast { bottom: 44px; }
+}
+
+/* Local / Web toggle in the top bar. */
+.ws-mode-toggle {
+  display: inline-flex;
+  flex: none;
+  padding: 3px;
+  gap: 2px;
+  background: var(--ws-surface-soft);
+  border: 1px solid var(--ws-border);
+  border-radius: 8px;
+}
+.ws-app .ws-mode-toggle button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 12px;
+  border-radius: 6px;
+  color: var(--ws-muted);
+  font-size: 12px;
+  font-weight: 600;
+  transition: background .12s ease, color .12s ease;
+}
+.ws-app .ws-mode-toggle button:hover:not(.active) { color: var(--ws-text); background: var(--ws-surface); }
+.ws-app .ws-mode-toggle button.active { background: var(--ws-primary); color: var(--ws-on-primary); }
+.ws-topbar .ws-breadcrumb { white-space: nowrap; }
+.ws-sidebar .ws-nav-mode { color: var(--ws-primary); }
+
+/* Status bar spans the full width under every panel. */
+.ws-statusbar {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  height: 26px;
+  padding: 0 10px;
+  min-width: 0;
+  background: var(--ws-surface);
+  border: 1px solid var(--ws-border);
+  border-radius: 7px;
+  color: var(--ws-muted);
+  font-size: 11px;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.ws-statusbar > span { display: inline-flex; align-items: center; gap: 6px; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.ws-statusbar .ws-status-mode { color: var(--ws-primary); font-weight: 600; }
+.ws-statusbar .ws-status-spacer { flex: 1; }
+.ws-statusbar .ws-status-alert { color: var(--ws-danger); }
+.ws-statusbar .ws-spinner { width: 10px; height: 10px; }
+@media (max-width: 700px) { .ws-statusbar { display: none; } }
+
+/* Web mode docks the target context on the left, like an explorer; Local keeps it on the right. */
+.aw.aw-mode-web.aw-with-panel .aw-body { grid-template-columns: minmax(0, 1fr); }
+.aw.aw-mode-web.aw-with-panel .aw-body:has(> .aw-context) { grid-template-columns: minmax(270px, 320px) minmax(0, 1fr); }
+.aw.aw-mode-web .aw-body > .aw-context { order: -1; }
+@media (max-width: 1280px) { .aw.aw-mode-web.aw-with-panel .aw-body:has(> .aw-context) { grid-template-columns: 270px minmax(0, 1fr); } }
+@media (max-width: 1024px) { .aw.aw-mode-web.aw-with-panel .aw-body:has(> .aw-context) { grid-template-columns: minmax(0, 1fr); } }
+
+/* Brand and collapse toggle share one header row, so they always line up.
+   In the icon rail the toggle takes the brand's place on hover/focus. */
+.ws-sidebar-head {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 44px;
+  margin-bottom: 20px;
+}
+.ws-sidebar-head .ws-brand { min-height: 44px; margin: 0; min-width: 0; }
+.ws-app .ws-sidebar-head .ws-collapse {
+  position: static;
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border-radius: 6px;
+  background: transparent;
+  border: 1px solid transparent;
+  color: var(--ws-muted);
+}
+.ws-app .ws-sidebar-head .ws-collapse:hover { background: var(--ws-surface-soft); border-color: var(--ws-border); color: var(--ws-text); }
+.ws-app.ws-collapsed .ws-sidebar-head { justify-content: center; }
+.ws-app.ws-collapsed .ws-sidebar-head .ws-brand { padding: 0; justify-content: center; }
+.ws-app.ws-collapsed .ws-sidebar-head .ws-collapse {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 34px;
+  height: 34px;
+  transform: translate(-50%, -50%);
+  opacity: 0;
+}
+.ws-app.ws-collapsed .ws-sidebar-head:is(:hover, :focus-within) .ws-collapse { opacity: 1; background: var(--ws-surface-soft); }
+.ws-app.ws-collapsed .ws-sidebar-head:is(:hover, :focus-within) .ws-brand { visibility: hidden; }
+.ws-statusbar .ws-statusbar-offline { color: var(--ws-warning); }
+@media (max-width: 900px) { .ws-app .ws-sidebar-head .ws-collapse { display: none; } }
+@media (max-width: 700px) { .ws-sidebar-head { display: none; } }

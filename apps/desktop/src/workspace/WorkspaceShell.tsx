@@ -2,10 +2,10 @@ import { useEffect, useMemo, useRef, useState } from "react";
 
 import { validateWebsiteUrl, workspaceApi } from "./api";
 import { Icon, type IconName } from "./Icon";
-import { navigate, routeHref, type WorkspaceRoute } from "./routes";
+import { navigate, parseRoute, routeHref, type WorkspaceRoute } from "./routes";
 import type { WorkspaceSearchResult } from "./types";
 import { LoadingState, Modal, StatusBadge, formatDate } from "./ui";
-import { useWorkspace } from "./WorkspaceContext";
+import { DESKTOP_BACKEND, useWorkspace, type TargetMode } from "./WorkspaceContext";
 import { DashboardPage } from "./pages/DashboardPage";
 import { ProjectsPage } from "./pages/ProjectsPage";
 import { WebsitesPage } from "./pages/WebsitesPage";
@@ -18,17 +18,14 @@ import { SettingsPage } from "./pages/SettingsPage";
 import { AgentsPage, DeploymentsPage, DocumentationPage, SupportPage } from "./pages/InfoPages";
 import { WorkflowsPage } from "./pages/WorkflowsPage";
 import { AssessmentWorkspace } from "./pages/AssessmentWorkspace";
-import { LaunchPage } from "./pages/LaunchPage";
 import "./shell.css";
 
 type NavItem = { route: WorkspaceRoute; label: string; icon: IconName; tab?: string; disabled?: string };
 
 /** Primary navigation: the terminal-first workspace and its supporting areas. */
 const primaryNav: NavItem[] = [
-  { route: "launch", label: "Start", icon: "activity" },
   { route: "workspace", label: "Workspace", icon: "activity" },
   { route: "workflows", label: "Reports", icon: "docs", tab: "runs" },
-  { route: "projects", label: "Targets", icon: "projects" },
   { route: "agents", label: "Agents", icon: "agents" },
   { route: "workflows", label: "Knowledge", icon: "file", tab: "memory" },
   { route: "tools", label: "Tools", icon: "integrations" },
@@ -42,9 +39,23 @@ const secondaryNav: NavItem[] = [
   { route: "documentation", label: "Help Center", icon: "support" },
 ];
 
+/** Target-specific areas, swapped by the Local/Web toggle in the top bar. */
+const modeNav: Record<TargetMode, NavItem[]> = {
+  local: [
+    { route: "projects", label: "Targets", icon: "projects" },
+    { route: "code-analysis", label: "Code Analysis", icon: "code" },
+    { route: "testing", label: "Testing", icon: "testing" },
+  ],
+  web: [
+    { route: "websites", label: "Websites", icon: "websites" },
+    { route: "security", label: "Security", icon: "security" },
+  ],
+};
+
 /** Existing areas stay reachable; nothing was removed by the redesign. */
 const moreNav: NavItem[] = [
   { route: "dashboard", label: "Overview", icon: "dashboard" },
+  { route: "projects", label: "Targets", icon: "projects" },
   { route: "websites", label: "Websites", icon: "websites" },
   { route: "code-analysis", label: "Code Analysis", icon: "code" },
   { route: "security", label: "Security", icon: "security" },
@@ -55,7 +66,11 @@ const moreNav: NavItem[] = [
   { route: "support", label: "Support", icon: "support" },
 ];
 
-const navigation = [...primaryNav, ...secondaryNav, ...moreNav];
+const navigation = [...primaryNav, ...modeNav.local, ...modeNav.web, ...secondaryNav, ...moreNav];
+const MODES: Array<{ mode: TargetMode; label: string; icon: IconName }> = [
+  { mode: "local", label: "Local", icon: "code" },
+  { mode: "web", label: "Web", icon: "websites" },
+];
 const SIDEBAR_KEY = "codetwin.shell.sidebarCollapsed";
 const SIDEBAR_WIDTH_KEY = "codetwin.shell.sidebarWidth";
 const SIDEBAR_DEFAULT = 244;
@@ -97,7 +112,6 @@ function NavLinks({ items, route }: { items: NavItem[]; route: WorkspaceRoute })
 
 export function workspaceRoutePage(route: WorkspaceRoute) {
   switch (route) {
-    case "launch": return <LaunchPage/>;
     case "workspace": return <AssessmentWorkspace/>;
     case "dashboard": return <DashboardPage/>;
     case "projects": return <ProjectsPage/>;
@@ -143,7 +157,8 @@ function WebsiteComposer() {
     try {
       await addWebsite(url, name, projectId || null);
       setWebsiteComposerOpen(false);
-      navigate("websites");
+      // From the workspace the new target is picked up in place; elsewhere show the list.
+      if (parseRoute(window.location.hash) !== "workspace") navigate("websites");
     } catch (value) {
       const message = String(value);
       setError(message.includes("already registered") ? "That website is already registered in CodeTwin." : message);
@@ -271,7 +286,7 @@ function GlobalSearch() {
 }
 
 export function WorkspaceShell({ route }: { route: WorkspaceRoute }) {
-  const { preferences, savePreferences, activity, operation, toast, setToast, setActiveProjectId, loading } = useWorkspace();
+  const { preferences, savePreferences, activity, operation, toast, setToast, setActiveProjectId, loading, targetMode, setTargetMode, activeProject, projects, websites } = useWorkspace();
   const alertCount = useMemo(() => activity.filter((item) => ["failed", "offline", "degraded"].includes(item.status)).length, [activity]);
   const initials = preferences.display_name.trim().split(/\s+/).map((part) => part[0]).join("").slice(0, 2).toUpperCase() || "U";
   const [collapsed, setCollapsedState] = useState(() => {
@@ -305,7 +320,16 @@ export function WorkspaceShell({ route }: { route: WorkspaceRoute }) {
   }
   // Re-render when only the `?tab=` part of the hash changes so nav state stays accurate.
   const [, setHashVersion] = useState(0);
-  const activeMore = moreNav.find((item) => isActive(item, route));
+  const modeItems = modeNav[targetMode];
+  const moreItems = moreNav.filter((item) => !modeItems.some((m) => m.route === item.route));
+  const activeMore = moreItems.find((item) => isActive(item, route));
+
+  function switchMode(next: TargetMode) {
+    if (next === targetMode) return;
+    setTargetMode(next);
+    // A page that belongs to the other target has nothing to show here; land on the workspace.
+    if (modeNav[targetMode].some((item) => item.route === route)) navigate("workspace");
+  }
   useEffect(() => {
     const onHash = () => setHashVersion((v) => v + 1);
     window.addEventListener("hashchange", onHash);
@@ -320,23 +344,27 @@ export function WorkspaceShell({ route }: { route: WorkspaceRoute }) {
   }
 
   return (
-    <div className={"ws-app" + (collapsed ? " ws-collapsed" : "")} style={{ ["--ws-sidebar-w" as string]: `${sidebarWidth}px` }}>
+    <div className={"ws-app" + (collapsed ? " ws-collapsed" : "")} data-mode={targetMode} style={{ ["--ws-sidebar-w" as string]: `${sidebarWidth}px` }}>
       <aside className="ws-sidebar">
-        <a href={routeHref("dashboard")} className="ws-brand" aria-label="CodeTwin dashboard">
-          <Icon name="code" size={27}/>
-          <span><strong>CodeTwin</strong></span>
-        </a>
-        <button type="button" className="ws-collapse" aria-pressed={collapsed} aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"} title={collapsed ? "Expand sidebar" : "Collapse sidebar"} onClick={() => setCollapsed(!collapsed)}>
-          <Icon name="chevron" size={14}/>
-        </button>
+        <div className="ws-sidebar-head">
+          <a href={routeHref("dashboard")} className="ws-brand" aria-label="CodeTwin dashboard">
+            <Icon name="code" size={27}/>
+            <span><strong>CodeTwin</strong></span>
+          </a>
+          <button type="button" className="ws-collapse" aria-pressed={collapsed} aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"} title={collapsed ? "Expand sidebar" : "Collapse sidebar"} onClick={() => setCollapsed(!collapsed)}>
+            <Icon name={collapsed ? "collapse-right" : "collapse-left"} size={18}/>
+          </button>
+        </div>
         {!collapsed && <div className="ws-sidebar-resize" role="separator" aria-label="Resize sidebar" title="Drag to resize" onPointerDown={startResize}/>}
         <nav aria-label="Main navigation">
           <NavLinks items={primaryNav} route={route}/>
+          <p className="ws-nav-label ws-nav-mode">{targetMode === "local" ? "Local codebase" : "Web target"}</p>
+          <NavLinks items={modeItems} route={route}/>
           <p className="ws-nav-label">Account</p>
           <NavLinks items={secondaryNav} route={route}/>
           <details className="ws-sidebar-more">
             <summary aria-label="More areas" title="More areas" className={activeMore ? "active" : ""}><Icon name="more"/><span>{activeMore ? `More · ${activeMore.label}` : "More"}</span><Icon name="chevron" size={14}/></summary>
-            <NavLinks items={moreNav} route={route}/>
+            <NavLinks items={moreItems} route={route}/>
           </details>
           <details className="ws-sidebar-tools">
             <summary aria-label="Advanced tools" title="Advanced tools"><Icon name="code"/><span>Advanced tools</span><Icon name="chevron" size={14}/></summary>
@@ -359,7 +387,14 @@ export function WorkspaceShell({ route }: { route: WorkspaceRoute }) {
 
       <section className="ws-main">
         <header className="ws-topbar">
-          <div className="ws-breadcrumb"><span>Workspace</span><span>/</span><strong>{routeLabel(route)}</strong></div>
+          <div className="ws-mode-toggle" role="group" aria-label="Target mode">
+            {MODES.map((item) => (
+              <button key={item.mode} type="button" aria-pressed={targetMode === item.mode} className={targetMode === item.mode ? "active" : ""} onClick={() => switchMode(item.mode)}>
+                <Icon name={item.icon} size={15}/>{item.label}
+              </button>
+            ))}
+          </div>
+          <div className="ws-breadcrumb"><span>{targetMode === "local" ? "Local" : "Web"}</span><span>/</span><strong>{routeLabel(route)}</strong></div>
           <GlobalSearch/>
           <div className="ws-top-actions">
             <details className="ws-top-menu">
@@ -388,6 +423,18 @@ export function WorkspaceShell({ route }: { route: WorkspaceRoute }) {
         {toast && <div className={"ws-toast ws-toast-" + toast.tone} role={toast.tone === "error" ? "alert" : "status"}><span>{toast.message}</span><button aria-label="Dismiss notification" onClick={() => setToast(null)}><Icon name="close" size={16}/></button></div>}
         <main className="ws-content">{loading ? <LoadingState label="Loading CodeTwin workspace…"/> : workspaceRoutePage(route)}</main>
       </section>
+
+      <footer className="ws-statusbar" aria-label="Status bar">
+        <span className="ws-status-mode"><Icon name={targetMode === "local" ? "code" : "websites"} size={13}/>{targetMode === "local" ? "Local" : "Web"}</span>
+        <span>{targetMode === "local"
+          ? (activeProject?.display_name ?? `${projects.length} project${projects.length === 1 ? "" : "s"}`)
+          : `${websites.length} website${websites.length === 1 ? "" : "s"}`}</span>
+        {operation && <span><span className="ws-spinner"/>{operation.stage}</span>}
+        {!DESKTOP_BACKEND && <span className="ws-statusbar-offline" title="Run npm run tauri:dev to connect the desktop backend"><Icon name="warning" size={13}/>Browser preview · backend offline</span>}
+        <span className="ws-status-spacer"/>
+        {alertCount > 0 && <span className="ws-status-alert"><Icon name="warning" size={13}/>{alertCount}</span>}
+        <span>{routeLabel(route)}</span>
+      </footer>
 
       <WebsiteComposer/>
     </div>

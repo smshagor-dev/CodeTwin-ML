@@ -7,6 +7,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { isTauri } from "@tauri-apps/api/core";
 
 import {
   chooseProjectFolder,
@@ -28,8 +29,37 @@ import type {
 
 type Operation = { kind: "project-import" | "security" | "testing"; stage: string } | null;
 type Toast = { tone: "success" | "error" | "info"; message: string } | null;
+export type TargetMode = "local" | "web";
+
+/** False when the UI runs in a plain browser (e.g. the Vite dev server) instead of the Tauri window. */
+export const DESKTOP_BACKEND = isTauri();
+
+// Both keys predate the shell-level toggle (Start page choice and the workspace
+// terminal source); keep writing both so either reader stays consistent.
+const MODE_KEY = "codetwin.targetMode";
+const SOURCE_WEB_KEY = "codetwin.workspace.sourceWeb";
+
+function readTargetMode(): TargetMode {
+  try {
+    const sourceWeb = window.localStorage.getItem(SOURCE_WEB_KEY);
+    if (sourceWeb !== null) return sourceWeb === "1" ? "web" : "local";
+    return window.localStorage.getItem(MODE_KEY) === "web" ? "web" : "local";
+  } catch {
+    return "local";
+  }
+}
+
+function writeTargetMode(mode: TargetMode) {
+  try {
+    window.localStorage.setItem(MODE_KEY, mode);
+    window.localStorage.setItem(SOURCE_WEB_KEY, mode === "web" ? "1" : "0");
+  } catch { /* storage unavailable */ }
+}
 
 type WorkspaceContextValue = {
+  /** Local codebase vs. live web target; drives shell navigation and the workspace layout. */
+  targetMode: TargetMode;
+  setTargetMode: (mode: TargetMode) => void;
   projects: ProjectOverview[];
   websites: WebsiteRecord[];
   summary: WorkspaceSummary;
@@ -89,8 +119,19 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const [activeProjectId, setActiveProjectIdState] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [operation, setOperation] = useState<Operation>(null);
-  const [toast, setToast] = useState<Toast>(null);
+  const [toast, setToastState] = useState<Toast>(null);
+  // Outside the Tauri window every command fails with the same "reading 'invoke'"
+  // TypeError; the preview notice explains it once instead of repeating raw errors.
+  const setToast = useCallback((next: Toast) => {
+    if (!DESKTOP_BACKEND && next?.tone === "error") return;
+    setToastState(next);
+  }, []);
   const [websiteComposerOpen, setWebsiteComposerOpen] = useState(false);
+  const [targetMode, setTargetModeState] = useState<TargetMode>(readTargetMode);
+  const setTargetMode = useCallback((mode: TargetMode) => {
+    setTargetModeState(mode);
+    writeTargetMode(mode);
+  }, []);
 
   const refreshWorkspace = useCallback(async () => {
     const [nextProjects, nextWebsites, nextSummary, nextActivity, nextSystem, nextPreferences] = await Promise.all([
@@ -114,10 +155,15 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   }, []);
 
   useEffect(() => {
+    if (!DESKTOP_BACKEND) {
+      setToastState({ tone: "info", message: "Browser preview: the desktop backend is not connected. Start CodeTwin with npm run tauri:dev to load projects and run scans." });
+      setLoading(false);
+      return;
+    }
     void refreshWorkspace()
       .catch((error) => setToast({ tone: "error", message: String(error) }))
       .finally(() => setLoading(false));
-  }, [refreshWorkspace]);
+  }, [refreshWorkspace, setToast]);
 
   useEffect(() => {
     document.documentElement.dataset.theme = preferences.theme;
@@ -327,6 +373,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const value = useMemo<WorkspaceContextValue>(() => ({
+    targetMode,
+    setTargetMode,
     projects,
     websites,
     summary,
@@ -355,7 +403,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     scanWebNow,
     savePreferences,
   }), [
-    projects, websites, summary, activity, systemStatus, preferences, activeProjectId, activeProject,
+    targetMode, setTargetMode, projects, websites, summary, activity, systemStatus, preferences, activeProjectId, activeProject,
     loading, operation, toast, websiteComposerOpen, setActiveProjectId, refreshWorkspace,
     pickAndImportProject, reindexProject, removeProject, addWebsite, checkWebsite, removeWebsite,
     runSecurity, runQaDiscovery, scanNow, scanWebNow, savePreferences,
