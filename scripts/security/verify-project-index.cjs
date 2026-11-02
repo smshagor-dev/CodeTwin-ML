@@ -22,6 +22,7 @@ const origin = 'http://127.0.0.1:4174';
       window.fixture = { empty: sessionStorage.getItem('codetwinFixtureEmpty') === 'true', fail: false, slow: false, scan: 0, discovery: 0, reads: [], indexCalls: [], historyFailed: false };
       const date = '2026-10-11T05:00:00Z';
       const projects = ['a', 'b'].map((id, i) => ({ id, display_name: i ? 'Secondary project' : 'Validation project', root_path: '/local/' + id, path_identity: id, git_remote: null, last_opened_at: date, last_indexed_at: date, file_count: i ? 4 : 12, symbol_count: i ? 7 : 31, language_count: 1, last_index_status: 'completed', last_index_duration_ms: 420 }));
+      window.isTauri = true;
       window.__TAURI_INTERNALS__ = { invoke: async (command, args = {}) => {
         const f = window.fixture;
         if (command === 'discover_project') return { languages: ['typescript'], frameworks: [], package_managers: [], build_systems: [], test_frameworks: [], databases: [], ci_providers: [], project_kinds: [] };
