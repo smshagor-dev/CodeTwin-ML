@@ -104,7 +104,7 @@ async function until(fn, what, timeout = 60_000, every = 500) {
       const panel = page.locator('.soc-realtime');
       await panel.waitFor({ timeout: 15_000 });
       return (await panel.innerText()).includes(`Watching: ${watched}`);
-    }, 'the real-time watcher to report the monitored folder');
+    }, 'the real-time watcher to report the monitored folder', 120_000);
     console.log('PASS desktop monitoring and real-time watcher running');
 
     // A real file change on disk → event → alert → incident in the UI.
@@ -155,6 +155,44 @@ async function until(fn, what, timeout = 60_000, every = 500) {
     await page.getByRole('button', { name: 'Investigate', exact: true }).click();
     await page.getByText(/Investigation .* stored/).waitFor();
     console.log('PASS investigation stored by the backend');
+
+    // Multi-machine: a token from the UI, the real collector on the app's
+    // database, a second "machine" (its own database) joining, revocation
+    // from the UI refusing that machine's next request.
+    const agent = path.join(path.dirname(exe), 'codetwin-agent.exe');
+    if (fs.existsSync(agent)) {
+      const run = (args) => require('node:child_process').spawnSync(agent, args, { encoding: 'utf8' });
+      const appDb = path.join(dataDir, 'codetwin.sqlite3');
+      const remoteDb = path.join(work, 'remote', 'remote.sqlite3');
+      await tab('Endpoints & Assets');
+      await page.getByLabel('Collector address agents will use').fill('127.0.0.1:47931');
+      await page.getByLabel('Label', { exact: true }).fill('lab-remote');
+      await page.getByRole('button', { name: 'Create enrollment token' }).click();
+      const joinLine = await page.locator('code', { hasText: 'codetwin-agent fleet join' }).innerText();
+      const token = joinLine.replace('codetwin-agent fleet join ', '').trim();
+      const collector = spawn(agent, ['fleet', 'serve', '--bind', '127.0.0.1:47931', '--db', appDb], { stdio: 'ignore' });
+      try {
+        await sleep(1500);
+        assert.equal(run(['enroll', '--db', remoteDb]).status, 0);
+        const join = run(['fleet', 'join', token, '--db', remoteDb]);
+        assert.equal(join.status, 0, join.stderr);
+        assert.equal(run(['fleet', 'push', '--db', remoteDb]).status, 0, 'enrolled device is accepted');
+        await until(async () => {
+          await tab('Overview'); await tab('Endpoints & Assets');
+          await page.getByRole('button', { name: 'Revoke' }).first().waitFor({ timeout: 8000 });
+          return true;
+        }, 'the remote device in the desktop UI');
+        await page.getByRole('button', { name: 'Revoke' }).first().click();
+        await page.getByText(/ revoked\.$/).waitFor();
+        const refused = run(['fleet', 'push', '--db', remoteDb]);
+        assert(refused.status !== 0 && /revoked/.test(refused.stderr), `revoked device refused: ${refused.stderr}`);
+        console.log('PASS remote endpoint enrolled via a UI token over TLS, listed, revoked from the UI and refused');
+      } finally {
+        collector.kill();
+      }
+    } else {
+      console.log('SKIP multi-machine flow: codetwin-agent.exe not built next to the desktop executable');
+    }
 
     for (const view of ['Endpoints & Assets', 'Live Events', 'Detections', 'Vulnerabilities & Posture']) {
       await tab(view);

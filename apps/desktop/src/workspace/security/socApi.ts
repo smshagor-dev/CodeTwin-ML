@@ -279,6 +279,13 @@ export interface FeedOverview { online_updates: boolean; ecosystem: string | nul
 /** The independently installed background service (not the desktop monitor). */
 export interface ServiceStatus { kind: "windows_service" | "systemd"; installed?: boolean; running?: boolean; state?: string; pid?: number | null; error?: string }
 
+/** A remote endpoint enrolled with this collector. */
+export interface FleetDevice {
+  id: string; asset_id: string; hostname: string; os: string; status: "active" | "revoked";
+  enrolled_ms: number; last_seen_ms: number | null; events_received: number;
+  key_rotated_ms: number | null; revoked_ms: number | null; revoked_by: string | null;
+}
+
 /** Where a channel delivers, without revealing secrets. */
 export function channelTarget(c: ChannelRecord): string {
   switch (c.config.kind) {
@@ -371,6 +378,9 @@ export const socApi = {
   refreshFeed: () => invoke<{ feed: { advisories_stored: number; packages_queried: number; vulnerability_ids: number }; correlation: { open_findings: number } }>("soc_refresh_feed"),
   realtimeStatus: () => invoke<RealtimeStatus | null>("soc_realtime_status"),
   serviceStatus: () => invoke<ServiceStatus>("soc_service_status"),
+  fleetDevices: () => invoke<{ devices: FleetDevice[]; audit: { at_ms: number; actor: string; action: string; device_id: string | null; detail: string }[] }>("soc_fleet_devices"),
+  fleetToken: (address: string, label: string, ttlMinutes: number) => invoke<{ token: string; fingerprint: string; expires_in_minutes: number }>("soc_fleet_token", { address, label, ttlMinutes }),
+  fleetRevoke: (id: string) => invoke<void>("soc_fleet_revoke", { id }),
 };
 
 export function severityRank(severity: string): number {

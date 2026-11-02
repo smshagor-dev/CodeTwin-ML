@@ -35,6 +35,7 @@ import {
   type ChannelConfig,
   type ChannelRecord,
   type FeedOverview,
+  type FleetDevice,
   type FimPath,
   type IncidentDetail,
   type IncidentRecord,
@@ -341,7 +342,49 @@ function EndpointsView({ overview, refresh }: { overview: OverviewResponse | nul
           )}
         </>
       )}
+      <RemoteEndpointsSection reloadAssets={() => run(load)}/>
     </>
+  );
+}
+
+/** Remote agents reporting to a collector that uses this database. */
+function RemoteEndpointsSection({ reloadAssets }: { reloadAssets: () => Promise<unknown> }) {
+  const { run, node } = useStatus();
+  const [data, setData] = useState<{ devices: FleetDevice[]; audit: { at_ms: number; actor: string; action: string; device_id: string | null; detail: string }[] } | null>(null);
+  const [address, setAddress] = useState("");
+  const [label, setLabel] = useState("");
+  const [token, setToken] = useState<string | null>(null);
+  const load = useCallback(async () => setData(await socApi.fleetDevices()), []);
+  useEffect(() => { void run(load); }, [load, run]);
+  return (
+    <Section title="Remote endpoints">
+      <p className="soc-muted">Remote machines report over TLS 1.3 to a collector started explicitly with <code>codetwin-agent fleet serve --bind HOST:PORT</code> on this database.
+        Each machine enrolls once with a single-use token (it pins this collector's certificate), then signs every request with its own key; revoked devices are refused immediately.</p>
+      {node}
+      <div className="soc-filters">
+        <label>Collector address agents will use<input value={address} onChange={(e) => setAddress(e.target.value)} placeholder="10.0.0.5:8443"/></label>
+        <label>Label<input value={label} onChange={(e) => setLabel(e.target.value)} placeholder="web-01"/></label>
+        <button className="ws-button ws-button-primary" disabled={!address.trim() || !label.trim()} onClick={() => void run(() => socApi.fleetToken(address.trim(), label.trim(), 60),
+          (t) => { setToken(t.token); return "Single-use token created; it expires in 60 minutes and is shown only now."; })}>Create enrollment token</button>
+      </div>
+      {token && <p className="soc-wrap">Run on the remote machine: <code>codetwin-agent fleet join {token}</code> <button className="ws-button ws-button-secondary" onClick={() => setToken(null)}>Hide</button></p>}
+      {!data || data.devices.length === 0 ? <p className="soc-muted">No remote devices enrolled.</p> : (
+        <table className="soc-table soc-compact">
+          <thead><tr><th>Device</th><th>Host</th><th>Status</th><th>Enrolled</th><th>Last seen</th><th>Events</th><th>Key rotated</th><th/></tr></thead>
+          <tbody>{data.devices.map((d) => (
+            <tr key={d.id}><td><code>{d.id}</code><br/><small>{d.asset_id}</small></td><td>{d.hostname} ({d.os})</td>
+              <td><span className={"soc-state soc-state-" + (d.status === "active" ? "resolved" : "open")}>{d.status}</span></td>
+              <td>{formatMs(d.enrolled_ms)}</td><td>{formatMs(d.last_seen_ms)}</td><td>{d.events_received}</td><td>{formatMs(d.key_rotated_ms)}</td>
+              <td>{d.status === "active" && <button className="ws-button ws-button-danger-ghost" onClick={() => void run(() => socApi.fleetRevoke(d.id), () => `${d.hostname} revoked.`).then(load).then(reloadAssets)}>Revoke</button>}</td></tr>
+          ))}</tbody>
+        </table>
+      )}
+      {data && data.audit.length > 0 && (
+        <details><summary>Enrollment and access audit ({data.audit.length})</summary>
+          <ul>{data.audit.map((a, i) => <li key={i}>{formatMs(a.at_ms)} <b>{a.action}</b> by {a.actor}: {a.detail}</li>)}</ul>
+        </details>
+      )}
+    </Section>
   );
 }
 

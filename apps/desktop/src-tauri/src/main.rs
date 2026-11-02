@@ -1409,6 +1409,9 @@ fn main() {
             soc_commands::soc_refresh_feed,
             soc_commands::soc_realtime_status,
             soc_commands::soc_service_status,
+            soc_commands::soc_fleet_devices,
+            soc_commands::soc_fleet_token,
+            soc_commands::soc_fleet_revoke,
         ])
         .run(tauri::generate_context!())
         .expect("error while running CodeTwin ML");

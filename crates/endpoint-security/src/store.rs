@@ -1110,6 +1110,20 @@ impl<'a> Soc<'a> {
             .ok_or_else(|| SocError::NotFound(format!("alert {id}")))
     }
 
+    /// Events by id, in the order given (missing ids are skipped).
+    pub fn events_by_ids(&self, ids: &[String]) -> Result<Vec<SecurityEvent>> {
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT {EVENT_COLUMNS} FROM soc_events WHERE id = ?1"
+        ))?;
+        let mut out = Vec::with_capacity(ids.len());
+        for id in ids {
+            if let Some(ev) = stmt.query_row([id], event_from_row).optional()? {
+                out.push(ev);
+            }
+        }
+        Ok(out)
+    }
+
     pub fn alert_events(&self, alert_id: &str) -> Result<Vec<SecurityEvent>> {
         let mut stmt = self.conn.prepare(&format!(
             "SELECT {} FROM soc_events e JOIN soc_alert_events ae ON ae.event_id = e.id

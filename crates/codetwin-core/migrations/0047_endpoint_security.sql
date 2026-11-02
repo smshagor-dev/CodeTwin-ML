@@ -11,7 +11,7 @@ CREATE TABLE soc_assets (
     os TEXT NOT NULL,
     os_version TEXT NOT NULL DEFAULT '',
     criticality TEXT NOT NULL DEFAULT 'normal' CHECK(criticality IN ('low','normal','high','critical')),
-    enrollment TEXT NOT NULL CHECK(enrollment IN ('local')),
+    enrollment TEXT NOT NULL CHECK(enrollment IN ('local','remote')),
     enrolled_by TEXT NOT NULL,
     enrolled_ms INTEGER NOT NULL,
     last_seen_ms INTEGER,
@@ -368,6 +368,50 @@ CREATE TABLE soc_feed_state (
     advisories INTEGER NOT NULL DEFAULT 0,
     content_sha256 TEXT
 );
+
+-- Remote endpoints. A device enrolls once with a single-use token (only
+-- its SHA-256 is stored), then signs every request with its own Ed25519
+-- key; sequence numbers only move forward (replay protection). Revoked
+-- devices are refused on every request.
+CREATE TABLE soc_fleet_tokens (
+    id TEXT PRIMARY KEY,
+    secret_sha256 TEXT NOT NULL,
+    label TEXT NOT NULL,
+    created_by TEXT NOT NULL,
+    created_ms INTEGER NOT NULL,
+    expires_ms INTEGER NOT NULL,
+    used_ms INTEGER,
+    device_id TEXT
+);
+
+CREATE TABLE soc_fleet_devices (
+    id TEXT PRIMARY KEY,
+    asset_id TEXT NOT NULL REFERENCES soc_assets(id),
+    public_key TEXT NOT NULL,
+    hostname TEXT NOT NULL,
+    os TEXT NOT NULL,
+    status TEXT NOT NULL CHECK(status IN ('active','revoked')),
+    enrolled_ms INTEGER NOT NULL,
+    last_seen_ms INTEGER,
+    last_seq INTEGER NOT NULL DEFAULT 0,
+    events_received INTEGER NOT NULL DEFAULT 0,
+    key_rotated_ms INTEGER,
+    revoked_ms INTEGER,
+    revoked_by TEXT
+);
+
+CREATE TABLE soc_fleet_audit (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    at_ms INTEGER NOT NULL,
+    actor TEXT NOT NULL,
+    action TEXT NOT NULL,
+    device_id TEXT,
+    detail TEXT NOT NULL
+);
+CREATE TRIGGER soc_fleet_audit_append_only BEFORE UPDATE ON soc_fleet_audit
+BEGIN SELECT RAISE(ABORT, 'soc_fleet_audit is append-only'); END;
+CREATE TRIGGER soc_fleet_audit_no_delete BEFORE DELETE ON soc_fleet_audit
+BEGIN SELECT RAISE(ABORT, 'soc_fleet_audit is append-only'); END;
 
 CREATE TABLE soc_monitor_state (
     task TEXT PRIMARY KEY,

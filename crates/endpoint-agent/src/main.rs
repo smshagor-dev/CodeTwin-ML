@@ -13,7 +13,7 @@ use endpoint_security::collectors::{capabilities, host_identity, is_privileged};
 use endpoint_security::monitor::{self, MonitorContext};
 use endpoint_security::realtime::{self, RealtimeFim};
 use endpoint_security::util::now_ms;
-use endpoint_security::{response, Soc};
+use endpoint_security::{fleet, response, Soc};
 use serde_json::json;
 
 #[cfg(windows)]
@@ -40,6 +40,17 @@ Commands:
                              prompt required except for status; install only
                              prints its plan until --confirm is given)
   service-unit               Print a systemd unit (Linux) to install yourself
+
+Multi-machine collection (TLS 1.3, pinned certificate, signed requests):
+  fleet token --addr HOST:PORT [--label NAME] [--ttl-mins N]
+                             Create a single-use enrollment token (shown once)
+  fleet serve --bind ADDR [--allow-network]
+                             Run the collector; binding beyond loopback needs
+                             --allow-network
+  fleet devices | fleet revoke DEVICE_ID | fleet audit
+  fleet join TOKEN           Enroll this machine with a collector
+  fleet push                 Forward new local events now (run does this too)
+  fleet rotate-key           Replace this device's signing key
 
 --db defaults to the CodeTwin desktop database in the user's app data folder
 (for `service`, %ProgramData%\\CodeTwin\\endpoint\\codetwin.sqlite3).";
@@ -68,6 +79,11 @@ struct Args {
     actor: String,
     realtime: bool,
     confirm: bool,
+    bind: Option<String>,
+    addr: Option<String>,
+    label: String,
+    ttl_mins: i64,
+    allow_network: bool,
     positional: Vec<String>,
     exclusions: Vec<String>,
 }
@@ -87,6 +103,11 @@ fn parse_args() -> Result<Args, String> {
             .unwrap_or_else(|_| "local-admin".into()),
         realtime: true,
         confirm: false,
+        bind: None,
+        addr: None,
+        label: "endpoint".into(),
+        ttl_mins: 60,
+        allow_network: false,
         positional: Vec::new(),
         exclusions: Vec::new(),
     };
@@ -99,6 +120,16 @@ fn parse_args() -> Result<Args, String> {
             "--once" => args.once = true,
             "--no-realtime" => args.realtime = false,
             "--confirm" => args.confirm = true,
+            "--allow-network" => args.allow_network = true,
+            "--bind" => args.bind = Some(it.next().ok_or("--bind needs host:port")?),
+            "--addr" => args.addr = Some(it.next().ok_or("--addr needs host:port")?),
+            "--label" => args.label = it.next().ok_or("--label needs a value")?,
+            "--ttl-mins" => {
+                args.ttl_mins = it
+                    .next()
+                    .and_then(|v| v.parse().ok())
+                    .ok_or("--ttl-mins needs a number")?
+            }
             "--mode" => {
                 args.mode = it.next().ok_or("--mode needs a value")?;
                 if !["standalone", "service"].contains(&args.mode.as_str()) {
@@ -206,6 +237,14 @@ fn run(args: &Args, should_stop: &dyn Fn() -> bool) -> Result<(), String> {
     } else {
         None
     };
+    let fleet_path = fleet_device_path(&args.db);
+    let mut fleet_creds = fleet::DeviceCredentials::load(&fleet_path).ok();
+    if let Some(c) = &fleet_creds {
+        log(
+            "fleet_forwarding",
+            json!({"collector": c.address, "device_id": c.device_id}),
+        );
+    }
     let cancel = AtomicBool::new(false);
     let mut failure: Option<String> = None;
     let mut consecutive_errors = 0;
@@ -242,6 +281,18 @@ fn run(args: &Args, should_stop: &dyn Fn() -> bool) -> Result<(), String> {
                 }
             }
         }
+        if let Some(creds) = fleet_creds.as_mut() {
+            match fleet::forward(&soc, &asset_id, creds, 20) {
+                Ok(r) => {
+                    let _ = creds.save(&fleet_path);
+                    if r.sent > 0 {
+                        log("fleet_forward", json!(r));
+                    }
+                }
+                // Not fatal: events stay queued locally and are sent later.
+                Err(e) => log("fleet_forward_error", json!({"error": e.to_string()})),
+            }
+        }
         if args.once {
             break;
         }
@@ -276,6 +327,122 @@ fn run(args: &Args, should_stop: &dyn Fn() -> bool) -> Result<(), String> {
     let _ = std::fs::remove_file(&stop_file);
     log("stopped", json!({"agent_id": agent_id, "error": failure}));
     failure.map_or(Ok(()), Err)
+}
+
+fn fleet_device_path(db: &Path) -> PathBuf {
+    db.with_file_name("fleet-device.json")
+}
+
+fn is_loopback(bind: &str) -> bool {
+    bind.parse::<std::net::SocketAddr>()
+        .map(|a| a.ip().is_loopback())
+        .unwrap_or(false)
+}
+
+fn load_device(path: &Path) -> Result<fleet::DeviceCredentials, String> {
+    fleet::DeviceCredentials::load(path)
+        .map_err(|_| "this machine has not joined a collector (fleet join)".to_string())
+}
+
+fn fleet_command(args: &Args) -> Result<serde_json::Value, String> {
+    let e = |e: endpoint_security::SocError| e.to_string();
+    let tls_dir = args.db.with_file_name("tls");
+    match args.positional.first().map(String::as_str) {
+        Some("token") => {
+            let addr = args
+                .addr
+                .as_deref()
+                .ok_or("--addr host:port (as agents will reach the collector) is required")?;
+            let db = open(&args.db)?;
+            let identity = fleet::ServerIdentity::load_or_create(&tls_dir).map_err(e)?;
+            let token = fleet::create_token(
+                &Soc::new(db.connection()),
+                &identity,
+                addr,
+                &args.label,
+                args.ttl_mins,
+                &args.actor,
+            )
+            .map_err(e)?;
+            Ok(
+                json!({"token": token.encode(), "expires_in_minutes": args.ttl_mins, "fingerprint": token.fingerprint,
+                "note": "single use; give it to the machine's administrator over a trusted channel"}),
+            )
+        }
+        Some("serve") => {
+            let bind = args.bind.as_deref().ok_or("--bind host:port is required")?;
+            if !is_loopback(bind) && !args.allow_network {
+                return Err("binding beyond loopback exposes the collector on the network; pass --allow-network to confirm".into());
+            }
+            drop(open(&args.db)?); // migrate before serving
+            let identity = fleet::ServerIdentity::load_or_create(&tls_dir).map_err(e)?;
+            let listener = std::net::TcpListener::bind(bind).map_err(|err| err.to_string())?;
+            log(
+                "fleet_serving",
+                json!({"bind": listener.local_addr().map(|a| a.to_string()).unwrap_or_default(),
+                "fingerprint": identity.fingerprint(), "tls": "1.3",
+                "auth": "single-use token, then per-device Ed25519 signatures"}),
+            );
+            let stop = std::sync::Arc::new(AtomicBool::new(false));
+            let stop_file = args.db.with_file_name(STOP_FILE);
+            let watcher = stop.clone();
+            std::thread::spawn(move || loop {
+                if stop_file.exists() {
+                    watcher.store(true, std::sync::atomic::Ordering::Relaxed);
+                    let _ = std::fs::remove_file(&stop_file);
+                    break;
+                }
+                std::thread::sleep(Duration::from_secs(1));
+            });
+            fleet::serve(listener, args.db.clone(), &identity, stop).map_err(e)?;
+            Ok(json!({"stopped": true}))
+        }
+        Some("devices") => {
+            let db = open(&args.db)?;
+            Ok(json!(fleet::devices(&Soc::new(db.connection())).map_err(e)?))
+        }
+        Some("audit") => {
+            let db = open(&args.db)?;
+            Ok(json!(
+                fleet::audit_log(&Soc::new(db.connection()), 200).map_err(e)?
+            ))
+        }
+        Some("revoke") => {
+            let device = args.positional.get(1).ok_or("fleet revoke DEVICE_ID")?;
+            let db = open(&args.db)?;
+            fleet::revoke_device(&Soc::new(db.connection()), device, &args.actor).map_err(e)?;
+            Ok(json!({"revoked": device}))
+        }
+        Some("join") => {
+            let token =
+                fleet::EnrollmentToken::parse(args.positional.get(1).ok_or("fleet join TOKEN")?)
+                    .map_err(e)?;
+            let id = host_identity();
+            let creds = fleet::join(&token, &id.hostname, &id.os, &id.os_version).map_err(e)?;
+            creds.save(&fleet_device_path(&args.db)).map_err(e)?;
+            Ok(
+                json!({"joined": creds.address, "device_id": creds.device_id, "asset_id": creds.asset_id}),
+            )
+        }
+        Some("push") => {
+            let path = fleet_device_path(&args.db);
+            let mut creds = load_device(&path)?;
+            let db = open(&args.db)?;
+            let soc = Soc::new(db.connection());
+            let asset = local_asset(&soc)?;
+            let report = fleet::forward(&soc, &asset, &mut creds, 100).map_err(e)?;
+            creds.save(&path).map_err(e)?;
+            Ok(json!(report))
+        }
+        Some("rotate-key") => {
+            let path = fleet_device_path(&args.db);
+            let mut creds = load_device(&path)?;
+            fleet::rotate_key(&mut creds).map_err(e)?;
+            creds.save(&path).map_err(e)?;
+            Ok(json!({"rotated": creds.device_id}))
+        }
+        _ => Err(format!("unknown fleet action\n\n{USAGE}")),
+    }
 }
 
 fn service_unit(args: &Args) -> String {
@@ -367,6 +534,9 @@ fn main() {
             service_args.mode = "service".into();
             winsvc::run_as_service(Box::new(move |stop| run(&service_args, stop)))
         }
+        "fleet" => fleet_command(&args).map(|v| {
+            println!("{}", serde_json::to_string_pretty(&v).unwrap_or_default());
+        }),
         "service" => service_command(&args).map(|v| {
             println!("{}", serde_json::to_string_pretty(&v).unwrap_or_default());
         }),

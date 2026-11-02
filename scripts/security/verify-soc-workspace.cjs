@@ -75,6 +75,7 @@ const SECRET_URL = 'https://hooks.example.test/T000/B000/fixture-secret-token';
         },
         soc_test_channel: () => ({ delivered: true, error: null }),
         soc_service_status: () => ({ kind: 'windows_service', installed: false, running: false }),
+        soc_fleet_devices: () => ({ devices: [], audit: [] }),
       };
       window.__TAURI_INTERNALS__ = {
         transformCallback: () => 0,

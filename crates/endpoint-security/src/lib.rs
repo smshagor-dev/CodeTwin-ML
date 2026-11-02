@@ -17,6 +17,7 @@ pub mod collectors;
 pub mod detect;
 pub mod feeds;
 pub mod fim;
+pub mod fleet;
 pub mod monitor;
 pub mod realtime;
 pub mod redact;

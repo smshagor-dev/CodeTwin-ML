@@ -254,7 +254,7 @@ mod tests {
         };
         {
             let db = Database::open(&path).expect("open");
-            assert_eq!(soc_tables(&db), 29);
+            assert_eq!(soc_tables(&db), 32);
             db.connection()
                 .execute(
                     "INSERT INTO soc_assets (id, hostname, os, enrollment, enrolled_by, enrolled_ms)
@@ -273,7 +273,7 @@ mod tests {
             assert_eq!(soc_tables(&db), 0);
         }
         let db = Database::open(&path).expect("reapply");
-        assert_eq!(soc_tables(&db), 29);
+        assert_eq!(soc_tables(&db), 32);
     }
 
     #[test]

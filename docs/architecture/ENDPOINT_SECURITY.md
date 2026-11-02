@@ -209,10 +209,42 @@ Delivery errors are reported by category and never include URLs or
 credentials. A service running as LocalSystem cannot read a user's
 Credential Manager entries; use environment-variable secrets for it.
 
+## Multi-machine collection (`fleet.rs`)
+
+A collector is started explicitly with `codetwin-agent fleet serve --bind
+HOST:PORT` (binding beyond loopback needs `--allow-network`); nothing listens
+otherwise. Transport is TLS 1.3 only (rustls). The collector's self-signed
+certificate (rcgen) is pinned by SHA-256 fingerprint inside the enrollment
+token, so no CA or trust-store change is involved.
+
+* Enrollment: `fleet token --addr HOST:PORT` (or the desktop's Remote
+  endpoints section) creates a single-use token valid 1 minute to 7 days;
+  only the secret's SHA-256 is stored. `fleet join TOKEN` on the remote
+  machine generates its own Ed25519 key (ring), enrolls it as a `remote`
+  asset and saves its credentials owner-only next to its database.
+* Every later request is signed over canonical JSON and carries a strictly
+  increasing sequence number and a timestamp within ±5 minutes; replays,
+  tampering and stale requests are refused and audited.
+* `run` forwards the machine's own new local events after each scheduler
+  tick (cursor-based, ≤ 500 events per batch, original event ids as dedup
+  keys so resends after a lost acknowledgement are duplicates). Events are
+  only accepted for the device's own asset. Each pass starts with a signed
+  heartbeat.
+* `fleet revoke DEVICE_ID` (or the desktop) refuses the device's next
+  request and retires its asset; `fleet rotate-key` replaces a device key
+  with a request signed by the current key. Frames ≤ 4 MiB, ≤ 32 concurrent
+  connections, 30 s I/O timeouts.
+* Token creation, enrollment (and refusals), signature and replay
+  rejections, key rotation and revocation are written to the append-only
+  `soc_fleet_audit`.
+
+Limits: the collector's private key is a file next to its database
+(owner-only on Unix, folder ACL on Windows); certificate rotation requires
+re-enrolling devices; there is no remote command channel to agents.
+
 ## Not implemented (subsequent releases)
 
-Remote multi-endpoint enrollment and authenticated transport (no listener is
-opened), kernel-level telemetry (ETW/eBPF), macOS collectors, OSV coverage
+Kernel-level telemetry (ETW/eBPF), macOS collectors, OSV coverage
 for distributions other than Debian/Ubuntu and for Windows software, OS
 notifications from the background service itself (they are shown by the
 desktop app).
@@ -227,6 +259,8 @@ desktop app).
 | `keyring` 3 (+ `secret-service`, `zbus`) | MIT OR Apache-2.0, MIT | OS credential store |
 | `windows-service` 0.8 | MIT OR Apache-2.0 | Windows SCM registration and control |
 | `tauri-plugin-notification` 2 | Apache-2.0 OR MIT | native OS notifications |
+| `rustls` 0.23, `ring` 0.17 | Apache-2.0 OR ISC OR MIT, Apache-2.0 AND ISC | collector TLS 1.3 and device Ed25519 signatures |
+| `rcgen` 0.14 | MIT OR Apache-2.0 | collector certificate generation |
 
 All are compatible with CodeTwin-ML's Apache-2.0 license.
 
@@ -251,6 +285,10 @@ All are compatible with CodeTwin-ML's Apache-2.0 license.
 * `tests/analyst_model.rs` — analyst through the real model client against a
   loopback chat-completions server: evidence-backed hypotheses kept,
   fabricated ones rejected, redaction, no tools, remote endpoints refused.
+* `tests/fleet.rs` — real TLS on loopback: single-use, expiring tokens,
+  certificate pinning, forwarding with detection on the collector, cursor
+  and dedup, per-device asset scoping, batch limit, replay/tamper/key
+  rotation/revocation refusals, append-only audit, plain TCP refused.
 * `tests/dashboard_contract.rs` — regenerates or verifies
   `apps/desktop/src/workspace/security/__fixtures__/soc-dashboard.json`
   (`SOC_FIXTURE_WRITE=1`), which `socViews.test.tsx` and

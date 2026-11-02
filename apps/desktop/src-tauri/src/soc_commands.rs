@@ -1117,3 +1117,47 @@ fn service_status() -> Value {
         }
     }
 }
+
+// ------------------------------------------------------- remote endpoints
+
+#[tauri::command]
+pub async fn soc_fleet_devices(app: tauri::AppHandle) -> Out<Value> {
+    with_soc(app, |soc, _| {
+        Ok(json!({
+            "devices": endpoint_security::fleet::devices(soc).map_err(err)?,
+            "audit": endpoint_security::fleet::audit_log(soc, 50).map_err(err)?,
+        }))
+    })
+    .await
+}
+
+/// Create a single-use enrollment token for this collector. The secret is
+/// returned once and only its hash is stored.
+#[tauri::command]
+pub async fn soc_fleet_token(
+    app: tauri::AppHandle,
+    address: String,
+    label: String,
+    ttl_minutes: i64,
+) -> Out<Value> {
+    with_soc(app, move |soc, app| {
+        let dir = app
+            .path()
+            .codetwin_data_dir()
+            .map_err(|e| e.to_string())?
+            .join("tls");
+        let identity = endpoint_security::fleet::ServerIdentity::load_or_create(&dir).map_err(err)?;
+        let token = endpoint_security::fleet::create_token(soc, &identity, &address, &label, ttl_minutes, &operator())
+            .map_err(err)?;
+        Ok(json!({"token": token.encode(), "fingerprint": token.fingerprint, "expires_in_minutes": ttl_minutes}))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn soc_fleet_revoke(app: tauri::AppHandle, id: String) -> Out<()> {
+    with_soc(app, move |soc, _| {
+        endpoint_security::fleet::revoke_device(soc, &id, &operator()).map_err(err)
+    })
+    .await
+}
