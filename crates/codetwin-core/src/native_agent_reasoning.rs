@@ -152,7 +152,7 @@ fn is_loopback_endpoint(url: &Url) -> bool {
 fn validate_loopback_endpoint(value: &str) -> Result<Url, String> {
     let mut url = validate_endpoint(value)?;
     if !is_loopback_endpoint(&url) {
-        return Err("The SOC analyst requires a literal loopback address or localhost".into());
+        return Err("Security evidence is only sent to a model on this machine".into());
     }
     if url.host_str() == Some("localhost") {
         url.set_host(Some("127.0.0.1"))
