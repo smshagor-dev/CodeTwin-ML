@@ -57,6 +57,15 @@ pub struct BrowserReport {
     #[serde(default)]
     pub contexts: Vec<Value>,
 }
+fn combined_status(current: &str, next: &str) -> &'static str {
+    if current == "cancelled" || next == "cancelled" {
+        "cancelled"
+    } else if current == "completed" && next == "completed" {
+        "completed"
+    } else {
+        "partial"
+    }
+}
 /// Sequential ephemeral contexts discover role-specific navigation without
 /// sharing cookies or expanding the single approved origin/budget.
 pub fn explore_identities(
@@ -67,6 +76,7 @@ pub fn explore_identities(
     cancelled: Arc<AtomicBool>,
     on_event: &mut impl FnMut(&BrowserEvent) -> Result<(), String>,
 ) -> Result<BrowserReport, String> {
+    let redaction_contexts: Vec<_> = identities.iter().map(|i| i.auth.clone()).collect();
     let mut chosen = Vec::new();
     if let Some(i) = identities
         .iter()
@@ -134,21 +144,29 @@ pub fn explore_identities(
             identity.auth.clone(),
             &format!("{session_id}-context-{index}"),
             cancelled.clone(),
-            on_event,
+            &mut |event| {
+                let mut safe = event.clone();
+                sanitize_evidence(&mut safe.data, &redaction_contexts);
+                on_event(&safe)
+            },
         )?;
+        // A page in one role may contain identifiers belonging to another role.
+        // Redact every approved identity before persisting combined evidence.
+        for value in report
+            .observations
+            .iter_mut()
+            .chain(&mut report.states)
+            .chain(&mut report.hypotheses)
+        {
+            sanitize_evidence(value, &redaction_contexts);
+        }
         let context = json!({"identity_id":identity.id,"role":identity.role,"status":report.status,"cleaned_up":report.cleaned_up,"requests_completed":report.requests_completed});
         report.contexts.push(context);
         if let Some(all) = &mut combined {
             all.requests_completed += report.requests_completed;
             all.pages_visited += report.pages_visited;
             all.cleaned_up &= report.cleaned_up;
-            if report.status == "cancelled" {
-                all.status = "cancelled".into();
-            } else if all.status != "cancelled"
-                && (all.status != "completed" || report.status != "completed")
-            {
-                all.status = "partial".into();
-            }
+            all.status = combined_status(&all.status, &report.status).into();
             all.uncertainty.extend(report.uncertainty);
             all.contexts.extend(report.contexts);
             all.seeds.extend(report.seeds);
@@ -780,17 +798,32 @@ pub fn explore(
 mod tests {
     use super::*;
     #[test]
+    fn successful_identity_cannot_hide_an_incomplete_or_cancelled_context() {
+        for status in ["failed", "interrupted", "partial"] {
+            assert_eq!(combined_status(status, "completed"), "partial");
+            assert_eq!(combined_status("completed", status), "partial");
+        }
+        assert_eq!(combined_status("cancelled", "completed"), "cancelled");
+        assert_eq!(combined_status("completed", "cancelled"), "cancelled");
+        assert_eq!(combined_status("completed", "completed"), "completed");
+    }
+    #[test]
     fn redaction_covers_nested_identity_secrets_queries_and_resource_identifiers() {
         let auth = AuthContext {
             bearer_token: Some("synthetic-secret".into()),
             ..Default::default()
         };
-        let mut value = json!({"route":"https://example.test/users/private-person?email=person@example.test","nested":[{"message":"Bearer synthetic-secret"}]});
-        sanitize_evidence(&mut value, &[auth]);
+        let other = AuthContext {
+            bearer_token: Some("other-role-secret".into()),
+            ..Default::default()
+        };
+        let mut value = json!({"route":"https://example.test/users/private-person?email=person@example.test","nested":[{"message":"Bearer synthetic-secret"},{"url":"https://example.test/diagnostics/other-role-secret"}]});
+        sanitize_evidence(&mut value, &[auth, other]);
         let encoded = value.to_string();
         assert!(!encoded.contains("private-person"));
         assert!(!encoded.contains("person@example.test"));
         assert!(!encoded.contains("synthetic-secret"));
+        assert!(!encoded.contains("other-role-secret"));
         assert!(encoded.contains(":id"));
     }
     #[test]

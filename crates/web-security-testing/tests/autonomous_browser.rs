@@ -307,6 +307,27 @@ fn browser_discovery_feeds_verified_cashback_and_admin_retests() {
 
 #[test]
 #[ignore = "Executed explicitly by the mandatory Linux/Windows Chromium CI matrix"]
+fn real_browser_state_budget_reports_partial_coverage() {
+    let server = lab(true, false);
+    let a = contract(server.1);
+    let mut c = config(&a);
+    c.max_states = 1;
+    let report = browser::explore(
+        &c,
+        &runtime(),
+        AuthContext::default(),
+        "p22-bounded-test",
+        Arc::new(AtomicBool::new(false)),
+        &mut |_| Ok(()),
+    )
+    .unwrap();
+    assert_eq!(report.status, "partial");
+    assert!(report.cleaned_up);
+    assert_eq!(report.states.len(), 1);
+}
+
+#[test]
+#[ignore = "Executed explicitly by the mandatory Linux/Windows Chromium CI matrix"]
 fn browser_cancellation_and_real_browser_disconnect_are_truthful() {
     let server = lab(true, false);
     let mut a = contract(server.1);
