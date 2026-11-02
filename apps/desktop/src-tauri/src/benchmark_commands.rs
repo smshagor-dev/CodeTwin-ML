@@ -1,3 +1,4 @@
+use crate::data_dir::DataDirExt;
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -42,7 +43,7 @@ fn default_datasets_root() -> Option<PathBuf> {
 fn benchmarks_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     let dir = app
         .path()
-        .app_data_dir()
+        .codetwin_data_dir()
         .map_err(|error| error.to_string())?
         .join("benchmarks");
     fs::create_dir_all(&dir).map_err(|error| error.to_string())?;

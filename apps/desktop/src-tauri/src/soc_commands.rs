@@ -5,6 +5,7 @@
 //!
 //! Monitoring started here runs only while the desktop app is open and is
 //! labelled as such; continuous monitoring requires `codetwin-agent`.
+use crate::data_dir::DataDirExt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -27,7 +28,7 @@ use tauri_plugin_notification::NotificationExt;
 type Out<T> = Result<T, String>;
 
 fn db(app: &tauri::AppHandle) -> Out<Database> {
-    let dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
+    let dir = app.path().codetwin_data_dir().map_err(|e| e.to_string())?;
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     Database::open(dir.join("codetwin.sqlite3")).map_err(|e| e.to_string())
 }
@@ -86,7 +87,7 @@ fn require_local_asset(soc: &Soc) -> Out<String> {
 fn quarantine_dir(app: &tauri::AppHandle) -> Out<PathBuf> {
     let dir = app
         .path()
-        .app_data_dir()
+        .codetwin_data_dir()
         .map_err(|e| e.to_string())?
         .join("soc-quarantine");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;

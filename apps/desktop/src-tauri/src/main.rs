@@ -1,4 +1,5 @@
 mod benchmark_commands;
+mod data_dir;
 mod database_commands;
 mod go_security_commands;
 mod guided_security_commands;
@@ -18,6 +19,7 @@ mod web_policy_commands;
 mod web_security_commands;
 mod workspace_commands;
 
+use data_dir::DataDirExt;
 use std::{
     collections::HashMap,
     path::PathBuf,
@@ -1037,7 +1039,7 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .setup(|app| {
-            let app_data_dir = app.path().app_data_dir()?;
+            let app_data_dir = app.path().codetwin_data_dir()?;
             std::fs::create_dir_all(&app_data_dir)?;
             let database_path = app_data_dir.join("codetwin.sqlite3");
             let database = Database::open(&database_path)?;

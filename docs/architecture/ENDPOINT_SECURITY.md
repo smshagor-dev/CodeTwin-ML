@@ -256,3 +256,10 @@ All are compatible with CodeTwin-ML's Apache-2.0 license.
   (`SOC_FIXTURE_WRITE=1`), which `socViews.test.tsx` and
   `scripts/security/verify-soc-workspace.cjs` (Chromium, all ten views,
   fixture IPC — not native Tauri) render.
+* `scripts/security/verify-soc-desktop.cjs` — native desktop validation on
+  Windows: launches the real `codetwin-desktop.exe` against an isolated
+  `CODETWIN_DATA_DIR`, attaches to its WebView2 over CDP and drives
+  enrollment, FIM baseline, desktop monitoring with real-time watching, a
+  real file change through to an incident, incident lifecycle, webhook test
+  and incident delivery to a loopback receiver, an approved and executed
+  response, and an investigation, all against the real Rust backend.

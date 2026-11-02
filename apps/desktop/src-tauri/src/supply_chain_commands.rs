@@ -1,3 +1,4 @@
+use crate::data_dir::DataDirExt;
 use std::{
     path::PathBuf,
     sync::atomic::{AtomicBool, Ordering},
@@ -20,7 +21,7 @@ const OSV_API: &str = "https://api.osv.dev";
 fn open_database(app: &tauri::AppHandle) -> Result<Database, String> {
     let app_data_dir = app
         .path()
-        .app_data_dir()
+        .codetwin_data_dir()
         .map_err(|error| error.to_string())?;
     std::fs::create_dir_all(&app_data_dir).map_err(|error| error.to_string())?;
     Database::open(app_data_dir.join("codetwin.sqlite3")).map_err(|error| error.to_string())

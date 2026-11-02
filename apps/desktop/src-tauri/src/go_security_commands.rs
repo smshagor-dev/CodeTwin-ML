@@ -1,3 +1,4 @@
+use crate::data_dir::DataDirExt;
 use std::{
     io::Write,
     path::{Path, PathBuf},
@@ -332,7 +333,7 @@ pub async fn refine_go_security_task_plan(
     let binary = binary_path()?;
     let folder = app
         .path()
-        .app_data_dir()
+        .codetwin_data_dir()
         .map_err(|error| error.to_string())?;
     tauri::async_runtime::spawn_blocking(move || {
         let db =
@@ -501,7 +502,7 @@ pub async fn go_security_dispatch_preview(
     let binary = binary_path()?;
     let folder = app
         .path()
-        .app_data_dir()
+        .codetwin_data_dir()
         .map_err(|error| error.to_string())?;
     tauri::async_runtime::spawn_blocking(move || {
         let db =
@@ -591,7 +592,7 @@ pub fn list_go_dispatch_audit(
 ) -> Result<Vec<GoDispatchAuditRecord>, String> {
     let folder = app
         .path()
-        .app_data_dir()
+        .codetwin_data_dir()
         .map_err(|error| error.to_string())?;
     let db = Database::open(folder.join("codetwin.sqlite3")).map_err(|error| error.to_string())?;
     let _ = NativeAgents::new(&db).get(&id)?;
@@ -639,7 +640,7 @@ pub fn list_go_dispatch_audit(
 fn flow_db(app: &tauri::AppHandle) -> Result<Database, String> {
     let dir = app
         .path()
-        .app_data_dir()
+        .codetwin_data_dir()
         .map_err(|error| error.to_string())?;
     std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
     Database::open(dir.join("codetwin.sqlite3")).map_err(|error| error.to_string())
@@ -943,7 +944,7 @@ pub async fn suggest_automated_flow_followup(
     let binary = binary_path()?;
     let dir = app
         .path()
-        .app_data_dir()
+        .codetwin_data_dir()
         .map_err(|error| error.to_string())?;
     tauri::async_runtime::spawn_blocking(move || {
         let db = Database::open(dir.join("codetwin.sqlite3")).map_err(|error| error.to_string())?;
@@ -987,7 +988,7 @@ pub async fn suggest_go_security_task_plan(
     let binary = binary_path()?;
     let root = app
         .path()
-        .app_data_dir()
+        .codetwin_data_dir()
         .map_err(|error| error.to_string())?;
     tauri::async_runtime::spawn_blocking(move || {
         let db =

@@ -250,7 +250,7 @@ pub fn capabilities(privileged: bool) -> Vec<Capability> {
     };
     vec![
         Capability { id: "fim", name: "File integrity monitoring", supported: true, requires_privilege: false, available: true,
-            detail: "Periodic hash/metadata scan of explicitly monitored paths; no kernel watcher".into() },
+            detail: "Real-time OS change notifications (while monitoring runs) plus periodic hash/metadata reconciliation of explicitly monitored paths".into() },
         Capability { id: "processes", name: "Process inventory", supported: both, requires_privilege: false, available: both,
             detail: if windows { "Win32_Process via CIM; other users' command lines need elevation".into() }
                     else if linux { "/proc; other users' command lines may be hidden".into() }
