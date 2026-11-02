@@ -864,6 +864,32 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4ef6b89e5b37196644d8796de5268852ff179b44e96276cf4290264843743bb7"
 
 [[package]]
+name = "endpoint-agent"
+version = "0.1.0"
+dependencies = [
+ "codetwin-core",
+ "endpoint-security",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "endpoint-security"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "codetwin-core",
+ "regex",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror 2.0.21",
+ "walkdir",
+]
+
+[[package]]
 name = "equivalent"
 version = "1.0.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
