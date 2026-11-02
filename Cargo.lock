@@ -393,6 +393,7 @@ version = "0.1.0"
 dependencies = [
  "codetwin-core",
  "dataset-benchmark",
+ "endpoint-security",
  "libc",
  "project-discovery",
  "qa-execution",
