@@ -238,7 +238,15 @@ fn laravel_admin_tenant_quota_and_dynamic_dispatch() {
         .data_operations
         .iter()
         .find(|o| o.table.as_deref() == Some("orders"))
-        .unwrap();
+        .unwrap_or_else(|| {
+            panic!(
+                "no orders operation: nodes {:?}, ops {:?}, edges {:?}, limitations {:?}",
+                labels(orders),
+                orders.data_operations.iter().map(|o| (&o.label, &o.location)).collect::<Vec<_>>(),
+                orders.edges.iter().map(|e| (&e.callee_label, &e.status, &e.resolution)).collect::<Vec<_>>(),
+                orders.limitations
+            )
+        });
     assert_eq!(
         (op.operation.as_str(), op.table_basis.as_str()),
         ("UPDATE", "model_convention:Order")
@@ -451,7 +459,9 @@ fn refresh_is_incremental_and_a_fix_changes_the_trace() {
     assert!(again.stats["files_reused"].as_u64().unwrap() >= 10);
 
     let path = p.root.join("services/cashback_service.py");
-    let text = std::fs::read_to_string(&path).unwrap().replace(
+    let text = std::fs::read_to_string(&path).unwrap().replace("
+", "
+").replace(
         "        # Deliberate defect: credits without a settled payment and without a prior-credit guard.\n",
         "        if self.payments.get_status(case_id) != \"settled\" or self.wallets.credits(case_id) > 0:\n            return 409, self.snapshot(case_id)\n",
     );
