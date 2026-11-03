@@ -27,6 +27,8 @@ import {
   type Verdict,
 } from "../adversarialApi";
 import { DESKTOP_BACKEND } from "../WorkspaceContext";
+import { investigationApi, type AuditEvent, type RemediationPlan } from "../investigationApi";
+import { SecurityInvestigation } from "./SecurityInvestigation";
 
 export const P23_VIEWS = [
   "Routes & APIs",
@@ -746,9 +748,11 @@ const VERDICT_TEXT: Record<RemediationVerdict, string> = {
 export function RemediationHistory({
   records,
   error,
+  sessionId,
 }: {
   records: RemediationRecord[] | null;
   error: string | null;
+  sessionId?: string;
 }) {
   if (error)
     return (
@@ -798,28 +802,124 @@ export function RemediationHistory({
                 : "Not verified — a patch counts as fixed only after its retest passes."}
             </p>
           )}
+          {sessionId && r.status !== "previewed" && <AuditTrail id={sessionId} patchId={r.patch_id} />}
         </li>
       ))}
     </ul>
   );
 }
 
+export function AuditTrail({ id, patchId }: { id: string; patchId: string }) {
+  const [events, setEvents] = useState<AuditEvent[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  if (!DESKTOP_BACKEND) return null;
+  if (events === null)
+    return (
+      <>
+        {error && <span role="alert"> {error}</span>}
+        <button
+          className="ws-button"
+          onClick={() =>
+            investigationApi.audit(id, patchId).then(setEvents, (e) => setError(e instanceof Error ? e.message : String(e)))
+          }
+        >
+          Show audit trail
+        </button>
+      </>
+    );
+  return events.length === 0 ? (
+    <p>No audit events recorded for this patch.</p>
+  ) : (
+    <ol className="p2-log" aria-label={`Audit trail for ${patchId}`}>
+      {events.map((e, i) => (
+        <li key={i}>
+          {new Date(e.created_ms).toLocaleString()} · {e.event}
+          {e.actor && <> · {e.actor}</>}
+          {e.file_path && (
+            <>
+              {" "}
+              · <code>{e.file_path}</code> {e.before_sha256?.slice(0, 12)}→{e.after_sha256?.slice(0, 12)}
+            </>
+          )}
+          {e.detail && <> · {e.detail}</>}
+        </li>
+      ))}
+    </ol>
+  );
+}
+
+const EMPTY_EDIT: FileEdit = { path: "", find: "", replace: "" };
+
+export function RemediationPlanView({ plan }: { plan: RemediationPlan }) {
+  return (
+    <div aria-label="Remediation plan">
+      <h4>Plan for {plan.rule}</h4>
+      <p>{plan.recommendation}</p>
+      <p>
+        Project root from the index: <code>{plan.project_root}</code>
+      </p>
+      <ul>
+        {plan.files.map((f) => (
+          <li key={f.path}>
+            <code>{f.path}</code> ({f.role}) · {f.symbol} · <code>{f.location}</code>
+            {f.sha256 && <> · sha256 {f.sha256.slice(0, 12)}…</>}
+          </li>
+        ))}
+      </ul>
+      <p>Affected call path: {plan.call_path.join(" → ") || "none"}</p>
+      <p>
+        Regression tests:{" "}
+        {plan.regression_tests.length
+          ? plan.regression_tests.map((t) => `${t.path} (${t.references.join(", ")})`).join("; ")
+          : "none found"}
+      </p>
+      <h5>Accepted as fixed only when</h5>
+      <ol>
+        {plan.acceptance.map((a) => (
+          <li key={a}>{a}</li>
+        ))}
+      </ol>
+      {plan.limitations.length > 0 && (
+        <ul className="p2-limitations">
+          {plan.limitations.map((l) => (
+            <li key={l}>{l}</li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
+}
+
 function RemediationSection({
   session,
   contract,
+  plan,
 }: {
   session: Session;
   contract: Contract | null;
+  plan: RemediationPlan | null;
 }) {
   const failing = (session.report?.results ?? [])
     .filter((r) => r.status === "failed")
     .map((r) => r.test_id);
+  const linked = Boolean(contract?.project_id);
   const [root, setRoot] = useState("");
-  const [edit, setEdit] = useState<FileEdit>({ path: "", find: "", replace: "" });
+  const [edits, setEdits] = useState<FileEdit[]>([EMPTY_EDIT]);
   const [targets, setTargets] = useState<string[]>([]);
   const [command, setCommand] = useState("");
+  // A new plan pre-selects its failing cases, files and suggested test command for review.
+  useEffect(() => {
+    if (!plan) return;
+    const ruleCases = (session.report?.findings ?? []).filter((f) => f.rule === plan.rule).map((f) => f.test_id);
+    setTargets(failing.filter((t) => ruleCases.includes(t)));
+    setEdits(plan.files.map((f) => ({ path: f.path, find: "", replace: "" })));
+    if (plan.suggested_test_commands[0]) setCommand(plan.suggested_test_commands[0].join(" "));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [plan]);
   const [proposal, setProposal] = useState<PatchProposal | null>(null);
   const [approver, setApprover] = useState("");
+  const usable = edits.filter((e) => e.path && e.find);
+  const setEdit = (i: number, e: FileEdit) => setEdits((xs) => xs.map((x, j) => (j === i ? e : x)));
   const [approved, setApproved] = useState(false);
   const [records, setRecords] = useState<RemediationRecord[] | null>(null);
   const [historyError, setHistoryError] = useState<string | null>(null);
@@ -855,10 +955,11 @@ function RemediationSection({
     <div>
       <h3>Apply and verify a patch</h3>
       <p>
-        Patches are applied only to the project directory you name, only after a
-        named approval of the exact previewed change, and are judged only by
-        re-running the failing cases.
+        Patches are applied only to the indexed project linked to this contract (or, for an unlinked
+        session, the directory you name), only after a named approval of the exact previewed change
+        set, all-or-nothing across files, and are judged only by re-running the failing cases.
       </p>
+      {plan && <RemediationPlanView plan={plan} />}
       {error && (
         <p className="p2-error" role="alert">
           {error}
@@ -880,30 +981,53 @@ function RemediationSection({
           </label>
         ))}
       </fieldset>
-      <label>
-        Project root (absolute path){" "}
-        <input value={root} onChange={(e) => setRoot(e.target.value)} />
-      </label>
-      <label>
-        File (relative to root){" "}
-        <input value={edit.path} onChange={(e) => setEdit({ ...edit, path: e.target.value })} />
-      </label>
-      <label>
-        Exact text to replace
-        <textarea value={edit.find} onChange={(e) => setEdit({ ...edit, find: e.target.value })} />
-      </label>
-      <label>
-        Replacement
-        <textarea value={edit.replace} onChange={(e) => setEdit({ ...edit, replace: e.target.value })} />
-      </label>
+      {linked ? (
+        <p role="status">Project root is resolved from the indexed project linked to this contract.</p>
+      ) : (
+        <label>
+          Project root (absolute path){" "}
+          <input value={root} onChange={(e) => setRoot(e.target.value)} />
+        </label>
+      )}
+      {edits.map((edit, i) => (
+        <fieldset key={i}>
+          <legend>Edit {i + 1}</legend>
+          <label>
+            File (relative to root){" "}
+            <input value={edit.path} onChange={(e) => setEdit(i, { ...edit, path: e.target.value })} />
+          </label>
+          <label>
+            Exact text to replace
+            <textarea value={edit.find} onChange={(e) => setEdit(i, { ...edit, find: e.target.value })} />
+          </label>
+          <label>
+            Replacement
+            <textarea value={edit.replace} onChange={(e) => setEdit(i, { ...edit, replace: e.target.value })} />
+          </label>
+          {edits.length > 1 && (
+            <button type="button" className="ws-button" onClick={() => setEdits((xs) => xs.filter((_, j) => j !== i))}>
+              Remove edit
+            </button>
+          )}
+        </fieldset>
+      ))}
+      <button type="button" className="ws-button" disabled={edits.length >= 64} onClick={() => setEdits((xs) => [...xs, EMPTY_EDIT])}>
+        Add another edit
+      </button>{" "}
       <button
         className="ws-button"
-        disabled={!ready || !targets.length || !root || !edit.path || !edit.find}
+        disabled={!ready || !targets.length || (!linked && !root) || usable.length === 0}
         onClick={() =>
           void act(async () => {
             setApproved(false);
             setProposal(
-              await adversarialApi.previewPatch(session.id, contract as Contract, root, targets, [edit]),
+              await adversarialApi.previewPatch(
+                session.id,
+                contract as Contract,
+                linked ? null : root,
+                targets,
+                usable,
+              ),
             );
           })
         }
@@ -913,7 +1037,8 @@ function RemediationSection({
       {proposal && (
         <div>
           <p>
-            Preview <code>{proposal.preview_sha256}</code> for {proposal.test_ids.join(", ")}
+            Preview <code>{proposal.preview_sha256}</code> for {proposal.test_ids.join(", ")} ·{" "}
+            {proposal.files.length} file(s)
           </p>
           {proposal.files.map((f) => (
             <pre key={f.path} className="p2-log">
@@ -941,7 +1066,7 @@ function RemediationSection({
                   session.id,
                   contract as Contract,
                   session.plan_digest,
-                  root,
+                  linked ? null : root,
                   proposal,
                   approver,
                   command.trim() ? command.trim().split(/\s+/) : [],
@@ -956,7 +1081,7 @@ function RemediationSection({
         </div>
       )}
       <h3>Remediation history</h3>
-      <RemediationHistory records={records} error={historyError} />
+      <RemediationHistory records={records} error={historyError} sessionId={session.id} />
     </div>
   );
 }
@@ -1000,6 +1125,7 @@ export function AdversarialIntelligence({
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [mutations, setMutations] = useState(false);
+  const [remediationPlan, setRemediationPlan] = useState<RemediationPlan | null>(null);
   const [concurrent, setConcurrent] = useState({
     workflow_id: "",
     transition_id: "",
@@ -1163,6 +1289,7 @@ export function AdversarialIntelligence({
   );
 
   return (
+    <>
     <section className="p2-card" aria-label="P2.3 security intelligence">
       <h2>Security intelligence · P2.3</h2>
       {error && (
@@ -1240,9 +1367,22 @@ export function AdversarialIntelligence({
           coverageSlot={
             <CoverageSection session={session} contract={contract} onAdopt={onAdopt} />
           }
-          remediationSlot={<RemediationSection session={session} contract={contract} />}
+          remediationSlot={<RemediationSection session={session} contract={contract} plan={remediationPlan} />}
         />
       </P23Boundary>
     </section>
+    <P23Boundary label="P2.4 investigation">
+      <SecurityInvestigation
+        session={session}
+        contract={contract}
+        events={events}
+        onPlan={(p) => {
+          // The plan pre-fills the multi-file remediation form for review.
+          setRemediationPlan(p);
+          setView("Remediation & retest");
+        }}
+      />
+    </P23Boundary>
+    </>
   );
 }

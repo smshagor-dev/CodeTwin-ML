@@ -72,6 +72,7 @@ pub mod secret_scanning;
 pub mod security_analysis;
 pub mod security_intelligence;
 pub mod security_review;
+pub mod security_trace;
 pub mod signed_workflow_reports;
 pub use security_review::{SecurityFindingReview, SecurityReviewError, SecurityReviewService};
 pub mod security_campaign;

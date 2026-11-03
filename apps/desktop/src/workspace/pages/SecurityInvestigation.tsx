@@ -1,0 +1,426 @@
+import { useState } from "react";
+import type { AdversarialEvent, Contract, Session } from "../adversarialApi";
+import {
+  investigationApi,
+  type Investigation,
+  type RemediationPlan,
+  type RootCause,
+  type RouteTrace,
+} from "../investigationApi";
+import { DESKTOP_BACKEND } from "../WorkspaceContext";
+
+export const P24_VIEWS = [
+  "Security trace",
+  "Authorization intelligence",
+  "Business impact",
+  "Root causes",
+  "Live investigation",
+] as const;
+export type P24ViewName = (typeof P24_VIEWS)[number];
+
+const pct = (x: number) => `${Math.round(x * 100)}%`;
+const time = (ms: number) => new Date(ms).toLocaleString();
+
+export function TraceView({ trace }: { trace: RouteTrace }) {
+  const unresolved = trace.edges.filter((e) => e.status === "unresolved");
+  return (
+    <article aria-label={`${trace.route.method} ${trace.route.path_template}`}>
+      <h4>
+        {trace.route.method} {trace.route.path_template}{" "}
+        <small>
+          {trace.route.framework} · <code>{trace.route.location}</code>
+        </small>
+      </h4>
+      {trace.middleware.length > 0 && (
+        <p>
+          Middleware:{" "}
+          {trace.middleware.map((m) => (
+            <span key={m.label + m.location}>
+              <code>{m.label}</code> ({m.kind}){" "}
+            </span>
+          ))}
+        </p>
+      )}
+      <ol aria-label="Call path">
+        {trace.nodes.map((n) => (
+          <li key={n.symbol_id} style={{ marginLeft: `${n.depth * 1.25}rem` }}>
+            <strong>{n.label}</strong> <span className="p2-tag">{n.layer}</span>{" "}
+            <code>{n.location}</code> · path confidence {pct(n.path_confidence)}
+            {n.via_candidate && <em> · via candidate implementation</em>}
+            <ul>
+              {trace.data_operations
+                .filter((o) => o.function === n.label)
+                .map((o) => (
+                  <li key={o.id}>
+                    {o.label} <code>{o.location}</code> · {o.provenance} · candidate ({pct(o.confidence)})
+                    {o.schema_location && (
+                      <>
+                        {" "}
+                        · schema <code>{o.schema_location}</code>
+                      </>
+                    )}
+                    {o.financial && <span className="p2-tag"> financial</span>}
+                  </li>
+                ))}
+            </ul>
+          </li>
+        ))}
+      </ol>
+      {unresolved.length > 0 && (
+        <div>
+          <h5>Unresolved calls (not followed)</h5>
+          <ul>
+            {unresolved.map((e) => (
+              <li key={e.id}>
+                <code>{e.callee_label}</code> at <code>{`${e.path}:${e.line}`}</code> — {e.resolution}
+                {e.candidates.length > 0 && <> · possible targets: {e.candidates.join(", ")}</>}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {trace.hypotheses.length > 0 && (
+        <div>
+          <h5>Source hypotheses (potential until runtime evidence confirms)</h5>
+          <ul>
+            {trace.hypotheses.map((h) => (
+              <li key={h.id}>
+                <strong>{h.title}</strong> · {h.severity} · {pct(h.confidence)} · guard belongs in{" "}
+                <code>{h.decision_function}</code> at <code>{h.decision_point}</code>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {trace.limitations.length > 0 && (
+        <ul className="p2-limitations" aria-label="Limitations">
+          {trace.limitations.map((l) => (
+            <li key={l}>{l}</li>
+          ))}
+        </ul>
+      )}
+    </article>
+  );
+}
+
+export function RootCauseView({
+  cause,
+  onPlan,
+  planning,
+}: {
+  cause: RootCause;
+  onPlan?: (findingId: string) => void;
+  planning?: boolean;
+}) {
+  const h = cause.hypothesis;
+  return (
+    <article aria-label={`Root cause for ${cause.rule}`}>
+      <h4>
+        {cause.rule} <span className="p2-tag">runtime {cause.runtime_status}</span>{" "}
+        <span className="p2-tag">{cause.status.replaceAll("_", " ")}</span>
+      </h4>
+      <p>{cause.explanation}</p>
+      {h && (
+        <dl>
+          <dt>Likely location</dt>
+          <dd>
+            <code>{h.decision_function}</code> · <code>{h.decision_point}</code> (source confidence{" "}
+            {pct(h.confidence)}
+            {h.via_candidate && ", reached through a candidate implementation"})
+          </dd>
+          {h.sink && (
+            <>
+              <dt>Affected operation</dt>
+              <dd>
+                <code>{h.sink}</code>
+              </dd>
+            </>
+          )}
+          <dt>Call path</dt>
+          <dd>{h.call_path.join(" → ")}</dd>
+          <dt>Evidence</dt>
+          <dd>
+            <ul>
+              {h.evidence.map((e) => (
+                <li key={e}>
+                  <code>{e}</code>
+                </li>
+              ))}
+            </ul>
+          </dd>
+        </dl>
+      )}
+      <p>
+        <strong>Recommended defensive change:</strong> {cause.recommendation}
+      </p>
+      <ul aria-label="Additional verification">
+        {cause.additional_verification.map((v) => (
+          <li key={v}>{v}</li>
+        ))}
+      </ul>
+      {cause.unresolved_calls.length > 0 && <p>Unresolved on this route: {cause.unresolved_calls.join("; ")}</p>}
+      {onPlan && h && (
+        <button className="ws-button" disabled={planning} onClick={() => onPlan(cause.finding_id)}>
+          {planning ? "Planning…" : "Plan multi-file remediation"}
+        </button>
+      )}
+    </article>
+  );
+}
+
+export function InvestigationPanel({
+  view,
+  data,
+  session,
+  events,
+  busy,
+  onPlan,
+}: {
+  view: P24ViewName;
+  data: Investigation | null;
+  session: Session;
+  events: AdversarialEvent[];
+  busy: string | null;
+  onPlan?: (findingId: string) => void;
+}) {
+  if (view === "Live investigation") {
+    return (
+      <div>
+        <p role="status">{busy ? `Running: ${busy}` : "Idle"}</p>
+        {data?.run && (
+          <p>
+            Last source refresh {data.run.status} · started {time(data.run.started_ms)}
+            {data.run.finished_ms !== null && <> · finished {time(data.run.finished_ms)}</>}
+            {data.run.diagnostics.length > 0 && <> · {data.run.diagnostics.length} diagnostic(s)</>}
+          </p>
+        )}
+        {events.length === 0 ? (
+          <p>No recorded actions for this session yet.</p>
+        ) : (
+          <ol className="p2-log" aria-label="Investigation events">
+            {events.map((e) => (
+              <li key={e.id}>
+                {time(e.created_ms)} · {e.stage} · {e.message}
+              </li>
+            ))}
+          </ol>
+        )}
+      </div>
+    );
+  }
+  if (!data) return <p>Run the investigation to link runtime findings to source.</p>;
+  const limitations = data.limitations.length > 0 && (
+    <ul className="p2-limitations" aria-label="Investigation limitations">
+      {data.limitations.map((l) => (
+        <li key={l}>{l}</li>
+      ))}
+    </ul>
+  );
+  if (view === "Security trace") {
+    return (
+      <div>
+        {data.graph && (
+          <p>
+            Call graph: {data.graph.functions} functions · {data.graph.resolved} resolved · {data.graph.candidate}{" "}
+            candidate · {data.graph.unresolved} unresolved edges
+          </p>
+        )}
+        {limitations}
+        {data.traces.length === 0 ? (
+          <p>No source route was traced.</p>
+        ) : (
+          data.traces.map((t) => <TraceView key={t.route.id} trace={t} />)
+        )}
+      </div>
+    );
+  }
+  if (view === "Authorization intelligence") {
+    if (data.authorization.length === 0) return <p>No traced routes to assess.</p>;
+    return (
+      <table className="p2-table">
+        <thead>
+          <tr>
+            <th>Route</th>
+            <th>Status</th>
+            <th>Proposed requirements (basis → enforcement found)</th>
+            <th>Data effects</th>
+          </tr>
+        </thead>
+        <tbody>
+          {data.authorization.map((r) => (
+            <tr key={r.method + r.path}>
+              <td>
+                {r.method} <code>{r.path}</code>
+                {r.handler && (
+                  <>
+                    <br />
+                    <small>{r.handler}</small>
+                  </>
+                )}
+              </td>
+              <td>
+                <strong>{r.status}</strong>
+                <br />
+                <small>{r.basis}</small>
+              </td>
+              <td>
+                <ul>
+                  {r.requirements.map((q) => (
+                    <li key={q.requirement}>
+                      <code>{q.requirement}</code> (proposed) — {q.basis.join("; ")} →{" "}
+                      {q.enforcement.length ? q.enforcement.join("; ") : <em>no enforcement found</em>}
+                    </li>
+                  ))}
+                </ul>
+              </td>
+              <td>{r.data_effects.length ? r.data_effects.join("; ") : "none recognised"}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    );
+  }
+  if (view === "Business impact") {
+    const findings = session.report?.findings ?? [];
+    const financial = data.traces.flatMap((t) =>
+      t.data_operations
+        .filter((o) => o.financial)
+        .map((o) => ({ route: `${t.route.method} ${t.route.path_template}`, o })),
+    );
+    return (
+      <div>
+        <h4>Confirmed business-rule violations (runtime)</h4>
+        {findings.length === 0 ? (
+          <p>No runtime findings in this session.</p>
+        ) : (
+          <ul>
+            {findings.map((f) => (
+              <li key={f.id}>
+                <strong>{f.rule}</strong>: {f.impact} — expected {f.expected}, observed {f.actual}
+              </li>
+            ))}
+          </ul>
+        )}
+        <h4>Financial operations on traced routes (static candidates)</h4>
+        {financial.length === 0 ? (
+          <p>None recognised.</p>
+        ) : (
+          <ul>
+            {financial.map(({ route, o }) => (
+              <li key={route + o.id}>
+                {route}: {o.label} in <code>{o.function}</code> at <code>{o.location}</code>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+    );
+  }
+  return (
+    <div>
+      {limitations}
+      {data.root_causes.length === 0 ? (
+        <p>No confirmed runtime findings to explain.</p>
+      ) : (
+        data.root_causes.map((c) => (
+          <RootCauseView key={c.finding_id} cause={c} onPlan={onPlan} planning={busy === "plan"} />
+        ))
+      )}
+    </div>
+  );
+}
+
+export function SecurityInvestigation({
+  session,
+  contract,
+  events,
+  onPlan,
+}: {
+  session: Session;
+  contract: Contract | null;
+  events: AdversarialEvent[];
+  onPlan: (plan: RemediationPlan) => void;
+}) {
+  const [view, setView] = useState<P24ViewName>("Root causes");
+  const [data, setData] = useState<Investigation | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const projectId = contract?.project_id ?? null;
+  async function act(label: string, f: () => Promise<void>) {
+    setBusy(label);
+    setError(null);
+    try {
+      await f();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(null);
+    }
+  }
+  const ready = DESKTOP_BACKEND && contract !== null && busy === null;
+  return (
+    <section className="p2-card" aria-label="P2.4 security investigation">
+      <h2>Deep security investigation · P2.4</h2>
+      <p>
+        Links confirmed runtime findings to the route, call path and data operation most likely responsible. Source
+        results are candidates; only the runtime retest decides whether something is fixed.
+      </p>
+      {error && (
+        <p className="p2-error" role="alert">
+          {error}
+        </p>
+      )}
+      {!projectId && (
+        <p role="status">No indexed project is linked to this contract; only runtime evidence is available.</p>
+      )}
+      <button
+        className="ws-button"
+        disabled={!ready || !projectId}
+        onClick={() =>
+          void act("source refresh", async () => {
+            await investigationApi.refreshTrace(projectId as string);
+            setData(await investigationApi.investigate(session.id, contract as Contract));
+          })
+        }
+      >
+        {busy === "source refresh" ? "Refreshing source facts…" : "Refresh source trace"}
+      </button>{" "}
+      {busy === "source refresh" && projectId && (
+        <button className="ws-button" onClick={() => void investigationApi.cancelTrace(projectId)}>
+          Cancel
+        </button>
+      )}{" "}
+      <button
+        className="ws-button"
+        disabled={!ready}
+        onClick={() =>
+          void act("investigation", async () => {
+            setData(await investigationApi.investigate(session.id, contract as Contract));
+          })
+        }
+      >
+        {busy === "investigation" ? "Investigating…" : "Investigate findings"}
+      </button>
+      {data && <p>Investigation generated {time(data.generated_ms)}.</p>}
+      <nav className="p2-tabs" aria-label="Investigation views">
+        {P24_VIEWS.map((v) => (
+          <button key={v} type="button" className="ws-button" aria-pressed={view === v} onClick={() => setView(v)}>
+            {v}
+          </button>
+        ))}
+      </nav>
+      <InvestigationPanel
+        view={view}
+        data={data}
+        session={session}
+        events={events}
+        busy={busy}
+        onPlan={(findingId) =>
+          void act("plan", async () => {
+            onPlan(await investigationApi.remediationPlan(session.id, contract as Contract, findingId));
+          })
+        }
+      />
+    </section>
+  );
+}

@@ -2,6 +2,9 @@ use crate::{with_database, AppState};
 use codetwin_core::adversarial_store::AdversarialEvent;
 use codetwin_core::{
     adversarial_store::{AdversarialSession, AdversarialSessionSummary, AdversarialStore},
+    security_trace::{
+        ProjectTraces, RemediationPlan, SecurityTraceService, TraceOptions, TraceRun,
+    },
     Database,
 };
 use serde::Serialize;
@@ -632,12 +635,38 @@ fn resolve_project_root(root: &str) -> Result<std::path::PathBuf, String> {
     Ok(resolved)
 }
 
+/// The remediation root comes from the indexed project linked to the (digest-bound)
+/// assessment. A typed path is accepted only for unlinked sessions, and must match the index
+/// when both are present.
+fn trusted_project_root(
+    db: &Database,
+    assessment: &Assessment,
+    typed: Option<&str>,
+) -> Result<std::path::PathBuf, String> {
+    let typed = typed.map(str::trim).filter(|t| !t.is_empty());
+    match assessment.project_id.as_deref() {
+        Some(project_id) => {
+            let root = SecurityTraceService::new(db).root(project_id)?;
+            if let Some(t) = typed {
+                if resolve_project_root(t)? != root {
+                    return Err("the typed project root does not match the indexed project linked to this assessment".into());
+                }
+            }
+            Ok(root)
+        }
+        None => resolve_project_root(
+            typed
+                .ok_or("link an indexed project to this assessment or provide the project root")?,
+        ),
+    }
+}
+
 /// Previews a patch for failing cases of a completed session; nothing is written.
 #[tauri::command]
 pub fn p23_patch_preview(
     id: String,
     assessment: Assessment,
-    project_root: String,
+    project_root: Option<String>,
     test_ids: Vec<String>,
     edits: Vec<adversarial::FileEdit>,
     state: tauri::State<'_, AppState>,
@@ -656,12 +685,10 @@ pub fn p23_patch_preview(
         .collect();
     rules.sort();
     rules.dedup();
-    let proposal = adversarial::preview_patch(
-        &resolve_project_root(&project_root)?,
-        test_ids,
-        rules,
-        edits,
-    )?;
+    let root = with_database(&state, |d| {
+        trusted_project_root(d, &assessment, project_root.as_deref())
+    })?;
+    let proposal = adversarial::preview_patch(&root, test_ids, rules, edits)?;
     with_database(&state, |d| {
         AdversarialStore::new(d).save_patch_preview(
             &id,
@@ -682,7 +709,7 @@ pub async fn p23_patch_apply_verify(
     id: String,
     assessment: Assessment,
     approval: Approval,
-    project_root: String,
+    project_root: Option<String>,
     patch_id: String,
     patch_approval: adversarial::PatchApproval,
     test_command: Vec<String>,
@@ -692,10 +719,10 @@ pub async fn p23_patch_apply_verify(
     let (registration, flag) = Registration::new(&id)?;
     tauri::async_runtime::spawn_blocking(move || {
         let _registration = registration;
-        let root = resolve_project_root(&project_root)?;
         let (plan, report) = session_inputs(&path, &id, &assessment)?;
         let report = report.ok_or("run the assessment to completion before remediation")?;
         let db = Database::open(&path).map_err(|e| e.to_string())?;
+        let root = trusted_project_root(&db, &assessment, project_root.as_deref())?;
         let store = AdversarialStore::new(&db);
         let (status, proposal) = store
             .patch_proposal(&id, &patch_id)?
@@ -705,9 +732,40 @@ pub async fn p23_patch_apply_verify(
         }
         let proposal: adversarial::PatchProposal =
             serde_json::from_value(proposal).map_err(|e| e.to_string())?;
+        let who = patch_approval.approved_by.trim().to_string();
+        let audit = |event: &str, file: Option<(&str, &str, &str)>, detail: Option<&str>| {
+            store.audit(
+                &id,
+                &patch_id,
+                &proposal.preview_sha256,
+                event,
+                Some(&who),
+                file,
+                detail,
+                adversarial::now_ms(),
+            )
+        };
         // Validates the approval and drift before any write; nothing is recorded as applied
         // unless the files were actually changed.
-        adversarial::apply_patch(&root, &proposal, &patch_approval)?;
+        let applied = match adversarial::apply_patch(&root, &proposal, &patch_approval) {
+            Ok(a) => a,
+            Err(e) => {
+                audit("failed", None, Some(&e))?;
+                return Err(e);
+            }
+        };
+        audit(
+            "approved",
+            None,
+            Some(&format!("approved digest {}", proposal.preview_sha256)),
+        )?;
+        for f in &applied.files {
+            audit(
+                "file_written",
+                Some((&f.path, &f.before_sha256, &f.after_sha256)),
+                None,
+            )?;
+        }
         store.mark_patch_applied(
             &id,
             &patch_id,
@@ -727,6 +785,16 @@ pub async fn p23_patch_apply_verify(
         let finish = |result: Result<adversarial::RemediationOutcome, String>| {
             match &result {
                 Ok(o) => {
+                    audit(
+                        "verdict",
+                        None,
+                        Some(&format!(
+                            "{} (accepted: {}); {}",
+                            o.verdict,
+                            o.accepted,
+                            o.reasons.join("; ")
+                        )),
+                    )?;
                     let value = serde_json::to_value(o).map_err(|e| e.to_string())?;
                     store.finish_patch(
                         &id,
@@ -747,6 +815,7 @@ pub async fn p23_patch_apply_verify(
                     )?;
                 }
                 Err(e) => {
+                    audit("failed", None, Some(e))?;
                     store.finish_patch(
                         &id,
                         &patch_id,
@@ -767,7 +836,20 @@ pub async fn p23_patch_apply_verify(
                 &test_command,
                 std::time::Duration::from_secs(300),
             ) {
-                Ok(t) => Some(t),
+                Ok(t) => {
+                    audit(
+                        "tests",
+                        None,
+                        Some(&format!(
+                            "{} exit {:?} timed_out {} in {} ms",
+                            if t.passed { "passed" } else { "failed" },
+                            t.exit_code,
+                            t.timed_out,
+                            t.duration_ms
+                        )),
+                    )?;
+                    Some(t)
+                }
                 Err(e) => return finish(Err(e)),
             }
         };
@@ -782,6 +864,139 @@ pub async fn p23_patch_apply_verify(
             &format!("{id}-fix-{}", adversarial::now_ms()),
             flag,
         ))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub fn p24_remediation_audit(
+    id: String,
+    patch_id: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<Vec<Value>, String> {
+    with_database(&state, |d| {
+        AdversarialStore::new(d).audit_trail(&id, &patch_id)
+    })
+}
+
+/// Re-extracts call-site facts for changed files of an indexed project (cancellable).
+#[tauri::command]
+pub async fn p24_trace_refresh(
+    project_id: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<TraceRun, String> {
+    let path = state.database_path.clone();
+    let (registration, flag) = Registration::new(&format!("trace:{project_id}"))?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let _registration = registration;
+        let db = Database::open(&path).map_err(|e| e.to_string())?;
+        SecurityTraceService::new(&db).refresh(&project_id, &flag)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub fn p24_trace_cancel(project_id: String) -> Result<(), String> {
+    p2_cancel(format!("trace:{project_id}"))
+}
+
+/// Route -> handler -> service -> repository -> data traces for an indexed project.
+#[tauri::command]
+pub async fn p24_traces(
+    project_id: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<ProjectTraces, String> {
+    let path = state.database_path.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let db = Database::open(&path).map_err(|e| e.to_string())?;
+        SecurityTraceService::new(&db).traces(
+            &project_id,
+            None,
+            TraceOptions::default(),
+            &AtomicBool::new(false),
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+fn investigation(
+    path: &std::path::Path,
+    id: &str,
+    assessment: &Assessment,
+) -> Result<(Database, adversarial::Investigation), String> {
+    let (plan, report) = session_inputs(path, id, assessment)?;
+    let db = Database::open(path).map_err(|e| e.to_string())?;
+    let inv = adversarial::investigate(
+        &db,
+        assessment.project_id.as_deref(),
+        &plan,
+        report.as_ref(),
+        &AtomicBool::new(false),
+    )?;
+    Ok((db, inv))
+}
+
+/// Deterministic runtime-to-source investigation of a P2 session (no model required).
+#[tauri::command]
+pub async fn p24_investigate(
+    id: String,
+    assessment: Assessment,
+    state: tauri::State<'_, AppState>,
+) -> Result<adversarial::Investigation, String> {
+    let path = state.database_path.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let (db, inv) = investigation(&path, &id, &assessment)?;
+        let linked = inv
+            .root_causes
+            .iter()
+            .filter(|c| c.status == "candidate_root_cause")
+            .count();
+        AdversarialStore::new(&db).event(
+            &id,
+            "investigate",
+            &format!(
+                "traced {} route(s); {} runtime finding(s) linked to a source candidate, {} without",
+                inv.traces.len(),
+                linked,
+                inv.root_causes.len() - linked
+            ),
+            adversarial::now_ms(),
+        )?;
+        Ok(inv)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// A multi-file remediation plan for one confirmed finding; contains no edits.
+#[tauri::command]
+pub async fn p24_remediation_plan(
+    id: String,
+    assessment: Assessment,
+    finding_id: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<RemediationPlan, String> {
+    let path = state.database_path.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let (db, inv) = investigation(&path, &id, &assessment)?;
+        let project_id = inv
+            .project_id
+            .clone()
+            .ok_or("link an indexed project to plan remediation")?;
+        let cause = inv
+            .root_causes
+            .iter()
+            .find(|c| c.finding_id == finding_id)
+            .ok_or("finding not found in this session's investigation")?;
+        let trace = inv
+            .traces
+            .iter()
+            .find(|t| Some(format!("{} {}", t.route.method, t.route.path_template)) == cause.route)
+            .ok_or("the finding's route has no source trace")?;
+        SecurityTraceService::new(&db).remediation_plan(&project_id, cause, trace)
     })
     .await
     .map_err(|e| e.to_string())?

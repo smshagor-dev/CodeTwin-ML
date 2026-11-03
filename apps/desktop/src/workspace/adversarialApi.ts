@@ -1139,7 +1139,8 @@ export const adversarialApi = {
   previewPatch: (
     id: string,
     assessment: Contract,
-    projectRoot: string,
+    // null: the backend resolves the root from the indexed project linked to the contract.
+    projectRoot: string | null,
     testIds: string[],
     edits: FileEdit[],
   ) =>
@@ -1154,7 +1155,7 @@ export const adversarialApi = {
     id: string,
     assessment: Contract,
     digest: string,
-    projectRoot: string,
+    projectRoot: string | null,
     patch: PatchProposal,
     approvedBy: string,
     testCommand: string[],

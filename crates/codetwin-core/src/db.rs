@@ -93,10 +93,14 @@ const DOWN_MIGRATIONS: &[(i64, &str)] = &[
         61,
         include_str!("../migrations/0061_adversarial_remediation.down.sql"),
     ),
+    (
+        62,
+        include_str!("../migrations/0062_security_trace.down.sql"),
+    ),
 ];
 
 /// Highest schema version this build applies.
-pub const LATEST_SCHEMA_VERSION: i64 = 61;
+pub const LATEST_SCHEMA_VERSION: i64 = 62;
 /// Pre-migration backups retained next to the database file.
 const MIGRATION_BACKUPS_KEPT: usize = 3;
 
@@ -329,6 +333,7 @@ impl Database {
             61,
             include_str!("../migrations/0061_adversarial_remediation.sql"),
         )?;
+        self.apply_migration(62, include_str!("../migrations/0062_security_trace.sql"))?;
         Ok(())
     }
 

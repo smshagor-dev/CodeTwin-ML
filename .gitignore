@@ -27,6 +27,8 @@ playwright-report/
 test-results/
 artifacts/
 models/
+# Source fixtures may contain application model classes (e.g. Laravel app/Models).
+!fixtures/**/[Mm]odels/
 # Dataset source catalog/provenance logic is versioned; downloaded/raw bytes stay local.
 datasets/cache/*
 !datasets/cache/.gitkeep
