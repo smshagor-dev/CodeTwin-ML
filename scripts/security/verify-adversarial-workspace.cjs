@@ -58,6 +58,7 @@ contract.scope.concurrency = 4;
         calls: [],
         fail: false,
         hold: false,
+        malformed: true,
         p23: {},
         events: {},
       };
@@ -212,7 +213,8 @@ contract.scope.concurrency = 4;
             return;
           }
           if (command === "p23_intelligence")
-            return structuredClone(p23View(args.id));
+            // `malformed` reproduces the 4afbec2 crash input: a list instead of P23View.
+            return f.malformed ? [] : structuredClone(p23View(args.id));
           if (command === "p23_events")
             return (f.events[args.id] ?? []).filter((e) => e.id > args.after);
           if (command === "p23_verify") {
@@ -376,6 +378,18 @@ contract.scope.concurrency = 4;
       .getByRole("button", { name: "Discover routes & prepare plan" })
       .click();
     await page.getByRole("heading", { name: "Session: prepared" }).waitFor();
+    // Malformed P2.3 data is an explicit error, never a crash or a verdict.
+    const malformed = page.getByRole("alert").filter({
+      hasText:
+        "Malformed P2.3 data at p23 view: expected an object, received array",
+    });
+    await malformed.waitFor();
+    const p23 = page.getByRole("region", { name: "P2.3 security intelligence" });
+    assert.equal(await p23.locator(".p2-metrics").count(), 0);
+    assert(!/\b\d+\s*passed\b/i.test(await p23.innerText()));
+    await page.evaluate(() => (window.p2Fixture.malformed = false));
+    await malformed.waitFor({ state: "detached" });
+    await p23.getByText("No concurrency runs yet.").waitFor();
     await page
       .getByRole("img", { name: "cashback expected state graph" })
       .waitFor();

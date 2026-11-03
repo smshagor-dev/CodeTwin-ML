@@ -82,6 +82,11 @@ describe("P2 owner contract boundary", () => {
   });
   it("binds P2.3 verification, concurrency and model input to the reviewed digest", async () => {
     const parsed = parseContract(JSON.stringify(contract));
+    vi.mocked(invoke).mockResolvedValueOnce({
+      version: "p2.3.1",
+      generated_ms: 1,
+      records: [],
+    });
     await adversarialApi.verify("p2-one", parsed, "reviewed-digest", false);
     expect(invoke).toHaveBeenLastCalledWith(
       "p23_verify",
@@ -99,6 +104,13 @@ describe("P2 owner contract boundary", () => {
       workers: 4,
       rounds: 3,
     };
+    vi.mocked(invoke).mockResolvedValueOnce({
+      test_id: "concurrency-cashback-cashback",
+      ...spec,
+      started_ms: 1,
+      verdict: "passed",
+      rounds: [{ round: 1, accepted: 1, rejected: 3, status: "passed" }],
+    });
     await adversarialApi.concurrency("p2-one", parsed, "reviewed-digest", spec);
     expect(invoke).toHaveBeenLastCalledWith(
       "p23_concurrency",
@@ -107,6 +119,7 @@ describe("P2 owner contract boundary", () => {
         approval: expect.objectContaining({ digest: "reviewed-digest" }),
       }),
     );
+    vi.mocked(invoke).mockResolvedValueOnce([]);
     await adversarialApi.events("p2-one", 7);
     expect(invoke).toHaveBeenLastCalledWith("p23_events", {
       id: "p2-one",

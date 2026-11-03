@@ -1150,3 +1150,69 @@ pub fn assess(
         intelligence,
     })
 }
+
+#[cfg(test)]
+mod shape_tests {
+    use super::*;
+
+    /// The desktop validates these exact keys; empty sections must serialize, not vanish.
+    #[test]
+    fn empty_analysis_serializes_every_section_the_dashboard_requires() {
+        let a: Assessment = serde_json::from_str(include_str!(
+            "../../../../fixtures/p2-commerce-lab/p23-contract.json"
+        ))
+        .unwrap();
+        let plan = Plan {
+            digest: "d".into(),
+            created_ms: 0,
+            routes: Vec::new(),
+            workflows: a.workflows.clone(),
+            tests: build_tests(&a).unwrap(),
+            coverage: BTreeMap::new(),
+            uncertainty: Vec::new(),
+        };
+        let v = serde_json::to_value(analyze(&a, &plan, None, None, Vec::new())).unwrap();
+        for key in [
+            "version",
+            "generated_ms",
+            "routes",
+            "authorization",
+            "workflows",
+            "records",
+            "hypotheses",
+            "remediation",
+            "verdicts",
+            "limitations",
+        ] {
+            assert!(v.get(key).is_some(), "missing {key}");
+        }
+        assert_eq!(v["records"], serde_json::json!([]));
+        for key in ["nodes", "edges", "decisions", "inconsistencies"] {
+            assert!(
+                v["authorization"][key].is_array(),
+                "missing authorization.{key}"
+            );
+        }
+        let w = &v["workflows"][0];
+        assert!(w["invariants"].is_array() && w["states"].is_array());
+        assert!(w["transitions"][0]["body"].is_null());
+        let run = ConcurrencyResult {
+            test_id: "t".into(),
+            version: TEST_SCHEMA_VERSION.into(),
+            workflow_id: "w".into(),
+            transition_id: "x".into(),
+            workers: 2,
+            started_ms: 0,
+            finished_ms: 0,
+            rounds: Vec::new(),
+            verdict: Verdict::Skipped,
+            findings: Vec::new(),
+            requests_used: 0,
+            limitations: Vec::new(),
+        };
+        let r = serde_json::to_value(run).unwrap();
+        assert_eq!(r["rounds"], serde_json::json!([]));
+        assert_eq!(r["findings"], serde_json::json!([]));
+        assert_eq!(r["verdict"], "skipped");
+    }
+}

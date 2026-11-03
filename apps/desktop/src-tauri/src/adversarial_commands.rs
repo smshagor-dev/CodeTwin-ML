@@ -372,17 +372,54 @@ pub async fn p23_verify(
 
 #[tauri::command]
 pub fn p23_intelligence(id: String, state: tauri::State<'_, AppState>) -> Result<P23View, String> {
-    with_database(&state, |d| {
-        let store = AdversarialStore::new(d);
-        let (intelligence, verification) = store
-            .intelligence(&id)?
-            .map_or((None, None), |(i, v)| (Some(i), v));
-        Ok(P23View {
-            intelligence,
-            verification,
-            concurrency: store.concurrency_runs(&id)?,
-        })
+    with_database(&state, |d| p23_view(&AdversarialStore::new(d), &id))
+}
+
+fn p23_view(store: &AdversarialStore<'_>, id: &str) -> Result<P23View, String> {
+    let (intelligence, verification) = store
+        .intelligence(id)?
+        .map_or((None, None), |(i, v)| (Some(i), v));
+    Ok(P23View {
+        intelligence,
+        verification,
+        concurrency: store.concurrency_runs(id)?,
     })
+}
+
+#[cfg(test)]
+mod p23_tests {
+    use super::*;
+
+    #[test]
+    fn p23_view_always_serializes_every_section() {
+        let db = Database::open_in_memory().unwrap();
+        let store = AdversarialStore::new(&db);
+        store
+            .create(&AdversarialSession {
+                id: "p2-shape".into(),
+                project_id: None,
+                target_origin: "http://127.0.0.1:1".into(),
+                plan_digest: "d".into(),
+                status: "prepared".into(),
+                created_ms: 1,
+                updated_ms: 1,
+                plan: json!({"tests":[]}),
+                report: None,
+                error: None,
+            })
+            .unwrap();
+        let empty = serde_json::to_value(p23_view(&store, "p2-shape").unwrap()).unwrap();
+        assert_eq!(
+            empty,
+            json!({"intelligence": null, "verification": null, "concurrency": []})
+        );
+        store
+            .save_intelligence("p2-shape", &json!({"records": []}), None, 2)
+            .unwrap();
+        let v = serde_json::to_value(p23_view(&store, "p2-shape").unwrap()).unwrap();
+        assert_eq!(v["concurrency"], json!([]));
+        assert!(v.get("verification").is_some_and(Value::is_null));
+    }
 }
 
 #[tauri::command]
