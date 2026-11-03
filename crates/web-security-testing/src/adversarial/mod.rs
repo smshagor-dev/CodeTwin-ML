@@ -467,6 +467,7 @@ mod discovery;
 mod executor;
 mod intelligence;
 mod investigate;
+mod ledger;
 mod planner;
 mod remediate;
 pub use concurrency::{run_concurrency, ConcurrencyResult, ConcurrencyRound, ConcurrencySpec};
@@ -478,6 +479,10 @@ pub use discovery::prepare;
 pub use executor::{execute, execute_selected, execute_with_progress};
 pub use intelligence::*;
 pub use investigate::{investigate, route_runtime, runtime_findings, Investigation};
+pub use ledger::{
+    coverage_ledger, CoverageLedger, LedgerInvariant, LedgerRoute, LedgerTransition,
+    LedgerWorkflow, Metric,
+};
 use planner::build_tests;
 pub use remediate::{
     apply_patch, preview_patch, revert_patch, run_project_tests, verify_remediation, AppliedFile,

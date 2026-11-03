@@ -349,6 +349,46 @@ fn vulnerable_laravel_lab_findings_trace_to_source_and_runtime() {
         .iter()
         .all(|e| e.class != "runtime_observed" || e.callee != "<dynamic>")));
 
+    // Coverage ledger: tested means executed with definitive evidence, never "discovered".
+    let all = SecurityTraceService::new(&lab.db)
+        .traces(&lab.project, None, TraceOptions::default(), &AtomicBool::new(false))
+        .unwrap();
+    let ledger = coverage_ledger(&a, &plan, Some(&report), &all.traces, &[], Some(&rt));
+    let route = |m: &str, p: &str| {
+        ledger
+            .routes
+            .iter()
+            .find(|r| r.method == m && r.path == p)
+            .unwrap_or_else(|| panic!("{m} {p} missing from ledger"))
+    };
+    let cb = route("POST", "/api/orders/{reference}/cashback");
+    assert_eq!(cb.state, "tested");
+    assert!(cb.confirmed.contains(&"payment_before_cashback".to_string()));
+    assert!(cb.potential.contains(&"financial_mutation_without_state_guard".to_string()));
+    assert!(cb.sources.contains(&"runtime_observed".to_string()) && cb.runtime_requests > 0);
+    let revenue = route("GET", "/api/admin/reports/revenue");
+    assert_eq!(revenue.state, "tested");
+    for role in ["admin", "anonymous", "expired_session", "user"] {
+        assert!(revenue.roles_tested.contains(&role.to_string()), "{role}");
+    }
+    assert!(revenue.confirmed.is_empty());
+    let me = route("GET", "/api/me");
+    assert_eq!(me.state, "discovered_only");
+    assert!(me.reason.as_deref().unwrap().contains("no owner contract"));
+    assert_eq!(route("POST", "/api/login").state, "out_of_scope");
+    for r in ledger.routes.iter().filter(|r| r.state == "tested") {
+        assert!(r.cases.get("passed").copied().unwrap_or(0) + r.cases.get("failed").copied().unwrap_or(0) > 0);
+    }
+    let m = &ledger.metrics;
+    assert!(m["route_coverage"].covered > 0 && m["route_coverage"].covered < m["route_coverage"].total);
+    assert_eq!(m["invariant_coverage"].covered, m["invariant_coverage"].total);
+    assert_eq!(m["workflow_coverage"].covered, m["workflow_coverage"].total);
+    assert!(m["authorization_coverage"].covered <= m["authorization_coverage"].total);
+    assert!(m["runtime_function_coverage"].covered > 0);
+    assert!(ledger.not_measured.iter().any(|n| n.contains("line and branch")));
+    assert!(ledger.gaps.iter().any(|g| g.starts_with("GET /api/me")));
+    eprintln!("P25_LEDGER_METRICS {}", serde_json::to_string(&ledger.metrics).unwrap());
+
     let serialized = serde_json::to_string(&(&inv, &report, &rt)).unwrap();
     for s in SECRETS {
         assert!(!serialized.contains(s), "{s} leaked into evidence");
