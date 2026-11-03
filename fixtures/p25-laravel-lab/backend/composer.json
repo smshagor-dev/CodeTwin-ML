@@ -1,0 +1,20 @@
+{
+    "name": "codetwin/p25-laravel-lab",
+    "description": "Isolated, deliberately vulnerable Laravel commerce/SaaS lab for CodeTwin P2.5. Synthetic data only; never deploy.",
+    "type": "project",
+    "license": "MIT",
+    "require": {
+        "php": "^8.2",
+        "laravel/framework": "^12.0"
+    },
+    "require-dev": {
+        "mockery/mockery": "^1.6",
+        "phpunit/phpunit": "^11.5"
+    },
+    "config": {
+        "sort-packages": true,
+        "allow-plugins": {}
+    },
+    "minimum-stability": "stable",
+    "prefer-stable": true
+}
