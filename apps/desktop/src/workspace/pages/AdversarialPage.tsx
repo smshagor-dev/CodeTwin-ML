@@ -10,7 +10,7 @@ import { DESKTOP_BACKEND, useWorkspace } from "../WorkspaceContext";
 import { PageHeader } from "../ui";
 import "../adversarial.css";
 
-function Graph({ workflow }: { workflow: Workflow }) {
+export function Graph({ workflow }: { workflow: Workflow }) {
   const marker = useId().replace(/:/g, "");
   const states = [
     ...new Set(workflow.transitions.flatMap((t) => [t.from, t.to])),

@@ -15,6 +15,7 @@ export const workspaceRoutes = [
   "support",
   "workflows",
   "adversarial",
+  "autonomous-pentest",
 ] as const;
 
 export const advancedRoutes = [

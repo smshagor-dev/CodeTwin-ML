@@ -1,0 +1,461 @@
+//! P2.2 orchestration. Credentials remain in the short-lived in-process registry.
+use crate::{with_database, AppState};
+use codetwin_core::{
+    autonomous_store::{AutonomousStore, Event, Session},
+    Database,
+};
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::{
+    collections::BTreeMap,
+    path::PathBuf,
+    sync::{
+        atomic::{AtomicBool, AtomicU64, Ordering},
+        Arc, Mutex, OnceLock,
+    },
+};
+use tauri::Emitter;
+#[cfg(not(debug_assertions))]
+use tauri::Manager;
+use web_security_testing::{
+    adversarial::{self, Approval, Assessment, Plan},
+    browser::{self, BrowserConfig, BrowserRuntime},
+    AuthContext, ScopePolicy,
+};
+struct Job {
+    cancel: Arc<AtomicBool>,
+    pending: Mutex<Option<(Assessment, Plan)>>,
+}
+fn jobs() -> &'static Mutex<BTreeMap<String, Arc<Job>>> {
+    static JOBS: OnceLock<Mutex<BTreeMap<String, Arc<Job>>>> = OnceLock::new();
+    JOBS.get_or_init(|| Mutex::new(BTreeMap::new()))
+}
+static SERIAL: AtomicU64 = AtomicU64::new(1);
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Request {
+    pub browser: BrowserConfig,
+    pub contract: Option<Assessment>,
+    pub environment: String,
+    pub project_id: Option<String>,
+}
+fn runtime(_app: &tauri::AppHandle) -> Result<BrowserRuntime, String> {
+    #[cfg(not(debug_assertions))]
+    let (directory, node) = {
+        let name = if cfg!(windows) {
+            "codetwin-browser.exe"
+        } else {
+            "codetwin-browser"
+        };
+        let node = std::env::current_exe()
+            .map_err(|_| "desktop path unavailable")?
+            .parent()
+            .ok_or("desktop directory unavailable")?
+            .join(name);
+        let directory = _app
+            .path()
+            .resource_dir()
+            .map_err(|_| "resource directory unavailable")?
+            .join("resources/browser");
+        (directory, node)
+    };
+    #[cfg(debug_assertions)]
+    let (directory, node) = {
+        let directory = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("browser-runtime");
+        let suffix = if cfg!(windows) { ".exe" } else { "" };
+        let node = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("binaries")
+            .join(format!(
+                "codetwin-browser-{}{suffix}",
+                env!("TAURI_ENV_TARGET_TRIPLE")
+            ));
+        (directory, node)
+    };
+    let manifest: Value = serde_json::from_slice(
+        &std::fs::read(directory.join("manifest.json"))
+            .map_err(|_| "bundled browser runtime missing; build browser sidecar")?,
+    )
+    .map_err(|_| "browser manifest invalid")?;
+    let relative = manifest["executable"]
+        .as_str()
+        .ok_or("Chromium is absent from this compile-only bundle")?;
+    let rel = std::path::Path::new(relative);
+    if rel.is_absolute()
+        || rel
+            .components()
+            .any(|c| !matches!(c, std::path::Component::Normal(_)))
+    {
+        return Err("invalid Chromium bundle path".into());
+    }
+    let chromium = directory.join(rel);
+    let engine = directory.join("engine.cjs");
+    if !node.is_file() || !chromium.is_file() || !engine.is_file() {
+        return Err("browser bundle is incomplete".into());
+    }
+    Ok(BrowserRuntime {
+        node,
+        engine,
+        chromium: Some(chromium),
+        unsandboxed_loopback_lab: false,
+    })
+}
+fn event(
+    db: &Database,
+    app: &tauri::AppHandle,
+    id: &str,
+    kind: &str,
+    data: &Value,
+) -> Result<(), String> {
+    let e = AutonomousStore(db).append(id, kind, data, adversarial::now_ms())?;
+    let _ = app.emit("p22-event", &e);
+    Ok(())
+}
+fn navigation_routes(report: &browser::BrowserReport) -> Vec<adversarial::InventoryRoute> {
+    let mut urls = std::collections::BTreeSet::new();
+    for state in &report.states {
+        if let Some(url) = state["url"].as_str() {
+            let route = if let Some(fragment) = state["spa_route"].as_str() {
+                format!("{url}#{fragment}")
+            } else {
+                url.to_string()
+            };
+            urls.insert(route);
+        }
+    }
+    urls.into_iter()
+        .map(|url| adversarial::InventoryRoute {
+            method: "BROWSER".into(),
+            url,
+            sources: vec!["navigation".into()],
+            classifications: vec!["client_side_navigation".into()],
+            observed_status: None,
+        })
+        .collect()
+}
+fn forget(id: &str) {
+    if let Ok(mut j) = jobs().lock() {
+        j.remove(id);
+    }
+}
+#[tauri::command]
+pub fn p22_sessions(state: tauri::State<'_, AppState>) -> Result<Vec<Session>, String> {
+    with_database(&state, |db| AutonomousStore(db).list())
+}
+#[tauri::command]
+pub fn p22_session(id: String, state: tauri::State<'_, AppState>) -> Result<Session, String> {
+    with_database(&state, |db| {
+        AutonomousStore(db)
+            .get(&id)?
+            .ok_or("assessment not found".into())
+    })
+}
+#[tauri::command]
+pub fn p22_events(
+    id: String,
+    after: i64,
+    state: tauri::State<'_, AppState>,
+) -> Result<Vec<Event>, String> {
+    with_database(&state, |db| AutonomousStore(db).events(&id, after))
+}
+#[tauri::command]
+pub fn p22_start(
+    mut request: Request,
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+) -> Result<String, String> {
+    let policy = ScopePolicy::new(request.browser.scope.clone()).map_err(|e| e.to_string())?;
+    if !request.browser.scope.authorization_confirmed
+        || !["local", "staging", "production_read_only"].contains(&request.environment.as_str())
+        || serde_json::to_vec(&request.browser)
+            .map_err(|e| e.to_string())?
+            .len()
+            > 16_384
+    {
+        return Err("explicit authorized browser scope required".into());
+    }
+    if request.environment == "local"
+        && !policy
+            .target()
+            .host_str()
+            .unwrap_or_default()
+            .trim_matches(['[', ']'])
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
+    {
+        return Err("Local assessments require a literal loopback origin; use an explicit staging scope for named isolated targets".into());
+    }
+    let runtime = runtime(&app)?;
+    let auth = if let Some(a) = &request.contract {
+        if request.environment == "production_read_only"
+            || serde_json::to_value(&a.scope).ok()
+                != serde_json::to_value(&request.browser.scope).ok()
+            || serde_json::to_vec(a).map_err(|e| e.to_string())?.len() > 262_144
+        {
+            return Err("contract and browser must share an exact isolated scope".into());
+        }
+        a.identities
+            .iter()
+            .find(|i| i.id == request.browser.identity_id && i.synthetic)
+            .ok_or("approved synthetic identity missing")?
+            .auth
+            .clone()
+    } else {
+        if !["anonymous", "logged-out"].contains(&request.browser.identity_id.as_str()) {
+            return Err("authenticated exploration requires synthetic identity contract".into());
+        }
+        AuthContext::default()
+    };
+    let mut guard = jobs().lock().map_err(|_| "browser registry unavailable")?;
+    if guard.len() >= 2 {
+        return Err("at most two autonomous assessments may run".into());
+    }
+    let now = adversarial::now_ms();
+    let id = format!("p22-{now}-{}", SERIAL.fetch_add(1, Ordering::SeqCst));
+    let phase_budget = policy.config().max_requests / 3;
+    if phase_budget < 10 {
+        return Err("assessment needs a budget of at least 30 requests".into());
+    }
+    request.browser.scope.max_requests = phase_budget;
+    if let Some(a) = &mut request.contract {
+        a.scope.max_requests = phase_budget;
+        a.project_id = request.project_id.clone();
+    }
+    let db = Database::open(&state.database_path).map_err(|e| e.to_string())?;
+    AutonomousStore(&db).create(&id, &policy.target().origin().ascii_serialization(), now)?;
+    let job = Arc::new(Job {
+        cancel: Arc::new(AtomicBool::new(false)),
+        pending: Mutex::new(None),
+    });
+    guard.insert(id.clone(), job.clone());
+    drop(guard);
+    let weak = Arc::downgrade(&job);
+    let expired_id = id.clone();
+    let database_path = state.database_path.clone();
+    std::thread::spawn(move || {
+        for _ in 0..900 {
+            if weak.strong_count() == 0 {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_secs(1));
+        }
+        if let Some(job) = weak.upgrade() {
+            if let Ok(mut pending) = job.pending.lock() {
+                if pending.take().is_some() {
+                    job.cancel.store(true, Ordering::SeqCst);
+                    if let Ok(db) = Database::open(database_path) {
+                        let _ = AutonomousStore(&db).transition(
+                            &expired_id,
+                            "awaiting_approval",
+                            "interrupted",
+                            None,
+                            None,
+                            Some("Synthetic identity contract expired; restart assessment"),
+                            adversarial::now_ms(),
+                        );
+                        let _ = AutonomousStore(&db).append(
+                            &expired_id,
+                            "interrupted",
+                            &json!({"reason":"in-memory contract expired"}),
+                            adversarial::now_ms(),
+                        );
+                    }
+                    forget(&expired_id);
+                }
+            }
+        }
+    });
+    let worker_id = id.clone();
+    let spawned=std::thread::Builder::new().name("codetwin-browser-supervisor".into()).spawn(move ||{
+        let id=worker_id;
+        let outcome=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||->Result<(),String>{
+            event(&db,&app,&id,"started",&json!({"request_budget":phase_budget*3,"environment":request.environment,"identity_id":request.browser.identity_id,"remaining_budget":phase_budget*3}))?;
+            let _=auth;
+            let contexts=request.contract.as_ref().map(|a|a.identities.clone()).unwrap_or_default();
+            let mut report=browser::explore_identities(&request.browser,&runtime,&contexts,&id,job.cancel.clone(),&mut |e|event(&db,&app,&id,if e.kind=="terminal"{"browser_terminal"}else{&e.kind},&e.data))?;
+            AutonomousStore(&db).transition(&id,"running","running",None,Some(&json!({"browser":report})),None,adversarial::now_ms())?;
+            if !["completed","partial"].contains(&report.status.as_str()) {
+                AutonomousStore(&db).transition(&id,"running",&report.status,None,Some(&json!({"browser":report})),None,adversarial::now_ms())?;forget(&id);return Ok(())
+            }
+            if let Some(mut assessment)=request.contract {
+                assessment.browser_seeds.extend(report.seeds.iter().take(500).cloned());
+                let source=crate::web_security_commands::source_endpoint_seeds_for_project(&db,assessment.project_id.as_deref(),&assessment.scope.target_url)?;
+                let capacity=1000usize.saturating_sub(assessment.browser_seeds.len()+assessment.source_seeds.len());
+                assessment.source_seeds.extend(source.into_iter().take(capacity));
+                event(&db,&app,&id,"discovery",&json!({"action":"correlating browser, source, JavaScript and OpenAPI evidence"}))?;
+                let mut plan=adversarial::prepare(&assessment,job.cancel.clone())?;
+                for route in &mut plan.routes {
+                    for source in route.sources.clone(){let canonical=if source.contains("openapi"){"openapi"}else if source.contains("javascript"){"javascript_reference"}else if source.contains("source"){"source_code"}else if source.contains("link")||source.contains("navigation"){"navigation"}else{continue};if !route.sources.iter().any(|s|s==canonical){route.sources.push(canonical.into());}}
+                    if let Some(observation)=report.observations.iter().find(|o|o["status"].is_u64()&&o["method"]==route.method&&o["url"]==route.url) {route.observed_status=observation["status"].as_u64().map(|s|s as u16);}
+                    route.classifications.push(if route.observed_status.is_some(){"confirmed_observable"}else{"unverified"}.into());
+                }
+                for hypothesis in &mut report.hypotheses {hypothesis["owner_confirmed"]=json!(assessment.workflows.iter().any(|w|w.invariants.iter().any(|i|Some(i.id.as_str())==hypothesis["rule"].as_str())));}
+                plan.routes.extend(navigation_routes(&report));plan.coverage.insert("inventory/routes".into(),plan.routes.len());plan.coverage.insert("browser/navigation_states".into(),report.states.len());
+                let mut stored=plan.clone();for w in &mut stored.workflows {for t in &mut w.transitions {t.body=Value::Null;}}
+                let mut plan_json=serde_json::to_value(stored).map_err(|e|e.to_string())?;
+                browser::sanitize_evidence(&mut plan_json,&assessment.identities.iter().map(|i|i.auth.clone()).collect::<Vec<_>>());
+                let combined=json!({"browser":report,"remaining_budget":phase_budget,"hypotheses_require_confirmation":true});
+                if plan.tests.is_empty(){AutonomousStore(&db).transition(&id,"running",&report.status,Some(&plan_json),Some(&combined),None,adversarial::now_ms())?;forget(&id);}else{
+                    let mut pending=job.pending.lock().map_err(|_|"contract registry unavailable")?;
+                    if job.cancel.load(Ordering::SeqCst){AutonomousStore(&db).transition(&id,"running","cancelled",Some(&plan_json),Some(&combined),None,adversarial::now_ms())?;forget(&id);return Ok(())}
+                    *pending=Some((assessment,plan));
+                    AutonomousStore(&db).transition(&id,"running","awaiting_approval",Some(&plan_json),Some(&combined),None,adversarial::now_ms())?;drop(pending);
+                    event(&db,&app,&id,"approval_required",&json!({"action":"Review the discovered plan; synthetic state changes require explicit approval"}))?;
+                }
+            }else{
+                let mut scope=request.browser.scope.clone();scope.active_testing=false;scope.allow_non_idempotent_methods=false;
+                let mut seeds=report.seeds.clone();seeds.extend(crate::web_security_commands::source_endpoint_seeds_for_project(&db,request.project_id.as_deref(),&scope.target_url)?.into_iter().take(500));
+                event(&db,&app,&id,"discovery",&json!({"action":"Correlating browser observations with source, JavaScript and OpenAPI; passive checks only"}))?;
+                let scan=web_security_testing::run_authorized_scan_with_seeds(&web_security_testing::ScanConfig {scope,checks:Default::default()},&AuthContext::default(),None,&seeds,job.cancel.clone(),|p|{let _=event(&db,&app,&id,"passive",&json!({"routes":p.endpoints_discovered,"requests_completed":p.requests_performed,"findings_observed":p.findings_observed}));}).map_err(|e|e.to_string())?;
+                let mut safe_findings=serde_json::to_value(&scan.findings).map_err(|e|e.to_string())?;
+                if let Some(findings)=safe_findings.as_array_mut(){for finding in findings {if let Some(evidence)=finding["evidence"].as_array_mut(){for e in evidence{if let Some(metadata)=e["response_metadata"].as_object_mut(){metadata.remove("body_excerpt");}}}}}
+                browser::sanitize_evidence(&mut safe_findings,&[]);
+                let mut routes:Vec<_>=scan.endpoints.iter().map(|e|json!({"method":e.method,"url":e.url,"sources":[e.source],"classifications":[if e.status_code.is_some(){"confirmed_observable"}else{"unverified"}],"observed_status":e.status_code})).collect();
+                routes.extend(navigation_routes(&report).into_iter().map(|r|serde_json::to_value(r).unwrap_or(Value::Null)));
+                let mut plan=json!({"digest":"", "created_ms":adversarial::now_ms(),"routes":routes,"workflows":[],"tests":[],"coverage":{"browser_observed":report.observations.len(),"passive_requests":scan.requests_performed},"uncertainty":report.uncertainty});browser::sanitize_evidence(&mut plan,&[]);
+                AutonomousStore(&db).transition(&id,"running",&report.status,Some(&plan),Some(&json!({"browser":report,"scanner":{"findings":safe_findings,"requests_performed":scan.requests_performed},"unverified":"No owner authorization matrix or business invariants supplied; observed role/workflow hypotheses are not verified security findings"})),None,adversarial::now_ms())?;forget(&id);
+            }
+            Ok(())
+        }));
+        if !matches!(outcome,Ok(Ok(()))) {let terminal=if job.cancel.load(Ordering::SeqCst){"cancelled"}else{"failed"};let _=AutonomousStore(&db).transition(&id,"running",terminal,None,None,Some("Browser pipeline failed; inspect persisted events; no automatic replay"),adversarial::now_ms());let _=event(&db,&app,&id,"failed",&json!({"reason":"browser pipeline failed"}));forget(&id);}
+    });
+    if spawned.is_err() {
+        forget(&id);
+        with_database(&state, |db| {
+            AutonomousStore(db).transition(
+                &id,
+                "running",
+                "failed",
+                None,
+                None,
+                Some("Worker could not start"),
+                adversarial::now_ms(),
+            )
+        })?;
+        return Err("browser worker could not start".into());
+    }
+    Ok(id)
+}
+#[tauri::command]
+pub fn p22_approve(
+    id: String,
+    approval: Approval,
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+) -> Result<(), String> {
+    let job = jobs()
+        .lock()
+        .map_err(|_| "registry unavailable")?
+        .get(&id)
+        .cloned()
+        .ok_or("contract was discarded; restart assessment")?;
+    let mut pending = job.pending.lock().map_err(|_| "contract unavailable")?;
+    let (assessment, plan) = pending.as_ref().ok_or("no pending test plan")?;
+    if approval.digest != plan.digest
+        || approval.expires_ms <= adversarial::now_ms()
+        || approval.expires_ms > adversarial::now_ms() + 900_000
+    {
+        return Err("stale or mismatched approval".into());
+    }
+    let _ = assessment;
+    let db = Database::open(&state.database_path).map_err(|e| e.to_string())?;
+    AutonomousStore(&db).transition(
+        &id,
+        "awaiting_approval",
+        "testing",
+        None,
+        None,
+        None,
+        adversarial::now_ms(),
+    )?;
+    let (assessment, plan) = pending.take().unwrap();
+    drop(pending);
+    let worker_id = id.clone();
+    let spawned=std::thread::Builder::new().name("codetwin-browser-test-worker".into()).spawn(move ||{
+        let id=worker_id;let outcome=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||->Result<(),String>{
+            let mut results=Vec::new();let mut findings_emitted=0;
+            let report=adversarial::execute_with_progress(&assessment,&plan,&approval,&id,job.cancel.clone(),&mut |result,findings,requests_used|{
+                results.push(result.clone());
+                for finding in findings.iter().skip(findings_emitted){event(&db,&app,&id,"finding",&serde_json::to_value(finding).map_err(|e|e.to_string())?)?;}findings_emitted=findings.len();
+                event(&db,&app,&id,if plan.tests.iter().find(|t|t.id==result.test_id).is_some_and(|t|t.workflow_id.is_some()){"workflow"}else{"authorization"},&json!({"test_id":result.test_id,"status":result.status,"identity_id":result.identity_id,"requests_completed":requests_used,"findings_confirmed":findings.len(),"reason":result.reason}))?;
+                let mut saved=AutonomousStore(&db).get(&id)?.and_then(|s|s.report).unwrap_or(json!({}));saved["tests"]=json!({"results":results,"findings":findings,"requests_used":requests_used});
+                AutonomousStore(&db).transition(&id,"testing","testing",None,Some(&saved),None,adversarial::now_ms())
+            })?;
+            let mut saved=AutonomousStore(&db).get(&id)?.and_then(|s|s.report).unwrap_or(json!({}));saved["tests"]=serde_json::to_value(&report).map_err(|e|e.to_string())?;
+            let terminal=if report.status=="completed"&&saved.pointer("/browser/status").and_then(Value::as_str)==Some("partial"){"partial"}else{&report.status};
+            AutonomousStore(&db).transition(&id,"testing",terminal,None,Some(&saved),None,adversarial::now_ms())?;event(&db,&app,&id,"completed",&json!({"status":terminal,"findings_confirmed":report.findings.len()}))?;Ok(())
+        }));
+        if !matches!(outcome,Ok(Ok(()))) {let terminal=if job.cancel.load(Ordering::SeqCst){"cancelled"}else{"failed"};let _=AutonomousStore(&db).transition(&id,"testing",terminal,None,None,Some("Adversarial test worker failed; partial evidence retained"),adversarial::now_ms());}forget(&id);
+    });
+    if spawned.is_err() {
+        forget(&id);
+        with_database(&state, |db| {
+            AutonomousStore(db).transition(
+                &id,
+                "testing",
+                "failed",
+                None,
+                None,
+                Some("Test worker could not start"),
+                adversarial::now_ms(),
+            )
+        })?;
+        return Err("test worker could not start".into());
+    }
+    Ok(())
+}
+#[tauri::command]
+pub fn p22_cancel(id: String, state: tauri::State<'_, AppState>) -> Result<(), String> {
+    let job = jobs()
+        .lock()
+        .map_err(|_| "registry unavailable")?
+        .get(&id)
+        .cloned()
+        .ok_or("assessment not running")?;
+    job.cancel.store(true, Ordering::SeqCst);
+    if let Ok(mut p) = job.pending.lock() {
+        if p.take().is_some() {
+            with_database(&state, |db| {
+                AutonomousStore(db).transition(
+                    &id,
+                    "awaiting_approval",
+                    "cancelled",
+                    None,
+                    None,
+                    None,
+                    adversarial::now_ms(),
+                )
+            })?;
+            forget(&id);
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn p22_save_report(
+    id: String,
+    path: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<(), String> {
+    let database = state.database_path.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        use sha2::{Digest,Sha256};
+        let db=Database::open(database).map_err(|e|e.to_string())?;
+        let store=AutonomousStore(&db);let session=store.get(&id)?.ok_or("assessment missing")?;
+        let mut events=Vec::new();let mut cursor=0;
+        loop {let page=store.events(&id,cursor)?;if page.is_empty(){break}cursor=page.last().unwrap().seq;events.extend(page);}
+        let findings=session.report.as_ref().and_then(|r|r.pointer("/tests/findings")).and_then(Value::as_array).cloned().unwrap_or_default();
+        let remediation:Vec<_>=findings.iter().map(|f|{
+            let rule=f["rule"].as_str().unwrap_or_default();
+            let fix=if rule.contains("cashback")||rule.contains("payment"){ "Validate a settled synthetic transaction server-side before crediting cashback; commit state and reward atomically." }
+                else if rule.contains("once")||rule.contains("replay"){ "Enforce an idempotency key and a unique reward-per-transaction constraint in the backend." }
+                else if rule.contains("authorization")||rule.contains("admin"){ "Enforce role and tenant ownership on every backend operation independently of the frontend." }
+                else { "Enforce the owner-confirmed workflow prerequisites and transaction state atomically, then retest the synthetic case." };
+            json!({"finding_id":f["id"],"recommendation":fix,"requires_owner_review":true})
+        }).collect();
+        let evidence=json!({"schema":"codetwin-p22-evidence-v1","session":session,"events":events,"remediation":remediation});
+        let bytes=serde_json::to_vec_pretty(&evidence).map_err(|e|e.to_string())?;
+        let envelope=json!({"sha256":format!("{:x}",Sha256::digest(&bytes)),"assessment":evidence});
+        std::fs::write(path,serde_json::to_vec_pretty(&envelope).map_err(|e|e.to_string())?).map_err(|_|"assessment report could not be saved".to_string())
+    }).await.map_err(|_|"report export worker failed".to_string())?
+}

@@ -6,7 +6,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
 
-def serve(port=9087, fixed=False):
+def serve(port=9087, fixed=False, admin_vulnerable=False, start=True):
     states = {}
     lock = threading.Lock()
 
@@ -40,15 +40,29 @@ def serve(port=9087, fixed=False):
                 "Bearer synthetic-other-secret": ("user", "tenant-b"),
             }.get(self.headers.get("Authorization"), ("anonymous", ""))
             if self.command == "GET" and path.path == "/":
-                return self.reply(200, "<a href='/shop'>Shop</a><script src='/app.js'></script><a href='/openapi.json'>API</a>", "text/html")
+                return self.reply(200, "<h1>Synthetic Commerce</h1><button type='button' id='catalog'>Catalog</button><div id='view'></div><a href='/shop'>Shop</a><a href='/outside'>External redirect</a><script src='/ui.js'></script><script src='/app.js'></script><a href='/openapi.json'>API</a>", "text/html")
+            if path.path == "/ui.js":
+                return self.reply(200, "document.querySelector('#catalog').onclick=async()=>{history.pushState({},'', '/catalog'); const routes=['/api/v2/catalog','/api/v1/catalog','/api/v2/admin/audit','/api/graphql?query=synthetic_products']; await Promise.all(routes.map(r=>fetch(r))); document.querySelector('#view').innerHTML='<h2>Catalog</h2><button type=button id=cart>Cart overview</button><form><input name=synthetic_email><button>Submit payment</button></form>'; document.querySelector('#cart').onclick=async()=>{history.pushState({},'', '/cart#/checkout');await fetch('/api/v2/rewards/status');document.querySelector('#view').innerHTML='<h2>Checkout requires settled payment</h2><button>Pay synthetic order</button>';};};", "application/javascript")
+            if path.path in ("/api/v2/catalog", "/api/v1/catalog", "/api/graphql", "/api/v2/rewards/status"):
+                return self.reply(200, {"synthetic": True, "items": [{"id": "synthetic-product-1"}]})
+            if path.path == "/outside":
+                self.send_response(302)
+                self.send_header("Location", "http://127.0.0.2:9087/unapproved")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            if path.path == "/slow":
+                import time
+                time.sleep(2)
+                return self.reply(200, "Synthetic slow page", "text/html")
             if path.path == "/app.js":
                 return self.reply(200, "fetch('/legacy/cashback', {method:'POST'}); fetch('/admin/orders');", "application/javascript")
             if path.path == "/shop":
                 return self.reply(200, "Synthetic shop", "text/html")
             if path.path == "/openapi.json":
                 return self.reply(200, {"openapi": "3.0.0", "info": {"title": "Synthetic commerce lab", "version": "1"}, "paths": {"/admin/orders": {"get": {"responses": {"200": {"description": "Admin only"}}}}}})
-            if path.path == "/admin/orders":
-                return self.reply(200 if role == "admin" else 401 if role == "anonymous" else 403, {"allowed": role == "admin"})
+            if path.path in ("/admin/orders", "/api/v2/admin/audit"):
+                return self.reply(200 if role == "admin" or admin_vulnerable else 401 if role == "anonymous" else 403, {"allowed": role == "admin" or admin_vulnerable})
             if path.path == "/tenant-a/orders":
                 return self.reply(401 if role == "anonymous" else 403 if tenant != "tenant-a" else 200, {"tenant": "tenant-a", "synthetic": True})
             if role == "anonymous":
@@ -56,7 +70,7 @@ def serve(port=9087, fixed=False):
             if tenant != "tenant-a":
                 return self.reply(403, {"error": "cross-tenant access denied"})
             case = parse_qs(path.query).get("case", [""])[0] if path.path == "/state" else body.get("transaction_id", "")
-            if not isinstance(case, str) or not case.startswith(("p2-", "lab-")) or len(case) > 120:
+            if not isinstance(case, str) or not case.startswith(("p2-", "p22-", "lab-")) or len(case) > 120:
                 return self.reply(400, {"error": "synthetic P2 case ID required"})
             with lock:
                 if case not in states and len(states) >= 1000:
@@ -105,6 +119,8 @@ def serve(port=9087, fixed=False):
 
     server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     server.daemon_threads = True
+    if not start:
+        return server
     print(f"Synthetic P2 lab: http://127.0.0.1:{server.server_address[1]} ({'fixed' if fixed else 'vulnerable'}). Ctrl+C stops and discards all state.", flush=True)
     try:
         server.serve_forever()
@@ -118,5 +134,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=9087)
     parser.add_argument("--fixed", action="store_true")
+    parser.add_argument("--admin-vulnerable", action="store_true")
     args = parser.parse_args()
-    serve(args.port, args.fixed)
+    serve(args.port, args.fixed, args.admin_vulnerable)

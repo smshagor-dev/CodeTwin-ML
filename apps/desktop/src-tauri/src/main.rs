@@ -1,4 +1,5 @@
 mod adversarial_commands;
+mod autonomous_commands;
 mod benchmark_commands;
 mod data_dir;
 mod database_commands;
@@ -1096,6 +1097,9 @@ fn main() {
             // Endpoint security: built-in rules, monitor tasks, stale agents and
             // responses interrupted mid-execution.
             soc_commands::bootstrap(database.connection()).map_err(std::io::Error::other)?;
+            codetwin_core::autonomous_store::AutonomousStore(&database)
+                .recover(web_security_testing::adversarial::now_ms())
+                .map_err(std::io::Error::other)?;
             codetwin_core::adversarial_store::AdversarialStore::new(&database)
                 .recover(web_security_testing::adversarial::now_ms())
                 .map_err(std::io::Error::other)?;
@@ -1115,6 +1119,13 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            autonomous_commands::p22_start,
+            autonomous_commands::p22_sessions,
+            autonomous_commands::p22_session,
+            autonomous_commands::p22_events,
+            autonomous_commands::p22_approve,
+            autonomous_commands::p22_cancel,
+            autonomous_commands::p22_save_report,
             adversarial_commands::p2_prepare,
             adversarial_commands::p2_run,
             adversarial_commands::p2_sessions,

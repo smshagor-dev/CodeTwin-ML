@@ -81,10 +81,14 @@ const DOWN_MIGRATIONS: &[(i64, &str)] = &[
         58,
         include_str!("../migrations/0058_adversarial_web_security.down.sql"),
     ),
+    (
+        59,
+        include_str!("../migrations/0059_autonomous_browser.down.sql"),
+    ),
 ];
 
 /// Highest schema version this build applies.
-pub const LATEST_SCHEMA_VERSION: i64 = 58;
+pub const LATEST_SCHEMA_VERSION: i64 = 59;
 /// Pre-migration backups retained next to the database file.
 const MIGRATION_BACKUPS_KEPT: usize = 3;
 
@@ -304,6 +308,10 @@ impl Database {
         self.apply_migration(
             58,
             include_str!("../migrations/0058_adversarial_web_security.sql"),
+        )?;
+        self.apply_migration(
+            59,
+            include_str!("../migrations/0059_autonomous_browser.sql"),
         )?;
         Ok(())
     }

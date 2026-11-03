@@ -129,6 +129,17 @@ jobs:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v6.0.0
+        with:
+          go-version-file: services/security-engine/go.mod
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: Prepare companions for native release checks
+        run: |
+          npm ci --ignore-scripts
+          node scripts/build-go-sidecar.mjs
+          node scripts/build-browser-sidecar.mjs --without-browser
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
@@ -236,6 +247,14 @@ jobs:
 
       - name: Build release frontend
         run: npm run build
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v6.0.0
+        with:
+          go-version-file: services/security-engine/go.mod
+      - name: Build actual release companions and bundled Chromium
+        run: |
+          node scripts/build-go-sidecar.mjs
+          node scripts/build-browser-sidecar.mjs
 
       - name: Verify locked Rust dependency graph
         run: cargo fetch --locked

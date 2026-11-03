@@ -46,7 +46,10 @@ jobs:
         with:
           node-version: "22"
       - name: Build required Tauri Go sidecar
-        run: node scripts/build-go-sidecar.mjs
+        run: |
+          node scripts/build-go-sidecar.mjs
+          npm ci --ignore-scripts
+          node scripts/build-browser-sidecar.mjs --without-browser
       - run: cargo fmt --all -- --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
@@ -87,7 +90,10 @@ jobs:
         with:
           node-version: "22"
       - name: Build required Tauri Go sidecar
-        run: node scripts/build-go-sidecar.mjs
+        run: |
+          node scripts/build-go-sidecar.mjs
+          npm ci --ignore-scripts
+          node scripts/build-browser-sidecar.mjs --without-browser
       - run: cargo fmt --all -- --check
       - run: cargo clippy -p qa-execution -p codetwin-core --all-targets -- -D warnings
       - name: Check Windows Tauri desktop build

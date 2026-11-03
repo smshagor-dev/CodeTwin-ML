@@ -38,3 +38,5 @@ apps/desktop/src-tauri/gen/
 
 # Generated Go binaries bundled by Tauri; build from pinned source.
 apps/desktop/src-tauri/binaries/
+
+apps/desktop/src-tauri/browser-runtime/

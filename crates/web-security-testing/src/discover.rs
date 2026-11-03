@@ -112,6 +112,27 @@ pub fn crawl_with_seeds(
             continue;
         }
 
+        if crate::browser::potentially_mutating_navigation(&url) {
+            add_endpoint(
+                &mut endpoints,
+                &mut endpoint_keys,
+                EndpointObservation {
+                    url: url.to_string(),
+                    route_template: None,
+                    method: "GET".into(),
+                    depth,
+                    source: "unsafe_navigation_skipped".into(),
+                    parameter_names: query_parameters(&url),
+                    parameter_locations: Default::default(),
+                    response_header_names: Vec::new(),
+                    cookie_names: Vec::new(),
+                    content_type: None,
+                    status_code: None,
+                    redirect_to: None,
+                },
+            );
+            continue;
+        }
         let response = match requester.get(&url) {
             Ok(value) => value,
             Err(crate::RequestError::BudgetExhausted) => break,
