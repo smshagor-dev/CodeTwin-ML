@@ -735,11 +735,7 @@ fn runtime_traces_are_read_only_from_inside_the_project() {
     std::fs::create_dir_all(p.root.join("traces")).unwrap();
     std::fs::write(
         p.root.join("traces/run.jsonl"),
-        format!(
-            "{line}
-not json
-"
-        ),
+        format!("{line}\nnot json\n"),
     )
     .unwrap();
     let (records, diagnostics) = svc
@@ -764,4 +760,248 @@ not json
             .read_runtime_trace(&p.project, "traces/link.jsonl")
             .is_err());
     }
+}
+
+/// Peak resident memory of this process in KiB, where the platform exposes it cheaply.
+fn peak_rss_kib() -> Option<u64> {
+    let status = std::fs::read_to_string("/proc/self/status").ok()?;
+    status
+        .lines()
+        .find(|l| l.starts_with("VmHWM:"))?
+        .split_whitespace()
+        .nth(1)?
+        .parse()
+        .ok()
+}
+
+/// A generated Laravel-shaped project at a representative size: `routes` routes, each
+/// through controller -> service -> interface (two implementations, one registered
+/// container binding) -> repository -> query builder, with a policy per resource.
+fn laravel_project(root: &Path, routes: usize) {
+    let write = |rel: &str, text: String| {
+        let p = root.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, text).unwrap();
+    };
+    let mut api = String::from("<?php\n\nuse Illuminate\\Support\\Facades\\Route;\n");
+    let mut provider = String::from(
+        "<?php\n\nnamespace App\\Providers;\n\nuse Illuminate\\Support\\ServiceProvider;\n",
+    );
+    let mut binds = String::new();
+    for i in 0..routes {
+        api.push_str(&format!("use App\\Http\\Controllers\\C{i}Controller;\n"));
+        provider.push_str(&format!(
+            "use App\\Contracts\\Ledger{i};\nuse App\\Repositories\\EloquentLedger{i};\n"
+        ));
+        binds.push_str(&format!(
+            "        $this->app->bind(Ledger{i}::class, EloquentLedger{i}::class);\n"
+        ));
+        write(&format!("app/Http/Controllers/C{i}Controller.php"), format!("<?php\n\nnamespace App\\Http\\Controllers;\n\nuse App\\Services\\S{i}Service;\nuse Illuminate\\Http\\Request;\n\nclass C{i}Controller\n{{\n    public function store(Request $request, string $id, S{i}Service $service)\n    {{\n        return $service->apply($request->user(), $id);\n    }}\n}}\n"));
+        write(&format!("app/Services/S{i}Service.php"), format!("<?php\n\nnamespace App\\Services;\n\nuse App\\Contracts\\Ledger{i};\nuse Illuminate\\Support\\Facades\\Gate;\n\nclass S{i}Service\n{{\n    public function __construct(private Ledger{i} $ledger)\n    {{\n    }}\n\n    public function apply($user, string $id)\n    {{\n        if ($this->ledger->status($id) !== 'settled') {{\n            throw new \\RuntimeException('not settled');\n        }}\n\n        return $this->ledger->credit($id);\n    }}\n}}\n"));
+        write(&format!("app/Contracts/Ledger{i}.php"), format!("<?php\n\nnamespace App\\Contracts;\n\ninterface Ledger{i}\n{{\n    public function status(string $id): string;\n\n    public function credit(string $id): int;\n}}\n"));
+        for (name, body) in [
+            (
+                "EloquentLedger",
+                "DB::table('wallets')->where('ref', $id)->increment('credits')",
+            ),
+            ("MemoryLedger", "1"),
+        ] {
+            write(&format!("app/Repositories/{name}{i}.php"), format!("<?php\n\nnamespace App\\Repositories;\n\nuse App\\Contracts\\Ledger{i};\nuse Illuminate\\Support\\Facades\\DB;\n\nclass {name}{i} implements Ledger{i}\n{{\n    public function status(string $id): string\n    {{\n        return (string) DB::table('payments')->where('ref', $id)->value('status');\n    }}\n\n    public function credit(string $id): int\n    {{\n        return {body};\n    }}\n}}\n"));
+        }
+        write(&format!("app/Policies/R{i}Policy.php"), format!("<?php\n\nnamespace App\\Policies;\n\nclass R{i}Policy\n{{\n    public function update($user, $model): bool\n    {{\n        return $model->user_id === $user->id;\n    }}\n}}\n"));
+    }
+    api.push_str("\nRoute::middleware('auth')->group(function () {\n");
+    for i in 0..routes {
+        api.push_str(&format!(
+            "    Route::post('/r{i}/{{id}}', [C{i}Controller::class, 'store']);\n"
+        ));
+    }
+    api.push_str("});\n");
+    write("routes/api.php", api);
+    write("app/Providers/AppServiceProvider.php", format!("{provider}\nclass AppServiceProvider extends ServiceProvider\n{{\n    public function register(): void\n    {{\n{binds}    }}\n}}\n"));
+    write(
+        "bootstrap/providers.php",
+        "<?php\n\nreturn [\n    App\\Providers\\AppServiceProvider::class,\n];\n".into(),
+    );
+    write("bootstrap/app.php", "<?php\n\nreturn Application::configure(basePath: dirname(__DIR__))\n    ->withRouting(\n        api: __DIR__.'/../routes/api.php',\n    )\n    ->withMiddleware(function (Middleware $middleware): void {\n        $middleware->api(append: [ResolveTenant::class]);\n    })->create();\n".into());
+    write("database/migrations/2026_01_01_000000_create_wallets.php", "<?php\n\nSchema::create('wallets', function (Blueprint $table) {\n    $table->id();\n    $table->string('ref');\n    $table->integer('credits');\n});\n".into());
+}
+
+/// P2.5 benchmark at a larger Laravel scale; executed explicitly (`--ignored`) and reported
+/// with the machine it ran on. Prints one `P25_BENCH` JSON line.
+#[test]
+#[ignore = "benchmark: run explicitly with --ignored --nocapture"]
+fn benchmark_laravel_scale_with_container_bindings() {
+    const ROUTES: usize = 400;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("bench");
+    laravel_project(&root, ROUTES);
+    let files = walk_count(&root);
+
+    let clock = std::time::Instant::now();
+    let db = Database::open_in_memory().unwrap();
+    let project = ProjectIndexService::new(&db)
+        .index_project(&root)
+        .unwrap()
+        .project_id;
+    let index_ms = clock.elapsed().as_millis();
+    let svc = SecurityTraceService::new(&db);
+
+    // Cancellation during the first facts refresh, then recovery by an ordinary refresh.
+    let cancel = std::sync::Arc::new(AtomicBool::new(false));
+    let flag = cancel.clone();
+    let canceller = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(40));
+        flag.store(true, Ordering::SeqCst);
+        std::time::Instant::now()
+    });
+    let cancelled = svc.refresh(&project, &cancel).unwrap();
+    let returned = std::time::Instant::now();
+    let cancel_latency_ms = returned
+        .saturating_duration_since(canceller.join().unwrap())
+        .as_millis();
+    let clock = std::time::Instant::now();
+    let recovered = svc.refresh(&project, &AtomicBool::new(false)).unwrap();
+    let recovery_ms = clock.elapsed().as_millis();
+    assert_eq!(recovered.status, "completed", "{recovered:#?}");
+
+    let clock = std::time::Instant::now();
+    let again = svc.refresh(&project, &AtomicBool::new(false)).unwrap();
+    let noop_ms = clock.elapsed().as_millis();
+    assert_eq!(again.stats["files_parsed"], 0);
+
+    let clock = std::time::Instant::now();
+    let all = svc
+        .traces(
+            &project,
+            None,
+            TraceOptions::default(),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+    let trace_ms = clock.elapsed().as_millis();
+    assert_eq!(all.traces.len(), ROUTES);
+    // Every route reaches the bound implementation, never the unbound one.
+    for t in &all.traces {
+        assert!(
+            t.route.path_template.starts_with("/api/r"),
+            "{}",
+            t.route.path_template
+        );
+        let bound = t
+            .edges
+            .iter()
+            .filter(|e| e.callee_label.starts_with("EloquentLedger"))
+            .count();
+        assert!(bound >= 2, "{}: {:#?}", t.route.path_template, t.edges);
+        assert!(t
+            .edges
+            .iter()
+            .all(|e| !e.callee_label.starts_with("MemoryLedger")));
+        assert!(t
+            .middleware
+            .iter()
+            .any(|m| m.label == "ResolveTenant" && m.scope == "group"));
+    }
+
+    // One-file change: only that file is re-parsed, and its route's trace reflects it.
+    let changed = root.join("app/Services/S7Service.php");
+    let text = std::fs::read_to_string(&changed)
+        .unwrap()
+        .replace("!== 'settled'", "=== 'never'");
+    std::fs::write(&changed, text).unwrap();
+    let clock = std::time::Instant::now();
+    ProjectIndexService::new(&db).index_project(&root).unwrap();
+    let rescan_ms = clock.elapsed().as_millis();
+    let clock = std::time::Instant::now();
+    let delta = svc.refresh(&project, &AtomicBool::new(false)).unwrap();
+    let one = svc
+        .traces(
+            &project,
+            Some(("POST", "/api/r7/x")),
+            TraceOptions::default(),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+    let incremental_ms = clock.elapsed().as_millis();
+    assert_eq!(delta.stats["files_parsed"], 1);
+    assert_eq!(one.traces.len(), 1);
+    // Unchanged project: the memoised graph is reused.
+    let clock = std::time::Instant::now();
+    let warm = svc
+        .traces(
+            &project,
+            Some(("POST", "/api/r7/x")),
+            TraceOptions::default(),
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+    let warm_ms = clock.elapsed().as_millis();
+    assert_eq!(warm.traces, one.traces);
+
+    // Runtime correlation over a realistic batch of adapter records.
+    let records: Vec<RuntimeRecord> = (0..2000)
+        .map(|n| {
+            let i = n % ROUTES;
+            serde_json::from_value(serde_json::json!({
+                "version": 1, "method": "POST", "path": format!("/api/r{i}/{n}"),
+                "route_uri": format!("/api/r{i}/{{id}}"),
+                "action": format!("App\\Http\\Controllers\\C{i}Controller@store"),
+                "status": 200, "started_ms": n,
+                "queries": [{"sql": "update \"wallets\" set \"credits\" = \"credits\" + 1 where \"ref\" = ?",
+                    "site": {"file": format!("app/Repositories/EloquentLedger{i}.php"), "line": 17},
+                    "stack": [
+                        {"class": format!("App\\Repositories\\EloquentLedger{i}"), "function": "credit", "call_file": format!("app/Services/S{i}Service.php"), "call_line": 19},
+                        {"class": format!("App\\Services\\S{i}Service"), "function": "apply", "call_file": format!("app/Http/Controllers/C{i}Controller.php"), "call_line": 12},
+                        {"class": format!("App\\Http\\Controllers\\C{i}Controller"), "function": "store", "call_file": null, "call_line": null}
+                    ]}]
+            }))
+            .unwrap()
+        })
+        .collect();
+    let clock = std::time::Instant::now();
+    let rt = svc
+        .correlate_runtime(&project, &records, &AtomicBool::new(false))
+        .unwrap();
+    let correlate_ms = clock.elapsed().as_millis();
+    assert_eq!(rt.routes.len(), ROUTES);
+    assert!(rt.unmatched_requests.is_empty());
+    assert!(rt
+        .routes
+        .iter()
+        .all(|r| r.edges.iter().any(|e| e.status == "static_and_runtime")));
+
+    println!(
+        "P25_BENCH {}",
+        serde_json::json!({
+            "routes": ROUTES, "files": files,
+            "graph": all.graph,
+            "index_ms": index_ms,
+            "cancelled_refresh": {"status": cancelled.status, "files_parsed": cancelled.stats["files_parsed"], "latency_ms": cancel_latency_ms},
+            "recovery_refresh_ms": recovery_ms,
+            "recovery_files_parsed": recovered.stats["files_parsed"],
+            "noop_refresh_ms": noop_ms,
+            "trace_all_routes_ms": trace_ms,
+            "one_file_change": {"index_rescan_ms": rescan_ms, "facts_refresh_and_trace_ms": incremental_ms},
+            "trace_one_route_warm_ms": warm_ms,
+            "correlate_2000_records_ms": correlate_ms,
+            "peak_rss_kib": peak_rss_kib(),
+        })
+    );
+}
+
+fn walk_count(root: &Path) -> usize {
+    let mut n = 0;
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(d).unwrap() {
+            let e = e.unwrap();
+            if e.file_type().unwrap().is_dir() {
+                stack.push(e.path());
+            } else {
+                n += 1;
+            }
+        }
+    }
+    n
 }

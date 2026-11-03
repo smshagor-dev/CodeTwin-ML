@@ -176,7 +176,7 @@ pub(crate) struct TableInfo {
 pub(crate) struct TraceContext<'a> {
     pub graph: &'a CallGraph,
     /// Source lines by relative path; `None` when the file is unavailable or changed.
-    pub sources: &'a BTreeMap<String, Option<Vec<String>>>,
+    pub sources: &'a super::LazySources<'a>,
     pub tables: &'a BTreeMap<String, TableInfo>,
     pub options: TraceOptions,
     pub cancel: &'a AtomicBool,
@@ -849,13 +849,14 @@ impl Walk<'_, '_> {
             .unwrap_or_default();
         out.sort_by_key(|e| (e.line, e.column));
         self.edges.extend(out.iter().cloned());
-        let lines = match self.ctx.sources.get(&node.path) {
-            Some(Some(lines)) => lines,
-            _ => {
-                self.limitations.insert(format!("Source for {} is unavailable or changed since indexing; its body was not scanned.", node.path));
-                return;
-            }
+        let Some(source) = self.ctx.sources.get(&node.path) else {
+            self.limitations.insert(format!(
+                "Source for {} is unavailable or changed since indexing; its body was not scanned.",
+                node.path
+            ));
+            return;
         };
+        let lines: &[String] = &source;
         let end = node.end_line.min(lines.len());
         let python = node.language == "Python";
         let mut covered = 0usize;
