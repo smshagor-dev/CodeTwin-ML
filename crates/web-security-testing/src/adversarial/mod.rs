@@ -46,7 +46,18 @@ pub struct RoutePolicy {
     pub read_only: bool,
     #[serde(default)]
     pub owner_tenant: Option<String>,
+    /// Object-level owner: other non-admin identities must be denied even within the tenant.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_identity: Option<String>,
 }
+pub const SUPPORTED_ROLES: [&str; 6] = [
+    "anonymous",
+    "user",
+    "privileged",
+    "admin",
+    "cross_tenant",
+    "expired_session",
+];
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Transition {
     pub id: String,
@@ -201,6 +212,12 @@ pub struct Report {
     pub requests_used: usize,
 }
 
+/// Digest binding an owner contract to a prepared plan and its approvals.
+pub fn assessment_digest(a: &Assessment) -> Result<String, String> {
+    validate(a)?;
+    Ok(hash(&serde_json::to_string(a).map_err(|e| e.to_string())?))
+}
+
 fn validate(a: &Assessment) -> Result<ScopePolicy, String> {
     if a.identities.len() > 16
         || a.workflows.len() > 16
@@ -242,7 +259,7 @@ fn validate(a: &Assessment) -> Result<ScopePolicy, String> {
             || i.id.is_empty()
             || i.id.len() > 128
             || !ids.insert(&i.id)
-            || !["anonymous", "user", "admin", "cross_tenant"].contains(&i.role.as_str())
+            || !SUPPORTED_ROLES.contains(&i.role.as_str())
         {
             return Err(
                 "distinct owner-provided synthetic identities with supported roles are required"
@@ -335,6 +352,12 @@ fn validate(a: &Assessment) -> Result<ScopePolicy, String> {
         }
     }
     for r in &a.authorization {
+        if r.owner_identity
+            .as_ref()
+            .is_some_and(|o| !a.identities.iter().any(|i| &i.id == o))
+        {
+            return Err("object owner must be a declared synthetic identity".into());
+        }
         if r.tenant_isolated && r.owner_tenant.as_ref().is_none_or(|t| t.is_empty()) {
             return Err(
                 "tenant-isolated authorization policies require an explicit owner tenant".into(),
@@ -390,11 +413,15 @@ fn prerequisites(
     Ok(())
 }
 
+mod concurrency;
 mod discovery;
 mod executor;
+mod intelligence;
 mod planner;
+pub use concurrency::{run_concurrency, ConcurrencyResult, ConcurrencyRound, ConcurrencySpec};
 pub use discovery::prepare;
-pub use executor::{execute, execute_with_progress};
+pub use executor::{execute, execute_selected, execute_with_progress};
+pub use intelligence::*;
 use planner::build_tests;
 
 #[cfg(test)]

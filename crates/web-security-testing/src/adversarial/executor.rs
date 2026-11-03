@@ -39,6 +39,47 @@ pub fn execute_with_progress(
     cancelled: Arc<AtomicBool>,
     on_result: &mut impl FnMut(&TestResult, &[Finding], usize) -> Result<(), String>,
 ) -> Result<Report, String> {
+    run(a, plan, approval, session_id, cancelled, None, on_result)
+}
+
+/// Independent re-execution of approved plan cases under a fresh synthetic case namespace.
+pub fn execute_selected(
+    a: &Assessment,
+    plan: &Plan,
+    approval: &Approval,
+    session_id: &str,
+    cancelled: Arc<AtomicBool>,
+    test_ids: &BTreeSet<String>,
+) -> Result<Report, String> {
+    if test_ids.is_empty() {
+        return Err("no cases selected for retest".into());
+    }
+    if test_ids
+        .iter()
+        .any(|id| !plan.tests.iter().any(|t| &t.id == id))
+    {
+        return Err("retest selection contains a case outside the approved plan".into());
+    }
+    run(
+        a,
+        plan,
+        approval,
+        session_id,
+        cancelled,
+        Some(test_ids),
+        &mut |_, _, _| Ok(()),
+    )
+}
+
+fn run(
+    a: &Assessment,
+    plan: &Plan,
+    approval: &Approval,
+    session_id: &str,
+    cancelled: Arc<AtomicBool>,
+    only: Option<&BTreeSet<String>>,
+    on_result: &mut impl FnMut(&TestResult, &[Finding], usize) -> Result<(), String>,
+) -> Result<Report, String> {
     let policy = validate(a)?;
     let digest = hash(&serde_json::to_string(a).map_err(|e| e.to_string())?);
     if digest != plan.digest
@@ -69,6 +110,9 @@ pub fn execute_with_progress(
     let mut results = Vec::new();
     let mut findings = Vec::new();
     for test in &plan.tests {
+        if only.is_some_and(|ids| !ids.contains(&test.id)) {
+            continue;
+        }
         let timestamp_ms = now_ms();
         let mut result = TestResult {
             test_id: test.id.clone(),
@@ -141,6 +185,8 @@ pub fn execute_with_progress(
         result.url = crate::redact_url(&u);
         let before = workflow.map(|w| state(&oracle, &policy, w, &case_id));
         if let Some(Err(e)) = &before {
+            // Missing state evidence can never be read as a pass.
+            result.status = "inconclusive".into();
             result.reason = Some(e.clone());
             results.push(result);
             continue;
@@ -158,6 +204,7 @@ pub fn execute_with_progress(
                 r.when.evaluate(baseline) == Some(true) && r.must.evaluate(baseline) == Some(false)
             });
             if incomplete || invalid {
+                result.status = "inconclusive".into();
                 result.reason = Some(
                     if incomplete {
                         "synthetic state oracle lacks required fields"
@@ -184,7 +231,9 @@ pub fn execute_with_progress(
                     if approval.expires_ms < now_ms() {
                         return Err("approval expired during prerequisite setup".into());
                     }
-                    let r = requester
+                    // Prerequisites belong to the owning actor; only the target operation runs
+                    // as the identity under test.
+                    let r = oracle
                         .send(
                             Method::from_bytes(t.method.as_bytes()).map_err(|e| e.to_string())?,
                             &url,
@@ -245,8 +294,12 @@ pub fn execute_with_progress(
                 result.response_sha256 = Some(hash(&response.body));
                 let allowed = (200..300).contains(&response.status);
                 let denied = [401, 403].contains(&response.status)
-                    || (["skip_prerequisites", "invalid_state_transition"]
-                        .contains(&test.kind.as_str())
+                    || ([
+                        "skip_prerequisites",
+                        "skip_single_prerequisite",
+                        "invalid_state_transition",
+                    ]
+                    .contains(&test.kind.as_str())
                         && [400, 409, 422].contains(&response.status));
                 let replay_rejected =
                     test.kind == "duplicate_replay" && [400, 409, 422].contains(&response.status);

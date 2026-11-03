@@ -1,0 +1,174 @@
+{
+  "scope": {
+    "target_url": "http://127.0.0.1:9087",
+    "allowed_hostnames": ["127.0.0.1"],
+    "allowed_subdomains": [],
+    "allowed_paths": ["/"],
+    "excluded_paths": [],
+    "max_crawl_depth": 2,
+    "max_requests": 2000,
+    "concurrency": 4,
+    "timeout_ms": 2000,
+    "response_limit_bytes": 65536,
+    "redirect_limit": 0,
+    "retry_limit": 0,
+    "active_testing": true,
+    "allow_non_idempotent_methods": true,
+    "allow_private_networks": true,
+    "enable_timing_probes": false,
+    "authorization_confirmed": true
+  },
+  "project_id": null,
+  "source_seeds": [
+    {
+      "url": "http://127.0.0.1:9087/cashback",
+      "discovery_url": "http://127.0.0.1:9087/cashback",
+      "method": "POST",
+      "parameter_names": ["transaction_id", "tenant"],
+      "parameter_locations": {},
+      "content_type": "application/json",
+      "source_label": "source_route:fixtures/p2-commerce-lab/server.py:cashback"
+    },
+    {
+      "url": "http://127.0.0.1:9087/refund",
+      "discovery_url": "http://127.0.0.1:9087/refund",
+      "method": "POST",
+      "parameter_names": ["transaction_id", "tenant"],
+      "parameter_locations": {},
+      "content_type": "application/json",
+      "source_label": "source_route:fixtures/p2-commerce-lab/server.py:refund"
+    },
+    {
+      "url": "http://127.0.0.1:9087/openapi.json",
+      "discovery_url": "http://127.0.0.1:9087/openapi.json",
+      "method": "GET",
+      "parameter_names": [],
+      "parameter_locations": {},
+      "content_type": null,
+      "source_label": "openapi"
+    }
+  ],
+  "browser_seeds": [
+    {
+      "url": "http://127.0.0.1:9087/cashback",
+      "discovery_url": "http://127.0.0.1:9087/",
+      "method": "POST",
+      "parameter_names": [],
+      "parameter_locations": {},
+      "content_type": "application/json",
+      "source_label": "browser_observed_request"
+    },
+    {
+      "url": "http://127.0.0.1:9087/shop",
+      "discovery_url": "http://127.0.0.1:9087/shop",
+      "method": "GET",
+      "parameter_names": [],
+      "parameter_locations": {},
+      "content_type": null,
+      "source_label": "browser_navigation"
+    }
+  ],
+  "identities": [
+    {"id": "anonymous", "role": "anonymous", "tenant": "", "synthetic": true,
+     "auth": {"cookie_header": null, "bearer_token": null, "custom_headers": []}},
+    {"id": "regular", "role": "user", "tenant": "tenant-a", "synthetic": true,
+     "auth": {"cookie_header": null, "bearer_token": "synthetic-user-secret", "custom_headers": []}},
+    {"id": "regular-2", "role": "user", "tenant": "tenant-a", "synthetic": true,
+     "auth": {"cookie_header": null, "bearer_token": "synthetic-user2-secret", "custom_headers": []}},
+    {"id": "other", "role": "cross_tenant", "tenant": "tenant-b", "synthetic": true,
+     "auth": {"cookie_header": null, "bearer_token": "synthetic-other-secret", "custom_headers": []}},
+    {"id": "support", "role": "privileged", "tenant": "tenant-a", "synthetic": true,
+     "auth": {"cookie_header": null, "bearer_token": "synthetic-support-secret", "custom_headers": []}},
+    {"id": "admin", "role": "admin", "tenant": "tenant-a", "synthetic": true,
+     "auth": {"cookie_header": null, "bearer_token": "synthetic-admin-secret", "custom_headers": []}},
+    {"id": "expired", "role": "expired_session", "tenant": "tenant-a", "synthetic": true,
+     "auth": {"cookie_header": null, "bearer_token": "synthetic-expired-secret", "custom_headers": []}}
+  ],
+  "authorization": [
+    {"method": "GET", "path": "/admin/orders", "allowed_roles": ["admin"],
+     "tenant_isolated": false, "read_only": true},
+    {"method": "GET", "path": "/tenant-a/orders", "allowed_roles": ["user", "privileged", "admin", "cross_tenant"],
+     "tenant_isolated": true, "owner_tenant": "tenant-a", "read_only": true},
+    {"method": "GET", "path": "/accounts/regular/profile", "allowed_roles": ["user", "privileged", "admin"],
+     "tenant_isolated": true, "owner_tenant": "tenant-a", "owner_identity": "regular", "read_only": true}
+  ],
+  "workflows": [
+    {
+      "id": "cashback",
+      "owner_tenant": "tenant-a",
+      "actor_id": "regular",
+      "state_path": "/state?case={{case_id}}",
+      "state_pointer": "/phase",
+      "transitions": [
+        {"id": "pay", "from": "created", "to": "settled", "method": "POST", "path": "/pay",
+         "body": {"tenant": "{{tenant}}", "transaction_id": "{{case_id}}"},
+         "prerequisites": [], "allowed_roles": ["user", "admin"]},
+        {"id": "cashback", "from": "settled", "to": "rewarded", "method": "POST", "path": "/cashback",
+         "body": {"tenant": "{{tenant}}", "transaction_id": "{{case_id}}"},
+         "prerequisites": ["pay"], "allowed_roles": ["user", "admin"]}
+      ],
+      "invariants": [
+        {"id": "payment_before_cashback", "description": "Cashback requires a settled synthetic payment",
+         "when": {"pointer": "/credits", "operator": "gt", "value": 0},
+         "must": {"pointer": "/paid", "operator": "eq", "value": true},
+         "impact": "Synthetic wallet credited without settled payment"},
+        {"id": "reward_once", "description": "One eligible transaction may be rewarded only once",
+         "when": {"pointer": "/credits", "operator": "gt", "value": 0},
+         "must": {"pointer": "/credits", "operator": "lte", "value": 1},
+         "impact": "Duplicate synthetic cashback credit"}
+      ]
+    },
+    {
+      "id": "refund",
+      "owner_tenant": "tenant-a",
+      "actor_id": "admin",
+      "state_path": "/state?case={{case_id}}",
+      "state_pointer": "/phase",
+      "transitions": [
+        {"id": "pay", "from": "created", "to": "settled", "method": "POST", "path": "/pay",
+         "body": {"tenant": "{{tenant}}", "transaction_id": "{{case_id}}"},
+         "prerequisites": [], "allowed_roles": ["user", "admin"]},
+        {"id": "request-refund", "from": "settled", "to": "refund_requested", "method": "POST", "path": "/refund/request",
+         "body": {"tenant": "{{tenant}}", "transaction_id": "{{case_id}}"},
+         "prerequisites": ["pay"], "allowed_roles": ["user", "admin"]},
+        {"id": "approve-refund", "from": "refund_requested", "to": "refund_approved", "method": "POST", "path": "/refund/approve",
+         "body": {"tenant": "{{tenant}}", "transaction_id": "{{case_id}}"},
+         "prerequisites": ["request-refund"], "allowed_roles": ["admin"]},
+        {"id": "refund", "from": "refund_approved", "to": "refunded", "method": "POST", "path": "/refund",
+         "body": {"tenant": "{{tenant}}", "transaction_id": "{{case_id}}"},
+         "prerequisites": ["approve-refund"], "allowed_roles": ["user", "admin"]}
+      ],
+      "invariants": [
+        {"id": "refund_eligibility", "description": "Refund requires a paid synthetic transaction",
+         "when": {"pointer": "/refunded", "operator": "eq", "value": true},
+         "must": {"pointer": "/paid", "operator": "eq", "value": true},
+         "impact": "Refund issued against an unpaid synthetic order"},
+        {"id": "refund_requires_approval", "description": "Refund requires a recorded approval step",
+         "when": {"pointer": "/refunded", "operator": "eq", "value": true},
+         "must": {"pointer": "/approved", "operator": "eq", "value": true},
+         "impact": "Refund executed without mandatory approval"}
+      ]
+    },
+    {
+      "id": "admin",
+      "owner_tenant": "tenant-a",
+      "actor_id": "admin",
+      "state_path": "/state?case={{case_id}}",
+      "state_pointer": "/phase",
+      "transitions": [
+        {"id": "admin-reward", "from": "created", "to": "admin_rewarded", "method": "POST", "path": "/admin/reward",
+         "body": {"tenant": "{{tenant}}", "transaction_id": "{{case_id}}"},
+         "prerequisites": [], "allowed_roles": ["admin"]}
+      ],
+      "invariants": [
+        {"id": "admin_required", "description": "Admin operations require admin enforcement",
+         "when": {"pointer": "/admin_count", "operator": "gt", "value": 0},
+         "must": {"pointer": "/admin_role", "operator": "eq", "value": "admin"},
+         "impact": "Privilege escalation in synthetic admin workflow"}
+      ]
+    }
+  ],
+  "sandbox_origin": "http://127.0.0.1:9087",
+  "synthetic_data_confirmed": true,
+  "environment": "local"
+}

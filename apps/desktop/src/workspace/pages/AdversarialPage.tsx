@@ -8,6 +8,7 @@ import {
 } from "../adversarialApi";
 import { DESKTOP_BACKEND, useWorkspace } from "../WorkspaceContext";
 import { PageHeader } from "../ui";
+import { AdversarialIntelligence, P23Boundary } from "./AdversarialIntelligence";
 import "../adversarial.css";
 
 export function Graph({ workflow }: { workflow: Workflow }) {
@@ -456,6 +457,17 @@ export function AdversarialPage() {
               </table>
             </div>
           </section>
+          <P23Boundary key={session.id} label="P2.3 intelligence">
+            <AdversarialIntelligence
+              session={session}
+              authorized={authorized}
+              contract={
+                preparedId.current === session.id
+                  ? preparedContract.current
+                  : null
+              }
+            />
+          </P23Boundary>
           <section className="p2-card">
             <h2>Verified findings</h2>
             {!report?.findings.length && (

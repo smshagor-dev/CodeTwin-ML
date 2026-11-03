@@ -68,6 +68,7 @@ export type Contract = {
     tenant_isolated: boolean;
     read_only?: boolean;
     owner_tenant?: string | null;
+    owner_identity?: string | null;
   }[];
   workflows: Workflow[];
   sandbox_origin: string;
@@ -145,6 +146,471 @@ export type Session = {
   error: string | null;
 };
 
+export type Verdict =
+  | "confirmed"
+  | "potential"
+  | "passed"
+  | "skipped"
+  | "inconclusive";
+export type TestRecord = {
+  test_id: string;
+  version: string;
+  kind: string;
+  method: string;
+  route: string;
+  workflow_id: string | null;
+  transition_id: string | null;
+  timestamp_ms: number;
+  identity_id: string;
+  role: string;
+  tenant: string;
+  permission_context: string;
+  expected_state: string;
+  actual_state: string;
+  evidence: string[];
+  verdict: Verdict;
+  confidence: string;
+  business_impact: string;
+  limitations: string[];
+  retest_status: string;
+  rules: string[];
+};
+export type AuthzDecision = {
+  test_id: string;
+  method: string;
+  path: string;
+  permission: string;
+  identity_id: string;
+  role: string;
+  tenant: string;
+  expected: "allow" | "deny";
+  observed: string | null;
+  response_status: number | null;
+  category: string;
+  consistent: boolean | null;
+};
+export type InvariantRecord = {
+  id: string;
+  workflow_id: string;
+  description: string;
+  provenance: "owner_confirmed" | "inferred";
+  status: string;
+  evaluation: string;
+  evidence: string[];
+};
+export type Intelligence = {
+  version: string;
+  generated_ms: number;
+  routes: {
+    method: string;
+    url: string;
+    sources: string[];
+    classifications: string[];
+    tests: number;
+  }[];
+  authorization: {
+    nodes: { id: string; kind: string; label: string }[];
+    edges: { from: string; to: string; relation: string }[];
+    decisions: AuthzDecision[];
+    inconsistencies: string[];
+  };
+  workflows: (Omit<Workflow, "invariants" | "state_path" | "state_pointer"> & {
+    states: string[];
+    state_oracle: string;
+    invariants: InvariantRecord[];
+  })[];
+  records: TestRecord[];
+  hypotheses: {
+    id: string;
+    origin: string;
+    kind: string;
+    statement: string;
+    route: string | null;
+    identity_id: string | null;
+    score: number;
+    status: string;
+    linked_tests: string[];
+  }[];
+  remediation: {
+    finding_rule: string;
+    test_id: string;
+    trace: string[];
+    root_cause: string;
+    suggested_change: string;
+    regression_test: unknown;
+    requires_human_approval: boolean;
+  }[];
+  verdicts: Partial<Record<Verdict, number>>;
+  limitations: string[];
+};
+export type ConcurrencyRun = {
+  test_id: string;
+  workflow_id: string;
+  transition_id: string;
+  workers: number;
+  started_ms: number;
+  finished_ms: number;
+  verdict: Verdict;
+  requests_used: number;
+  findings: Finding[];
+  limitations: string[];
+  rounds: {
+    round: number;
+    accepted: number;
+    rejected: number;
+    errors: number;
+    violations: string[];
+    status: string;
+    reason: string | null;
+    state_before_sha256: string | null;
+    state_after_sha256: string | null;
+  }[];
+};
+export type P23View = {
+  intelligence: Intelligence | null;
+  verification: Report | null;
+  concurrency: ConcurrencyRun[];
+};
+export type AdversarialEvent = {
+  id: number;
+  created_ms: number;
+  stage: string;
+  message: string;
+};
+
+/** Raised when a P2.3 backend response does not match the expected contract. */
+export class P23ShapeError extends Error {
+  constructor(where: string, problem: string) {
+    super(`Malformed P2.3 data at ${where}: ${problem}`);
+    this.name = "P23ShapeError";
+  }
+}
+const VERDICT_SET: readonly Verdict[] = [
+  "confirmed",
+  "potential",
+  "passed",
+  "skipped",
+  "inconclusive",
+];
+const kind = (v: unknown) =>
+  v === null ? "null" : Array.isArray(v) ? "array" : typeof v;
+function obj(v: unknown, where: string): Record<string, unknown> {
+  if (!v || typeof v !== "object" || Array.isArray(v))
+    throw new P23ShapeError(where, `expected an object, received ${kind(v)}`);
+  return v as Record<string, unknown>;
+}
+/** Optional sections may be absent/null (empty); present-but-wrong is an error. */
+function list<T>(
+  v: unknown,
+  where: string,
+  item: (x: unknown, at: string) => T,
+  required = false,
+): T[] {
+  if (v === undefined || v === null) {
+    if (required) throw new P23ShapeError(where, `required list is ${kind(v)}`);
+    return [];
+  }
+  if (!Array.isArray(v))
+    throw new P23ShapeError(where, `expected a list, received ${kind(v)}`);
+  return v.map((x, i) => item(x, `${where}[${i}]`));
+}
+function str(v: unknown, where: string, fallback?: string): string {
+  if (typeof v === "string") return v;
+  if ((v === undefined || v === null) && fallback !== undefined) return fallback;
+  throw new P23ShapeError(where, `expected text, received ${kind(v)}`);
+}
+function optStr(v: unknown, where: string): string | null {
+  return v === undefined || v === null ? null : str(v, where);
+}
+function num(v: unknown, where: string, fallback?: number): number {
+  if (typeof v === "number" && Number.isFinite(v)) return v;
+  if ((v === undefined || v === null) && fallback !== undefined) return fallback;
+  throw new P23ShapeError(where, `expected a number, received ${kind(v)}`);
+}
+function optNum(v: unknown, where: string): number | null {
+  return v === undefined || v === null ? null : num(v, where);
+}
+function verdict(v: unknown, where: string): Verdict {
+  if (VERDICT_SET.includes(v as Verdict)) return v as Verdict;
+  throw new P23ShapeError(where, `unknown verdict ${JSON.stringify(v)}`);
+}
+const strings = (v: unknown, where: string) =>
+  list(v, where, (x, at) => str(x, at));
+
+function finding(v: unknown, at: string): Finding {
+  const f = obj(v, at);
+  return {
+    id: str(f.id, `${at}.id`),
+    rule: str(f.rule, `${at}.rule`),
+    test_id: str(f.test_id, `${at}.test_id`),
+    timestamp_ms: num(f.timestamp_ms, `${at}.timestamp_ms`, 0),
+    confidence: str(f.confidence, `${at}.confidence`, ""),
+    impact: str(f.impact, `${at}.impact`, ""),
+    expected: str(f.expected, `${at}.expected`, ""),
+    actual: str(f.actual, `${at}.actual`, ""),
+  };
+}
+
+export function normalizeIntelligence(raw: unknown): Intelligence {
+  const v = obj(raw, "intelligence");
+  const auth =
+    v.authorization === undefined || v.authorization === null
+      ? {}
+      : obj(v.authorization, "intelligence.authorization");
+  const records = list(
+    v.records,
+    "intelligence.records",
+    (x, at): TestRecord => {
+      const r = obj(x, at);
+      return {
+        test_id: str(r.test_id, `${at}.test_id`),
+        version: str(r.version, `${at}.version`, ""),
+        kind: str(r.kind, `${at}.kind`),
+        method: str(r.method, `${at}.method`, ""),
+        route: str(r.route, `${at}.route`, ""),
+        workflow_id: optStr(r.workflow_id, `${at}.workflow_id`),
+        transition_id: optStr(r.transition_id, `${at}.transition_id`),
+        timestamp_ms: num(r.timestamp_ms, `${at}.timestamp_ms`, 0),
+        identity_id: str(r.identity_id, `${at}.identity_id`, ""),
+        role: str(r.role, `${at}.role`, ""),
+        tenant: str(r.tenant, `${at}.tenant`, ""),
+        permission_context: str(r.permission_context, `${at}.permission_context`, ""),
+        expected_state: str(r.expected_state, `${at}.expected_state`, ""),
+        actual_state: str(r.actual_state, `${at}.actual_state`, ""),
+        evidence: strings(r.evidence, `${at}.evidence`),
+        verdict: verdict(r.verdict, `${at}.verdict`),
+        confidence: str(r.confidence, `${at}.confidence`, ""),
+        business_impact: str(r.business_impact, `${at}.business_impact`, ""),
+        limitations: strings(r.limitations, `${at}.limitations`),
+        retest_status: str(r.retest_status, `${at}.retest_status`, "not_retested"),
+        rules: strings(r.rules, `${at}.rules`),
+      };
+    },
+    true,
+  );
+  // Counts are derived from validated records, never trusted independently.
+  const verdicts: Intelligence["verdicts"] = {};
+  for (const r of records) verdicts[r.verdict] = (verdicts[r.verdict] ?? 0) + 1;
+  return {
+    version: str(v.version, "intelligence.version"),
+    generated_ms: num(v.generated_ms, "intelligence.generated_ms"),
+    routes: list(v.routes, "intelligence.routes", (x, at) => {
+      const r = obj(x, at);
+      return {
+        method: str(r.method, `${at}.method`),
+        url: str(r.url, `${at}.url`),
+        sources: strings(r.sources, `${at}.sources`),
+        classifications: strings(r.classifications, `${at}.classifications`),
+        tests: num(r.tests, `${at}.tests`, 0),
+      };
+    }),
+    authorization: {
+      nodes: list(auth.nodes, "intelligence.authorization.nodes", (x, at) => {
+        const n = obj(x, at);
+        return {
+          id: str(n.id, `${at}.id`),
+          kind: str(n.kind, `${at}.kind`),
+          label: str(n.label, `${at}.label`, ""),
+        };
+      }),
+      edges: list(auth.edges, "intelligence.authorization.edges", (x, at) => {
+        const e = obj(x, at);
+        return {
+          from: str(e.from, `${at}.from`),
+          to: str(e.to, `${at}.to`),
+          relation: str(e.relation, `${at}.relation`),
+        };
+      }),
+      decisions: list(
+        auth.decisions,
+        "intelligence.authorization.decisions",
+        (x, at): AuthzDecision => {
+          const d = obj(x, at);
+          const expected = str(d.expected, `${at}.expected`);
+          if (expected !== "allow" && expected !== "deny")
+            throw new P23ShapeError(`${at}.expected`, `unknown decision ${expected}`);
+          if (
+            d.consistent !== undefined &&
+            d.consistent !== null &&
+            typeof d.consistent !== "boolean"
+          )
+            throw new P23ShapeError(`${at}.consistent`, `expected boolean, received ${kind(d.consistent)}`);
+          return {
+            test_id: str(d.test_id, `${at}.test_id`),
+            method: str(d.method, `${at}.method`),
+            path: str(d.path, `${at}.path`),
+            permission: str(d.permission, `${at}.permission`, ""),
+            identity_id: str(d.identity_id, `${at}.identity_id`),
+            role: str(d.role, `${at}.role`, ""),
+            tenant: str(d.tenant, `${at}.tenant`, ""),
+            expected,
+            observed: optStr(d.observed, `${at}.observed`),
+            response_status: optNum(d.response_status, `${at}.response_status`),
+            category: str(d.category, `${at}.category`, ""),
+            consistent: (d.consistent as boolean | undefined) ?? null,
+          };
+        },
+      ),
+      inconsistencies: strings(
+        auth.inconsistencies,
+        "intelligence.authorization.inconsistencies",
+      ),
+    },
+    workflows: list(v.workflows, "intelligence.workflows", (x, at) => {
+      const w = obj(x, at);
+      return {
+        id: str(w.id, `${at}.id`),
+        owner_tenant: str(w.owner_tenant, `${at}.owner_tenant`, ""),
+        actor_id: str(w.actor_id, `${at}.actor_id`, ""),
+        states: strings(w.states, `${at}.states`),
+        state_oracle: str(w.state_oracle, `${at}.state_oracle`, ""),
+        transitions: list(w.transitions, `${at}.transitions`, (y, t) => {
+          const tr = obj(y, t);
+          return {
+            id: str(tr.id, `${t}.id`),
+            from: str(tr.from, `${t}.from`),
+            to: str(tr.to, `${t}.to`),
+            method: str(tr.method, `${t}.method`),
+            path: str(tr.path, `${t}.path`),
+            body: null,
+            prerequisites: strings(tr.prerequisites, `${t}.prerequisites`),
+            allowed_roles: strings(tr.allowed_roles, `${t}.allowed_roles`),
+          };
+        }),
+        invariants: list(w.invariants, `${at}.invariants`, (y, i): InvariantRecord => {
+          const inv = obj(y, i);
+          const provenance = str(inv.provenance, `${i}.provenance`);
+          if (provenance !== "owner_confirmed" && provenance !== "inferred")
+            throw new P23ShapeError(`${i}.provenance`, `unknown provenance ${provenance}`);
+          return {
+            id: str(inv.id, `${i}.id`),
+            workflow_id: str(inv.workflow_id, `${i}.workflow_id`, ""),
+            description: str(inv.description, `${i}.description`, ""),
+            provenance,
+            status: str(inv.status, `${i}.status`),
+            evaluation: str(inv.evaluation, `${i}.evaluation`, "not_evaluated"),
+            evidence: strings(inv.evidence, `${i}.evidence`),
+          };
+        }),
+      };
+    }),
+    records,
+    hypotheses: list(v.hypotheses, "intelligence.hypotheses", (x, at) => {
+      const h = obj(x, at);
+      return {
+        id: str(h.id, `${at}.id`),
+        origin: str(h.origin, `${at}.origin`, ""),
+        kind: str(h.kind, `${at}.kind`, ""),
+        statement: str(h.statement, `${at}.statement`),
+        route: optStr(h.route, `${at}.route`),
+        identity_id: optStr(h.identity_id, `${at}.identity_id`),
+        score: num(h.score, `${at}.score`, 0),
+        status: str(h.status, `${at}.status`),
+        linked_tests: strings(h.linked_tests, `${at}.linked_tests`),
+      };
+    }),
+    remediation: list(v.remediation, "intelligence.remediation", (x, at) => {
+      const r = obj(x, at);
+      return {
+        finding_rule: str(r.finding_rule, `${at}.finding_rule`),
+        test_id: str(r.test_id, `${at}.test_id`),
+        trace: strings(r.trace, `${at}.trace`),
+        root_cause: str(r.root_cause, `${at}.root_cause`, ""),
+        suggested_change: str(r.suggested_change, `${at}.suggested_change`, ""),
+        regression_test: r.regression_test ?? null,
+        // Remediation is never applied without a human, whatever the payload says.
+        requires_human_approval: true,
+      };
+    }),
+    verdicts,
+    limitations: strings(v.limitations, "intelligence.limitations"),
+  };
+}
+
+export function normalizeConcurrencyRun(raw: unknown, where = "concurrency"): ConcurrencyRun {
+  const c = obj(raw, where);
+  return {
+    test_id: str(c.test_id, `${where}.test_id`),
+    workflow_id: str(c.workflow_id, `${where}.workflow_id`),
+    transition_id: str(c.transition_id, `${where}.transition_id`),
+    workers: num(c.workers, `${where}.workers`),
+    started_ms: num(c.started_ms, `${where}.started_ms`),
+    finished_ms: num(c.finished_ms, `${where}.finished_ms`, 0),
+    verdict: verdict(c.verdict, `${where}.verdict`),
+    requests_used: num(c.requests_used, `${where}.requests_used`, 0),
+    findings: list(c.findings, `${where}.findings`, finding),
+    limitations: strings(c.limitations, `${where}.limitations`),
+    rounds: list(
+      c.rounds,
+      `${where}.rounds`,
+      (x, at) => {
+        const r = obj(x, at);
+        return {
+          round: num(r.round, `${at}.round`),
+          accepted: num(r.accepted, `${at}.accepted`),
+          rejected: num(r.rejected, `${at}.rejected`),
+          errors: num(r.errors, `${at}.errors`, 0),
+          violations: strings(r.violations, `${at}.violations`),
+          status: str(r.status, `${at}.status`),
+          reason: optStr(r.reason, `${at}.reason`),
+          state_before_sha256: optStr(r.state_before_sha256, `${at}.state_before_sha256`),
+          state_after_sha256: optStr(r.state_after_sha256, `${at}.state_after_sha256`),
+        };
+      },
+      true,
+    ),
+  };
+}
+
+export function normalizeP23View(raw: unknown): P23View {
+  const v = obj(raw, "p23 view");
+  let verification: Report | null = null;
+  if (v.verification !== undefined && v.verification !== null) {
+    const r = obj(v.verification, "verification");
+    verification = {
+      results: list(r.results, "verification.results", (x, at) => obj(x, at) as Result),
+      findings: list(r.findings, "verification.findings", finding),
+      requests_used: num(r.requests_used, "verification.requests_used", 0),
+      status: optStr(r.status, "verification.status") ?? undefined,
+    };
+  }
+  return {
+    intelligence:
+      v.intelligence === undefined || v.intelligence === null
+        ? null
+        : normalizeIntelligence(v.intelligence),
+    verification,
+    concurrency: list(v.concurrency, "concurrency", (x, at) =>
+      normalizeConcurrencyRun(x, at),
+    ),
+  };
+}
+
+export function normalizeEvents(raw: unknown): AdversarialEvent[] {
+  return list(
+    raw,
+    "events",
+    (x, at) => {
+      const e = obj(x, at);
+      return {
+        id: num(e.id, `${at}.id`),
+        created_ms: num(e.created_ms, `${at}.created_ms`),
+        stage: str(e.stage, `${at}.stage`),
+        message: str(e.message, `${at}.message`),
+      };
+    },
+    true,
+  );
+}
+
+function approval(digest: string, stateChanges: boolean) {
+  return {
+    digest,
+    expires_ms: Date.now() + 300000,
+    state_changes_approved: stateChanges,
+  };
+}
+
 export function parseContract(text: string): Contract {
   if (new TextEncoder().encode(text).byteLength > 262144)
     throw new Error("Test contract must be at most 256 KiB.");
@@ -211,4 +677,43 @@ export const adversarialApi = {
       },
     }),
   cancel: (id: string) => invoke<void>("p2_cancel", { id }),
+  intelligence: (id: string) =>
+    invoke<unknown>("p23_intelligence", { id }).then(normalizeP23View),
+  events: (id: string, after: number) =>
+    invoke<unknown>("p23_events", { id, after }).then(normalizeEvents),
+  verify: (
+    id: string,
+    assessment: Contract,
+    digest: string,
+    stateChanges: boolean,
+  ) =>
+    invoke<unknown>("p23_verify", {
+      id,
+      assessment,
+      approval: approval(digest, stateChanges),
+    }).then(normalizeIntelligence),
+  concurrency: (
+    id: string,
+    assessment: Contract,
+    digest: string,
+    spec: {
+      workflow_id: string;
+      transition_id: string;
+      workers: number;
+      rounds: number;
+    },
+  ) =>
+    invoke<unknown>("p23_concurrency", {
+      id,
+      assessment,
+      // Concurrency always mutates synthetic state; the UI requires explicit approval first.
+      approval: approval(digest, true),
+      spec,
+    }).then((r) => normalizeConcurrencyRun(r)),
+  modelHypotheses: (id: string, assessment: Contract, raw: string) =>
+    invoke<{ accepted: number; rejected: string[] }>("p23_model_hypotheses", {
+      id,
+      assessment,
+      raw,
+    }),
 };

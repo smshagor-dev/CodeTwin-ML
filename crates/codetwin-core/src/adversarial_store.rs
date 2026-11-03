@@ -25,6 +25,13 @@ pub struct AdversarialSessionSummary {
     pub created_ms: u64,
     pub updated_ms: u64,
 }
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AdversarialEvent {
+    pub id: i64,
+    pub created_ms: u64,
+    pub stage: String,
+    pub message: String,
+}
 pub struct AdversarialStore<'a>(&'a Database);
 impl<'a> AdversarialStore<'a> {
     pub fn new(db: &'a Database) -> Self {
@@ -87,6 +94,81 @@ impl<'a> AdversarialStore<'a> {
             .map_err(|e| e.to_string())?
             .collect::<Result<Vec<_>, _>>()
             .map_err(|e| e.to_string());
+        rows
+    }
+    pub fn save_intelligence(
+        &self,
+        id: &str,
+        intelligence: &Value,
+        verification: Option<&Value>,
+        now: u64,
+    ) -> Result<(), String> {
+        self.0.connection().execute("INSERT INTO adversarial_intelligence(session_id,updated_ms,intelligence_json,verification_json) VALUES (?1,?2,?3,?4) ON CONFLICT(session_id) DO UPDATE SET updated_ms=excluded.updated_ms,intelligence_json=excluded.intelligence_json,verification_json=excluded.verification_json",params![id,now,intelligence.to_string(),verification.map(Value::to_string)]).map_err(|e|e.to_string())?;
+        Ok(())
+    }
+    pub fn intelligence(&self, id: &str) -> Result<Option<(Value, Option<Value>)>, String> {
+        let row: Option<(String, Option<String>)> = self
+            .0
+            .connection()
+            .query_row(
+                "SELECT intelligence_json,verification_json FROM adversarial_intelligence WHERE session_id=?1",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        row.map(|(i, v)| {
+            Ok((
+                serde_json::from_str(&i).map_err(|e| e.to_string())?,
+                v.map(|v| serde_json::from_str(&v))
+                    .transpose()
+                    .map_err(|e| e.to_string())?,
+            ))
+        })
+        .transpose()
+    }
+    pub fn event(&self, id: &str, stage: &str, message: &str, now: u64) -> Result<(), String> {
+        let message: String = message.chars().take(2048).collect();
+        self.0.connection().execute("INSERT INTO adversarial_events(session_id,created_ms,stage,message) VALUES (?1,?2,?3,?4)",params![id,now,&stage[..stage.len().min(32)],message]).map_err(|e|e.to_string())?;
+        Ok(())
+    }
+    pub fn events(&self, id: &str, after: i64) -> Result<Vec<AdversarialEvent>, String> {
+        let mut q=self.0.connection().prepare("SELECT id,created_ms,stage,message FROM adversarial_events WHERE session_id=?1 AND id>?2 ORDER BY id LIMIT 500").map_err(|e|e.to_string())?;
+        let rows = q
+            .query_map(params![id, after], |r| {
+                Ok(AdversarialEvent {
+                    id: r.get(0)?,
+                    created_ms: r.get(1)?,
+                    stage: r.get(2)?,
+                    message: r.get(3)?,
+                })
+            })
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string());
+        rows
+    }
+    pub fn save_concurrency(
+        &self,
+        run_id: &str,
+        session_id: &str,
+        verdict: &str,
+        result: &Value,
+        now: u64,
+    ) -> Result<(), String> {
+        self.0.connection().execute("INSERT INTO adversarial_concurrency_runs(id,session_id,created_ms,verdict,result_json) VALUES (?1,?2,?3,?4,?5)",params![run_id,session_id,now,verdict,result.to_string()]).map_err(|e|e.to_string())?;
+        Ok(())
+    }
+    pub fn concurrency_runs(&self, session_id: &str) -> Result<Vec<Value>, String> {
+        let mut q=self.0.connection().prepare("SELECT result_json FROM adversarial_concurrency_runs WHERE session_id=?1 ORDER BY created_ms DESC,id DESC LIMIT 50").map_err(|e|e.to_string())?;
+        let rows = q
+            .query_map([session_id], |r| r.get::<_, String>(0))
+            .map_err(|e| e.to_string())?
+            .map(|s| {
+                s.map_err(|e| e.to_string())
+                    .and_then(|s| serde_json::from_str(&s).map_err(|e| e.to_string()))
+            })
+            .collect();
         rows
     }
     pub fn list(&self) -> Result<Vec<AdversarialSession>, String> {
@@ -176,5 +258,32 @@ mod tests {
             1
         );
         assert_eq!(s.summaries().unwrap().len(), 2);
+        s.event(&second.id, "verify", "reproducing 1 failed case", 7)
+            .unwrap();
+        assert_eq!(s.events(&second.id, 0).unwrap()[0].stage, "verify");
+        s.save_intelligence(&second.id, &serde_json::json!({"records":[]}), None, 8)
+            .unwrap();
+        s.save_intelligence(
+            &second.id,
+            &serde_json::json!({"records":[1]}),
+            Some(&serde_json::json!({"results":[]})),
+            9,
+        )
+        .unwrap();
+        let (i, v) = s.intelligence(&second.id).unwrap().unwrap();
+        assert_eq!(i["records"][0], 1);
+        assert!(v.is_some());
+        s.save_concurrency(
+            "cc-1",
+            &second.id,
+            "confirmed",
+            &serde_json::json!({"verdict":"confirmed"}),
+            10,
+        )
+        .unwrap();
+        assert!(s
+            .save_concurrency("cc-2", &second.id, "passed?", &serde_json::json!({}), 10)
+            .is_err());
+        assert_eq!(s.concurrency_runs(&second.id).unwrap().len(), 1);
     }
 }
