@@ -27,4 +27,23 @@ The contract includes synthetic bearer tokens solely for this loopback fixture. 
 
 Discovery combines the existing bounded crawler (HTML navigation, JavaScript and OpenAPI), indexed source-route seeds and owner-captured browser navigation/network seeds. A browser recorder and authenticated browser-session capture are not part of this first slice. Labels such as `possibly_undocumented` and `privileged_candidate` are hints, not vulnerability findings.
 
+## P2.3 business-logic and authorization lab
+
+`p23-contract.json` adds seven synthetic identities (anonymous, two regular users, cross-tenant, privileged support, admin, expired session), an object-owned profile route, and cashback, refund-approval and admin workflows. Start the secure P2.3 backend, or toggle individual defects:
+
+```sh
+python fixtures/p2-commerce-lab/server.py --p23
+python fixtures/p2-commerce-lab/server.py --p23 --vuln unsettled_cashback,approval_skip,race
+```
+
+Available defects: `admin_open`, `tenant_open`, `bola_open`, `unsettled_cashback`, `duplicate_reward`, `refund_open`, `approval_skip`, `order_open`, `race`, `oracle_down`. After a desktop run, **Independently reproduce & analyze** re-executes failed cases in a fresh synthetic namespace; only reproduced failures become `Confirmed`. Unreproduced ones stay `Potential`, and missing state evidence is `Inconclusive`, never `Passed`. The concurrency check fires at most the contract's `scope.concurrency` (≤ 8) identical synthetic requests per round, for up to 3 rounds, and judges results only by owner invariants on the `/state` oracle.
+
+The same 18 scenarios run against an in-process lab in CI:
+
+```sh
+cargo test -p web-security-testing --test p23_intelligence_lab -- --nocapture
+```
+
+Inferred invariants (from prerequisites and replay) are shown separately as unconfirmed hypotheses and never produce findings on their own. Remediation suggestions trace browser action → route → source handler → policy → workflow → state, require human approval, and count as fixed only when an independent retest passes.
+
 Execution requires exact same-origin scope, a digest-bound unexpired approval and explicit synthetic-sandbox consent for mutations. Credentials and request payloads remain in memory; stored plans omit payloads. Reports retain deterministic case IDs, operation plans, response/state SHA-256 digests, timestamps, impact, confidence and skipped/inconclusive reasons. Reproduce a case using the original owner contract and `<session-id>-<case-id>` as its synthetic resource ID. Sessions are single-use. Interrupted runs never automatically replay.

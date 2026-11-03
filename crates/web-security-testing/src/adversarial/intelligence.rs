@@ -150,10 +150,13 @@ pub struct Intelligence {
 fn permission(method: &str, path: &str) -> String {
     let resource = path
         .split(['/', '?'])
-        .filter(|s| !s.is_empty() && !s.contains("{{") && !s.starts_with("tenant-"))
-        .filter(|s| !["api", "admin", "legacy", "internal"].contains(s))
-        .filter(|s| !(s.starts_with('v') && s[1..].chars().all(|c| c.is_ascii_digit())))
-        .next_back()
+        .rfind(|s| {
+            !s.is_empty()
+                && !s.contains("{{")
+                && !s.starts_with("tenant-")
+                && !["api", "admin", "legacy", "internal"].contains(s)
+                && !(s.starts_with('v') && s[1..].chars().all(|c| c.is_ascii_digit()))
+        })
         .unwrap_or("root");
     let action = match method {
         "GET" | "HEAD" | "OPTIONS" => "read",
