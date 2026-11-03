@@ -535,6 +535,183 @@ pub fn p23_coverage(
     })
 }
 
+fn resolve_project_root(root: &str) -> Result<std::path::PathBuf, String> {
+    let p = std::path::Path::new(root);
+    if !p.is_absolute() {
+        return Err("project root must be an absolute path".into());
+    }
+    let resolved = p
+        .canonicalize()
+        .map_err(|_| "project root does not exist".to_string())?;
+    if !resolved.is_dir() {
+        return Err("project root must be a directory".into());
+    }
+    Ok(resolved)
+}
+
+/// Previews a patch for failing cases of a completed session; nothing is written.
+#[tauri::command]
+pub fn p23_patch_preview(
+    id: String,
+    assessment: Assessment,
+    project_root: String,
+    test_ids: Vec<String>,
+    edits: Vec<adversarial::FileEdit>,
+    state: tauri::State<'_, AppState>,
+) -> Result<adversarial::PatchProposal, String> {
+    let (_, report) = session_inputs(&state.database_path, &id, &assessment)?;
+    let report = report.ok_or("run the assessment to completion before remediation")?;
+    let failing = adversarial::failed_cases(&report);
+    if test_ids.iter().any(|t| !failing.contains(t)) {
+        return Err("a patch may only target cases that failed in this session".into());
+    }
+    let mut rules: Vec<String> = report
+        .findings
+        .iter()
+        .filter(|f| test_ids.contains(&f.test_id))
+        .map(|f| f.rule.clone())
+        .collect();
+    rules.sort();
+    rules.dedup();
+    let proposal = adversarial::preview_patch(
+        &resolve_project_root(&project_root)?,
+        test_ids,
+        rules,
+        edits,
+    )?;
+    with_database(&state, |d| {
+        AdversarialStore::new(d).save_patch_preview(
+            &id,
+            &proposal.id,
+            &proposal.preview_sha256,
+            &serde_json::to_value(&proposal).map_err(|e| e.to_string())?,
+            adversarial::now_ms(),
+        )
+    })?;
+    Ok(proposal)
+}
+
+/// Applies a previously previewed patch with a recorded human approval, runs the project's
+/// tests, re-executes the targeted cases and records the evidence-derived verdict.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn p23_patch_apply_verify(
+    id: String,
+    assessment: Assessment,
+    approval: Approval,
+    project_root: String,
+    patch_id: String,
+    patch_approval: adversarial::PatchApproval,
+    test_command: Vec<String>,
+    state: tauri::State<'_, AppState>,
+) -> Result<adversarial::RemediationOutcome, String> {
+    let path = state.database_path.clone();
+    let (registration, flag) = Registration::new(&id)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let _registration = registration;
+        let root = resolve_project_root(&project_root)?;
+        let (plan, report) = session_inputs(&path, &id, &assessment)?;
+        let report = report.ok_or("run the assessment to completion before remediation")?;
+        let db = Database::open(&path).map_err(|e| e.to_string())?;
+        let store = AdversarialStore::new(&db);
+        let (status, proposal) = store
+            .patch_proposal(&id, &patch_id)?
+            .ok_or("patch preview not found")?;
+        if status != "previewed" {
+            return Err(format!("patch is already {status}; preview a new patch"));
+        }
+        let proposal: adversarial::PatchProposal =
+            serde_json::from_value(proposal).map_err(|e| e.to_string())?;
+        // Validates the approval and drift before any write; nothing is recorded as applied
+        // unless the files were actually changed.
+        adversarial::apply_patch(&root, &proposal, &patch_approval)?;
+        store.mark_patch_applied(
+            &id,
+            &patch_id,
+            &proposal.preview_sha256,
+            &serde_json::to_value(&patch_approval).map_err(|e| e.to_string())?,
+            adversarial::now_ms(),
+        )?;
+        store.event(
+            &id,
+            "remediate",
+            &format!(
+                "{patch_id} applied with approval by {}",
+                patch_approval.approved_by.trim()
+            ),
+            adversarial::now_ms(),
+        )?;
+        let finish = |result: Result<adversarial::RemediationOutcome, String>| {
+            match &result {
+                Ok(o) => {
+                    let value = serde_json::to_value(o).map_err(|e| e.to_string())?;
+                    store.finish_patch(
+                        &id,
+                        &patch_id,
+                        Some(&o.verdict),
+                        Some(&value),
+                        None,
+                        adversarial::now_ms(),
+                    )?;
+                    store.event(
+                        &id,
+                        "remediate",
+                        &format!(
+                            "{patch_id} verdict {} (accepted: {})",
+                            o.verdict, o.accepted
+                        ),
+                        adversarial::now_ms(),
+                    )?;
+                }
+                Err(e) => {
+                    store.finish_patch(
+                        &id,
+                        &patch_id,
+                        None,
+                        None,
+                        Some(e),
+                        adversarial::now_ms(),
+                    )?;
+                }
+            }
+            result
+        };
+        let tests = if test_command.is_empty() {
+            None
+        } else {
+            match adversarial::run_project_tests(
+                &root,
+                &test_command,
+                std::time::Duration::from_secs(300),
+            ) {
+                Ok(t) => Some(t),
+                Err(e) => return finish(Err(e)),
+            }
+        };
+        finish(adversarial::verify_remediation(
+            &assessment,
+            &plan,
+            &approval,
+            &report,
+            &proposal,
+            &patch_approval,
+            tests,
+            &format!("{id}-fix-{}", adversarial::now_ms()),
+            flag,
+        ))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub fn p23_remediations(
+    id: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<Vec<Value>, String> {
+    with_database(&state, |d| AdversarialStore::new(d).remediations(&id))
+}
+
 /// Merges untrusted local-model suggestions as unverified hypotheses; nothing is executed.
 #[tauri::command]
 pub fn p23_model_hypotheses(
