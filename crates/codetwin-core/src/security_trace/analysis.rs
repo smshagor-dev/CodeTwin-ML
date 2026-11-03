@@ -829,8 +829,12 @@ pub(crate) fn route_middleware(
             push(t, line);
         }
     }
-    for n in route_start.saturating_sub(1)..route_end.min(lines.len()) {
-        let l = &lines[n];
+    let route_lines = lines
+        .iter()
+        .enumerate()
+        .take(route_end.min(lines.len()))
+        .skip(route_start.saturating_sub(1));
+    for (n, l) in route_lines {
         for t in middleware_args(l) {
             push(t, n + 1);
         }
@@ -866,8 +870,12 @@ pub(crate) fn route_middleware(
     }
     if let (Some(h), Some(hl)) = (handler, handler_lines) {
         let sig_end = (h.start_line + 3).min(h.end_line).min(hl.len());
-        for n in h.start_line.saturating_sub(1)..sig_end {
-            let l = &hl[n];
+        for (n, l) in hl
+            .iter()
+            .enumerate()
+            .take(sig_end)
+            .skip(h.start_line.saturating_sub(1))
+        {
             let mut rest = l.as_str();
             while let Some(i) = rest.find("Depends(") {
                 let after = &rest[i + 8..];

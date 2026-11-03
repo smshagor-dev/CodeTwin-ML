@@ -227,6 +227,64 @@ impl<'a> AdversarialStore<'a> {
         }
         Ok(())
     }
+    /// Appends one remediation audit event (approval, a written file with its hashes,
+    /// rollback, tests, verdict or failure). The trail is append-only.
+    #[allow(clippy::too_many_arguments)]
+    pub fn audit(
+        &self,
+        session_id: &str,
+        patch_id: &str,
+        preview_sha256: &str,
+        event: &str,
+        actor: Option<&str>,
+        file: Option<(&str, &str, &str)>,
+        detail: Option<&str>,
+        now: u64,
+    ) -> Result<(), String> {
+        self.0
+            .connection()
+            .execute(
+                "INSERT INTO security_remediation_audit (session_id, patch_id, preview_sha256, event, actor, file_path, before_sha256, after_sha256, detail, created_ms)                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                params![
+                    session_id,
+                    patch_id,
+                    preview_sha256,
+                    event,
+                    actor,
+                    file.map(|f| f.0),
+                    file.map(|f| f.1),
+                    file.map(|f| f.2),
+                    detail.map(|d| d.chars().take(2000).collect::<String>()),
+                    now
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+    pub fn audit_trail(&self, session_id: &str, patch_id: &str) -> Result<Vec<Value>, String> {
+        let mut q = self
+            .0
+            .connection()
+            .prepare(
+                "SELECT event, actor, file_path, before_sha256, after_sha256, detail, created_ms, preview_sha256                  FROM security_remediation_audit WHERE session_id=?1 AND patch_id=?2 ORDER BY id LIMIT 500",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = q
+            .query_map(params![session_id, patch_id], |r| {
+                Ok(serde_json::json!({
+                    "event": r.get::<_, String>(0)?,
+                    "actor": r.get::<_, Option<String>>(1)?,
+                    "file_path": r.get::<_, Option<String>>(2)?,
+                    "before_sha256": r.get::<_, Option<String>>(3)?,
+                    "after_sha256": r.get::<_, Option<String>>(4)?,
+                    "detail": r.get::<_, Option<String>>(5)?,
+                    "created_ms": r.get::<_, u64>(6)?,
+                    "preview_sha256": r.get::<_, String>(7)?,
+                }))
+            })
+            .map_err(|e| e.to_string())?;
+        rows.collect::<Result<_, _>>().map_err(|e| e.to_string())
+    }
     pub fn remediations(&self, session_id: &str) -> Result<Vec<Value>, String> {
         let mut q=self.0.connection().prepare("SELECT patch_id,status,created_ms,updated_ms,preview_sha256,proposal_json,approval_json,outcome_json,verdict,error FROM adversarial_remediations WHERE session_id=?1 ORDER BY updated_ms DESC,patch_id LIMIT 100").map_err(|e|e.to_string())?;
         let rows = q
