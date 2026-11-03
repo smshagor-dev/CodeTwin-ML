@@ -293,6 +293,9 @@ fn run(
                 result.response_status = Some(response.status);
                 result.response_sha256 = Some(hash(&response.body));
                 let allowed = (200..300).contains(&response.status);
+                // Business-rule refusals: invalid request/state, payment or plan required
+                // (402), or quota/rate exhausted (429). State readback still decides findings.
+                let rule_refusal = [400, 402, 409, 422, 429].contains(&response.status);
                 let denied = [401, 403].contains(&response.status)
                     || ([
                         "skip_prerequisites",
@@ -300,9 +303,8 @@ fn run(
                         "invalid_state_transition",
                     ]
                     .contains(&test.kind.as_str())
-                        && [400, 409, 422].contains(&response.status));
-                let replay_rejected =
-                    test.kind == "duplicate_replay" && [400, 409, 422].contains(&response.status);
+                        && rule_refusal);
+                let replay_rejected = test.kind == "duplicate_replay" && rule_refusal;
                 result.status = if (test.expected_allowed && (allowed || replay_rejected))
                     || (!test.expected_allowed && denied)
                 {

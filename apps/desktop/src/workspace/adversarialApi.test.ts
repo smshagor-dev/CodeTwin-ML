@@ -63,6 +63,33 @@ describe("P2 owner contract boundary", () => {
     ).toThrow();
     expect(() => parseContract(" ".repeat(262145))).toThrow();
   });
+  it("accepts SaaS field comparisons and rejects malformed invariant predicates", () => {
+    const withInvariant = (must: unknown) =>
+      JSON.stringify({
+        ...contract,
+        workflows: [
+          {
+            id: "subscription",
+            invariants: [
+              {
+                id: "seats_within_limit",
+                when: { pointer: "/seats_used", operator: "gt", value: 0 },
+                must,
+              },
+            ],
+          },
+        ],
+      });
+    expect(() =>
+      parseContract(withInvariant({ pointer: "/seats_used", operator: "lte_field", value: "/seat_limit" })),
+    ).not.toThrow();
+    expect(() =>
+      parseContract(withInvariant({ pointer: "/seats_used", operator: "lte_field", value: 3 })),
+    ).toThrow(/compare against a state field/);
+    expect(() =>
+      parseContract(withInvariant({ pointer: "/seats_used", operator: "below", value: 3 })),
+    ).toThrow(/unsupported operator/);
+  });
   it("binds execution to the selected session and expiring digest without silently approving mutations", async () => {
     const parsed = parseContract(JSON.stringify(contract));
     await adversarialApi.run("p2-one", parsed, "reviewed-digest", false);
