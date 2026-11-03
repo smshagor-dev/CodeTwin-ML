@@ -656,7 +656,13 @@ impl Walk<'_, '_> {
                 if !found.is_empty() {
                     covered = last + 1;
                 }
+                // A generic ORM-style call (`.save(`) that resolves to a project function is
+                // traced into instead of being counted as a data operation itself.
+                let project_call = out.iter().any(|e| e.line == i + 1 && e.callee.is_some());
                 for (op, table, rule, base, label) in found {
+                    if rule == "data_access_call" && project_call {
+                        continue;
+                    }
                     self.seq += 1;
                     let mutating = matches!(op.as_str(), "UPDATE" | "INSERT" | "DELETE");
                     let fname = node.name.to_ascii_lowercase();

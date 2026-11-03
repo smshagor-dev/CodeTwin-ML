@@ -593,3 +593,119 @@ fn typescript_go_and_rust_cross_file_edges() {
         t.hypotheses
     );
 }
+
+#[test]
+fn remediation_audit_trail_is_append_only_and_ordered() {
+    let db = Database::open_in_memory().unwrap();
+    let store = crate::adversarial_store::AdversarialStore::new(&db);
+    let digest = "c".repeat(64);
+    store
+        .audit(
+            "p2-1",
+            "patch-1",
+            &digest,
+            "approved",
+            Some("owner"),
+            None,
+            Some("approved digest"),
+            1,
+        )
+        .unwrap();
+    store
+        .audit(
+            "p2-1",
+            "patch-1",
+            &digest,
+            "file_written",
+            Some("owner"),
+            Some(("a.py", &"a".repeat(64), &"b".repeat(64))),
+            None,
+            2,
+        )
+        .unwrap();
+    store
+        .audit(
+            "p2-1",
+            "patch-1",
+            &digest,
+            "verdict",
+            Some("owner"),
+            None,
+            Some("fixed (accepted: true)"),
+            3,
+        )
+        .unwrap();
+    assert!(
+        store
+            .audit("p2-1", "patch-1", &digest, "tampered", None, None, None, 4)
+            .is_err(),
+        "unknown events are rejected"
+    );
+    let trail = store.audit_trail("p2-1", "patch-1").unwrap();
+    let events: Vec<&str> = trail.iter().map(|e| e["event"].as_str().unwrap()).collect();
+    assert_eq!(events, ["approved", "file_written", "verdict"]);
+    assert_eq!(trail[1]["file_path"], "a.py");
+    assert!(store.audit_trail("p2-1", "other").unwrap().is_empty());
+}
+
+/// Representative multi-file benchmark: 80 routes, each routed through a controller,
+/// service and repository in separate files (240 files). Prints timings; asserts that a
+/// no-change refresh re-parses nothing and a one-file change re-parses one file.
+#[test]
+fn benchmark_layered_project_is_incremental() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("bench");
+    let mut routes = String::from("from router import Router\n");
+    for i in 0..80 {
+        routes.push_str(&format!("from controllers.c{i} import controller{i}\n"));
+    }
+    routes.push_str("app = Router()\n");
+    for i in 0..80 {
+        routes.push_str(&format!(
+            "\n\n@app.post(\"/r{i}\")\ndef route{i}(ctx):\n    return controller{i}.handle(ctx)\n"
+        ));
+        let write = |rel: String, text: String| {
+            let p = root.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, text).unwrap();
+        };
+        write(format!("controllers/c{i}.py"), format!("from services.s{i} import Service{i}\n\n\nclass Controller{i}:\n    def __init__(self, service: Service{i}):\n        self.service = service\n\n    def handle(self, ctx):\n        return self.service.run(ctx[\"case\"])\n\n\ncontroller{i} = Controller{i}(Service{i}(None))\n"));
+        write(format!("services/s{i}.py"), format!("from repositories.r{i} import Repo{i}\n\n\nclass Service{i}:\n    def __init__(self, repo: Repo{i}):\n        self.repo = repo\n\n    def run(self, case):\n        return self.repo.save(case)\n"));
+        write(format!("repositories/r{i}.py"), format!("class Repo{i}:\n    def save(self, case):\n        return db.execute(\"UPDATE items{i} SET n = n + 1 WHERE id = ?\", (case,))\n"));
+    }
+    std::fs::write(root.join("app.py"), routes).unwrap();
+    std::fs::write(
+        root.join("router.py"),
+        "class Router:\n    def post(self, path):\n        return lambda f: f\n",
+    )
+    .unwrap();
+    let clock = std::time::Instant::now();
+    let p = index_root(dir, root);
+    let first = clock.elapsed();
+    let svc = SecurityTraceService::new(&p.db);
+    let clock = std::time::Instant::now();
+    let again = svc.refresh(&p.project, &AtomicBool::new(false)).unwrap();
+    let noop = clock.elapsed();
+    assert_eq!(again.stats["files_parsed"], 0);
+    let clock = std::time::Instant::now();
+    let all = traces(&p);
+    let tracing = clock.elapsed();
+    assert_eq!(all.traces.len(), 80);
+    assert!(
+        all.traces
+            .iter()
+            .all(|t| t.nodes.len() == 4 && t.data_operations.len() == 1),
+        "every route reaches its repository"
+    );
+    std::fs::write(p.root.join("services/s7.py"), "from repositories.r7 import Repo7\n\n\nclass Service7:\n    def __init__(self, repo: Repo7):\n        self.repo = repo\n\n    def run(self, case):\n        if case is None:\n            return None\n        return self.repo.save(case)\n").unwrap();
+    ProjectIndexService::new(&p.db)
+        .index_project(&p.root)
+        .unwrap();
+    let clock = std::time::Instant::now();
+    let changed = svc.refresh(&p.project, &AtomicBool::new(false)).unwrap();
+    let incremental = clock.elapsed();
+    assert_eq!(changed.stats["files_parsed"], 1);
+    println!(
+        "p24 benchmark (243 files): index+refresh {first:?}, no-change refresh {noop:?}, trace 80 routes {tracing:?}, one-file refresh {incremental:?}"
+    );
+}
