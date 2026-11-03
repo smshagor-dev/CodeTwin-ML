@@ -3,7 +3,7 @@
 //! project definitions it might reach as candidates) and is never followed as if resolved.
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use reference_indexer::facts::{FileFacts, Receiver, TypeFact};
+use reference_indexer::facts::{BindingFact, ContainerBindingFact, FileFacts, Receiver, TypeFact};
 use serde::{Deserialize, Serialize};
 
 use crate::deterministic_id;
@@ -93,7 +93,15 @@ struct Resolver<'a> {
     types: HashMap<String, Vec<(usize, usize)>>,
     /// Resolved JS/TS imports already in the index: (source file, specifier) -> target file.
     indexed_imports: &'a HashMap<(String, String), String>,
+    models: &'a BTreeSet<String>,
+    /// Container registrations: (file index, binding).
+    container: Vec<(usize, &'a ContainerBindingFact)>,
+    /// Service providers listed in `bootstrap/providers.php` or `config/app.php`.
+    registered_providers: BTreeSet<String>,
 }
+
+/// Calls whose result types are inferred through at most this many nested call results.
+const MAX_RESULT_DEPTH: usize = 3;
 
 #[derive(Clone)]
 struct Target {
@@ -425,6 +433,9 @@ impl<'a> Resolver<'a> {
         let at = defs[0];
         let t = self.type_fact(at);
         if matches!(t.kind.as_str(), "interface" | "trait") {
+            if let Some(bound) = self.container_dispatch(at, how, method) {
+                return bound;
+            }
             let mut impls: Vec<String> = self
                 .types
                 .values()
@@ -467,6 +478,123 @@ impl<'a> Resolver<'a> {
             // A project type without this method: inherited from a framework base.
             None => Outcome::External,
         }
+    }
+
+    /// Interface dispatch through the framework container: a binding in a registered
+    /// provider names the implementation the container injects. Bindings in providers that
+    /// are not registered are only candidates; conflicting bindings are never followed.
+    fn container_dispatch(&self, at: (usize, usize), how: &str, method: &str) -> Option<Outcome> {
+        let name = &self.type_fact(at).name;
+        let mut found: BTreeMap<String, (bool, String, String)> = BTreeMap::new();
+        for (fi, b) in &self.container {
+            if &b.abstract_type != name
+                || !self
+                    .resolve_type(*fi, &b.abstract_type)
+                    .is_some_and(|(d, _, _)| d.contains(&at))
+            {
+                continue;
+            }
+            let Some((concrete, _, "resolved")) = self.resolve_type(*fi, &b.concrete_type) else {
+                continue;
+            };
+            let Some(symbol) = concrete
+                .first()
+                .filter(|_| concrete.len() == 1)
+                .and_then(|d| self.method_on(*d, method, 0))
+            else {
+                continue;
+            };
+            let provider = self.files[*fi]
+                .facts
+                .types
+                .iter()
+                .filter(|t| t.start_line <= b.line && t.end_line >= b.line)
+                .min_by_key(|t| t.end_line - t.start_line)
+                .map(|t| t.name.clone())
+                .unwrap_or_default();
+            let registered = self.registered_providers.contains(&provider);
+            found.entry(symbol).or_insert((
+                registered,
+                b.how.clone(),
+                format!("{}:{}", self.files[*fi].path, b.line),
+            ));
+        }
+        match found.len() {
+            0 => None,
+            1 => {
+                let (symbol, (registered, bind, location)) = found.into_iter().next()?;
+                Some(if registered {
+                    Self::edge(
+                        symbol,
+                        "resolved",
+                        format!("{how}+container_{bind}@{location}"),
+                        0.85,
+                    )
+                } else {
+                    Self::edge(
+                        symbol,
+                        "candidate",
+                        format!("{how}+unregistered_provider_{bind}@{location}"),
+                        0.55,
+                    )
+                })
+            }
+            _ => Some(Outcome::Unresolved(
+                format!("conflicting_container_bindings_{name}"),
+                found.keys().map(|s| self.label(s)).collect(),
+            )),
+        }
+    }
+
+    /// The type of a variable binding visible at `call_line` in `caller`: a typed parameter,
+    /// a local instance, or a call result typed by its callee's declared return type.
+    /// Returns (file whose imports resolve the type, type name, provenance, status, confidence).
+    fn binding_type(
+        &self,
+        caller: &FnNode,
+        file: usize,
+        var: &str,
+        call_line: usize,
+        depth: usize,
+    ) -> Option<(usize, String, String, &'static str, f64)> {
+        let b: &BindingFact = self.files[file].facts.bindings.iter().rev().find(|b| {
+            b.name == var && !b.top_level && b.line >= caller.start_line && b.line <= call_line
+        })?;
+        if b.how != "call_result" {
+            return Some((
+                file,
+                b.type_name.clone(),
+                format!("local_{}", b.how),
+                "resolved",
+                if b.how == "param" { 0.9 } else { 0.85 },
+            ));
+        }
+        if depth >= MAX_RESULT_DEPTH {
+            return None;
+        }
+        let (l, c) = b.from_call?;
+        let call = self.files[file]
+            .facts
+            .calls
+            .iter()
+            .find(|x| x.line == l && x.column == c)?;
+        let Outcome::Edge(target) = self.resolve_at(caller, file, call, depth + 1) else {
+            return None;
+        };
+        let callee = self.nodes.get(&target.symbol)?;
+        let ci = *self.by_id.get(callee.file_id.as_str())?;
+        let ret = self.files[ci]
+            .facts
+            .returns
+            .iter()
+            .find(|r| r.name == callee.name && r.owner == callee.owner)?;
+        Some((
+            ci,
+            ret.type_name.clone(),
+            format!("return_type_of_{}", callee.label),
+            target.status,
+            target.confidence * 0.9,
+        ))
     }
 
     fn by_type_name(
@@ -523,11 +651,33 @@ impl<'a> Resolver<'a> {
         None
     }
 
+    /// An edge reached through a candidate step can be no stronger than a candidate.
+    fn cap(outcome: Outcome, status: &'static str) -> Outcome {
+        match outcome {
+            Outcome::Edge(mut t) if status == "candidate" && t.status == "resolved" => {
+                t.status = "candidate";
+                t.confidence = t.confidence.min(0.55);
+                Outcome::Edge(t)
+            }
+            other => other,
+        }
+    }
+
     fn resolve(
         &self,
         caller: &FnNode,
         file: usize,
         call: &reference_indexer::facts::CallSite,
+    ) -> Outcome {
+        self.resolve_at(caller, file, call, 0)
+    }
+
+    fn resolve_at(
+        &self,
+        caller: &FnNode,
+        file: usize,
+        call: &reference_indexer::facts::CallSite,
+        depth: usize,
     ) -> Outcome {
         let facts = &self.files[file].facts;
         let language = self.files[file].language.as_str();
@@ -649,20 +799,20 @@ impl<'a> Resolver<'a> {
                 _ => Outcome::External,
             },
             Receiver::Name(var) => {
-                // A local instance created earlier in this function.
-                if let Some(b) = facts.bindings.iter().rev().find(|b| {
+                // A typed parameter, a local instance, or a call result typed by its callee.
+                if let Some((ctx, ty, how, status, confidence)) =
+                    self.binding_type(caller, file, var, call.line, depth)
+                {
+                    return Self::cap(self.by_type_name(ctx, &ty, &how, name, confidence), status);
+                }
+                if facts.bindings.iter().any(|b| {
                     &b.name == var
                         && !b.top_level
+                        && b.how == "call_result"
                         && b.line >= caller.start_line
                         && b.line <= call.line
                 }) {
-                    return self.by_type_name(
-                        file,
-                        &b.type_name,
-                        &format!("local_{}", b.how),
-                        name,
-                        0.85,
-                    );
+                    return self.untyped(name, &format!("untyped_call_result_{var}"));
                 }
                 if let Some(import) = facts.imports.iter().find(|i| &i.alias == var) {
                     let member = if import.member.is_empty() || import.member == "default" {
@@ -718,8 +868,55 @@ impl<'a> Resolver<'a> {
                 }
                 self.untyped(name, &format!("untyped_receiver_{var}"))
             }
+            // Laravel policy auto-discovery: `Gate::authorize('view', $order)` with `$order`
+            // typed `Order` runs `OrderPolicy::view`. A naming convention that an explicit
+            // `Gate::policy()` registration could override, so never more than a candidate.
+            Receiver::Gate(subject) => {
+                let Some((ctx, ty, how, _, confidence)) =
+                    self.binding_type(caller, file, subject, call.line, depth)
+                else {
+                    return self.untyped(name, &format!("policy_subject_untyped_{subject}"));
+                };
+                let Some((defs, _, "resolved")) = self.resolve_type(ctx, &ty) else {
+                    return self.untyped(name, &format!("policy_subject_untyped_{subject}"));
+                };
+                let model = self.type_fact(defs[0]).name.clone();
+                let policy = format!("{model}Policy");
+                let policies: Vec<_> = self
+                    .types
+                    .get(&policy)
+                    .into_iter()
+                    .flatten()
+                    .copied()
+                    .filter(|(f, _)| self.files[*f].language == "PHP")
+                    .collect();
+                match policies.as_slice() {
+                    [p] => match self.method_on(*p, name, 0) {
+                        Some(symbol) => Self::edge(
+                            symbol,
+                            "candidate",
+                            format!("{how}+laravel_policy_convention_{policy}"),
+                            confidence.min(0.7),
+                        ),
+                        None => Outcome::Unresolved(
+                            format!("policy_without_ability_{policy}"),
+                            Vec::new(),
+                        ),
+                    },
+                    [] => Outcome::Unresolved(format!("no_policy_for_{model}"), Vec::new()),
+                    _ => Outcome::Unresolved(format!("ambiguous_policy_{policy}"), Vec::new()),
+                }
+            }
             // Unknown expression receiver: only a lead when the project defines the method.
-            Receiver::Chain => self.untyped(name, "expression_receiver"),
+            Receiver::Chain => {
+                // A chain started from a framework facade or an ORM model is a query builder.
+                if let Some(root) = &call.chain_root {
+                    if self.models.contains(root) || self.resolve_type(file, root).is_none() {
+                        return Outcome::External;
+                    }
+                }
+                self.untyped(name, "expression_receiver")
+            }
             Receiver::Dynamic => Outcome::Unresolved(
                 if name == "<dynamic>" {
                     "dynamic_method_name".into()
@@ -841,6 +1038,19 @@ pub(crate) fn build(
         method_names,
         types,
         indexed_imports,
+        models: &models,
+        container: files
+            .iter()
+            .enumerate()
+            .flat_map(|(i, f)| f.facts.container_bindings.iter().map(move |b| (i, b)))
+            .collect(),
+        registered_providers: files
+            .iter()
+            .filter(|f| {
+                f.path.ends_with("bootstrap/providers.php") || f.path.ends_with("config/app.php")
+            })
+            .flat_map(|f| f.facts.class_refs.iter().cloned())
+            .collect(),
     };
     let mut edges: BTreeMap<String, Vec<CallEdge>> = BTreeMap::new();
     let mut stats = GraphStats {

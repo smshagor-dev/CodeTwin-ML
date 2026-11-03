@@ -7,7 +7,7 @@ use tree_sitter::{Language, Node, Parser};
 
 use crate::ReferenceIndexError;
 
-pub const FACTS_VERSION: &str = "p24-facts-2";
+pub const FACTS_VERSION: &str = "p25-facts-2";
 const MAX_DEPTH: usize = 512;
 const MAX_CALLS: usize = 20_000;
 const MAX_EVIDENCE: usize = 160;
@@ -24,6 +24,33 @@ pub struct FileFacts {
     pub bindings: Vec<BindingFact>,
     pub calls: Vec<CallSite>,
     pub truncated: bool,
+    /// Declared return types of functions and methods.
+    #[serde(default)]
+    pub returns: Vec<ReturnFact>,
+    /// Dependency-injection container registrations (`$this->app->bind(A::class, B::class)`).
+    #[serde(default)]
+    pub container_bindings: Vec<ContainerBindingFact>,
+    /// Types referenced as `X::class` (e.g. the provider list in `bootstrap/providers.php`).
+    #[serde(default)]
+    pub class_refs: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReturnFact {
+    /// Owning type for methods; `None` for free functions.
+    pub owner: Option<String>,
+    pub name: String,
+    pub type_name: String,
+    pub line: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContainerBindingFact {
+    pub abstract_type: String,
+    pub concrete_type: String,
+    /// bind | singleton | scoped | bindIf | singletonIf | scopedIf
+    pub how: String,
+    pub line: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -71,11 +98,15 @@ pub struct MethodFact {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BindingFact {
     pub name: String,
+    /// Empty for `call_result` bindings, whose type is the callee's declared return type.
     pub type_name: String,
-    /// new | call
+    /// new | call | param | call_result
     pub how: String,
     pub line: usize,
     pub top_level: bool,
+    /// (line, column) of the call whose result is bound, for `call_result`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_call: Option<(usize, usize)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -98,6 +129,9 @@ pub enum Receiver {
     Chain,
     /// callee or method name is computed at runtime
     Dynamic,
+    /// Laravel authorization check on a subject variable (`Gate::authorize('view', $order)`,
+    /// `$this->authorize(...)`, `$user->can(...)`); the call name is the ability.
+    Gate(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -107,6 +141,9 @@ pub struct CallSite {
     pub line: usize,
     pub column: usize,
     pub evidence: String,
+    /// Type at the head of a fluent chain (`DB` in `DB::table('t')->where()->update()`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chain_root: Option<String>,
 }
 
 fn language_for(name: &str) -> Result<Language, ReferenceIndexError> {
@@ -255,7 +292,124 @@ impl<'a> Walker<'a> {
             line: line(n),
             column: n.start_position().column,
             evidence: self.evidence(n),
+            chain_root: None,
         });
+    }
+
+    /// Typed parameters become bindings scoped to the function (method injection), and a
+    /// declared return type is recorded so call results can be typed by their callee.
+    fn record_signature(&mut self, n: Node<'_>, name: &str) {
+        if !matches!(self.lang, Lang::Php | Lang::Js | Lang::Python) {
+            return;
+        }
+        const UNTYPED: [&str; 24] = [
+            "void",
+            "string",
+            "int",
+            "float",
+            "bool",
+            "array",
+            "mixed",
+            "never",
+            "null",
+            "object",
+            "callable",
+            "iterable",
+            "number",
+            "boolean",
+            "any",
+            "unknown",
+            "str",
+            "dict",
+            "list",
+            "None",
+            "false",
+            "true",
+            "Response",
+            "JsonResponse",
+        ];
+        let owner = self
+            .class_stack
+            .last()
+            .and_then(|i| self.facts.types.get(*i))
+            .map(|t| t.name.clone());
+        if let Some(rt) = n.child_by_field_name("return_type") {
+            let raw = self.text(rt);
+            let raw = raw.trim_start_matches(':').trim();
+            let raw = raw
+                .strip_prefix("Promise<")
+                .and_then(|r| r.strip_suffix('>'))
+                .unwrap_or(raw);
+            if !raw.contains(['|', '&']) && !name.is_empty() {
+                let ty = match simple_type_name(raw).as_str() {
+                    "self" | "static" => owner.clone().unwrap_or_default(),
+                    t => t.to_string(),
+                };
+                if !ty.is_empty() && !UNTYPED.contains(&ty.as_str()) {
+                    self.facts.returns.push(ReturnFact {
+                        owner: owner.clone(),
+                        name: name.to_string(),
+                        type_name: ty,
+                        line: line(n),
+                    });
+                }
+            }
+        }
+        let Some(params) = n.child_by_field_name("parameters") else {
+            return;
+        };
+        for p in self.named_children(params) {
+            let (pname, ptype) = match (self.lang, p.kind()) {
+                (Lang::Php, "simple_parameter" | "property_promotion_parameter") => (
+                    self.field_text(p, "name").unwrap_or_default(),
+                    self.field_text(p, "type").unwrap_or_default(),
+                ),
+                (Lang::Js, "required_parameter" | "optional_parameter") => (
+                    self.field_text(p, "pattern").unwrap_or_default(),
+                    self.field_text(p, "type").unwrap_or_default(),
+                ),
+                (Lang::Python, "typed_parameter" | "typed_default_parameter") => (
+                    p.named_child(0).map(|c| self.text(c)).unwrap_or_default(),
+                    self.field_text(p, "type").unwrap_or_default(),
+                ),
+                _ => continue,
+            };
+            let ptype = ptype.trim_start_matches(':').trim();
+            if ptype.contains(['|', '&']) {
+                continue;
+            }
+            let ty = simple_type_name(ptype);
+            let pname = pname.trim_start_matches('$').to_string();
+            if pname.is_empty() || ty.is_empty() || UNTYPED[..22].contains(&ty.as_str()) {
+                continue;
+            }
+            self.facts.bindings.push(BindingFact {
+                name: pname,
+                type_name: ty,
+                how: "param".into(),
+                line: line(p),
+                top_level: false,
+                from_call: None,
+            });
+        }
+    }
+
+    /// The call expression whose value an assignment binds, if the right side is one.
+    fn bound_call<'t>(&self, rhs: Node<'t>) -> Option<Node<'t>> {
+        let rhs = match rhs.kind() {
+            "await_expression" => rhs.named_child(0)?,
+            _ => rhs,
+        };
+        matches!(
+            (self.lang, rhs.kind()),
+            (
+                Lang::Php,
+                "member_call_expression"
+                    | "nullsafe_member_call_expression"
+                    | "scoped_call_expression"
+            ) | (Lang::Js, "call_expression")
+        )
+        .then_some(rhs)
     }
 
     fn named_children<'t>(&self, n: Node<'t>) -> Vec<Node<'t>> {
@@ -444,6 +598,7 @@ impl<'a> Walker<'a> {
             }
             _ => {}
         }
+        self.record_signature(n, &name);
         let is_ctor = matches!(name.as_str(), "__construct" | "constructor" | "__init__");
         if !is_ctor {
             return;
@@ -510,6 +665,18 @@ impl<'a> Walker<'a> {
         rhs: Node<'_>,
         at: usize,
     ) {
+        // `$gateway = $this->gateways->for($m)`: typed later by the callee's return type.
+        if let (Some(var), Some(call)) = (&target_var, self.bound_call(rhs)) {
+            self.facts.bindings.push(BindingFact {
+                name: var.clone(),
+                type_name: String::new(),
+                how: "call_result".into(),
+                line: at,
+                top_level: self.function_depth == 0,
+                from_call: Some((line(call), call.start_position().column)),
+            });
+            return;
+        }
         let (ty, how) = match (self.lang, rhs.kind()) {
             (Lang::Php, "object_creation_expression") => (
                 rhs.named_child(0).map(|c| self.text(c)).unwrap_or_default(),
@@ -592,8 +759,93 @@ impl<'a> Walker<'a> {
                 how: if how == "assigned_new" { "new" } else { "call" }.into(),
                 line: at,
                 top_level: self.function_depth == 0,
+                from_call: None,
             });
         }
+    }
+
+    /// Argument expressions of a PHP call, unwrapping `argument` (and named-argument) nodes.
+    fn php_args<'t>(&self, call: Node<'t>) -> Vec<Node<'t>> {
+        let Some(args) = call.child_by_field_name("arguments") else {
+            return Vec::new();
+        };
+        self.named_children(args)
+            .into_iter()
+            .map(|a| match a.kind() {
+                "argument" => a
+                    .named_child(a.named_child_count().saturating_sub(1))
+                    .unwrap_or(a),
+                _ => a,
+            })
+            .collect()
+    }
+
+    fn php_class_arg(&self, n: Node<'_>) -> Option<String> {
+        if n.kind() != "class_constant_access_expression" {
+            return None;
+        }
+        let t = self.text(n);
+        let s = simple_type_name(t.strip_suffix("::class")?);
+        (!s.is_empty()).then_some(s)
+    }
+
+    /// `$this->app->bind(Contract::class, Concrete::class)` and friends.
+    fn container_binding(&mut self, how: &str, n: Node<'_>) {
+        if !matches!(
+            how,
+            "bind" | "singleton" | "scoped" | "bindIf" | "singletonIf" | "scopedIf"
+        ) {
+            return;
+        }
+        let args = self.php_args(n);
+        if let (Some(a), Some(c)) = (
+            args.first().and_then(|x| self.php_class_arg(*x)),
+            args.get(1).and_then(|x| self.php_class_arg(*x)),
+        ) {
+            self.facts.container_bindings.push(ContainerBindingFact {
+                abstract_type: a,
+                concrete_type: c,
+                how: how.to_string(),
+                line: line(n),
+            });
+        }
+    }
+
+    /// `Gate::authorize('view', $order)`: a check of a literal ability on a subject variable.
+    fn gate_check(&mut self, n: Node<'_>) {
+        let args = self.php_args(n);
+        let ability = args
+            .first()
+            .filter(|a| a.kind() == "string")
+            .map(|a| self.text(*a).trim_matches(['\'', '"']).to_string())
+            .filter(|s| !s.is_empty() && !s.contains('$'));
+        let subject = args
+            .get(1)
+            .filter(|a| a.kind() == "variable_name")
+            .map(|a| self.text(*a).trim_start_matches('$').to_string());
+        if let (Some(ability), Some(subject)) = (ability, subject) {
+            self.push_call(Receiver::Gate(subject), ability, n);
+        }
+    }
+
+    /// The facade or model type a fluent chain starts from (`DB` for `DB::table()->...`).
+    fn php_chain_root(&self, mut o: Node<'_>) -> Option<String> {
+        for _ in 0..64 {
+            match o.kind() {
+                "member_call_expression"
+                | "nullsafe_member_call_expression"
+                | "member_access_expression"
+                | "nullsafe_member_access_expression" => o = o.child_by_field_name("object")?,
+                "scoped_call_expression" => {
+                    let s = self.field_text(o, "scope")?;
+                    return (!matches!(s.as_str(), "self" | "static" | "parent")
+                        && !s.starts_with('$'))
+                    .then(|| simple_type_name(&s));
+                }
+                _ => return None,
+            }
+        }
+        None
     }
 
     fn php(&mut self, n: Node<'_>) {
@@ -698,7 +950,47 @@ impl<'a> Walker<'a> {
                         _ => Receiver::Chain,
                     }
                 };
-                self.push_call(receiver, if dynamic { "<dynamic>".into() } else { name }, n);
+                let root = match (&receiver, n.child_by_field_name("object")) {
+                    (Receiver::Chain, Some(o)) => self.php_chain_root(o),
+                    _ => None,
+                };
+                let pushed = self.facts.calls.len();
+                self.push_call(
+                    receiver,
+                    if dynamic {
+                        "<dynamic>".into()
+                    } else {
+                        name.clone()
+                    },
+                    n,
+                );
+                // `Gate::forUser($user)->authorize('ability', $model)`.
+                let gate_chain = root.as_deref() == Some("Gate")
+                    && matches!(
+                        name.as_str(),
+                        "authorize" | "allows" | "denies" | "check" | "inspect"
+                    );
+                if self.facts.calls.len() > pushed {
+                    if let Some(c) = self.facts.calls.last_mut() {
+                        c.chain_root = root;
+                    }
+                }
+                if dynamic {
+                    return;
+                }
+                let object = n
+                    .child_by_field_name("object")
+                    .map(|o| self.text(o))
+                    .unwrap_or_default();
+                if matches!(object.as_str(), "$this->app" | "$app" | "app()") {
+                    self.container_binding(&name, n);
+                }
+                if gate_chain
+                    || (name == "authorize" && object == "$this")
+                    || matches!(name.as_str(), "can" | "cannot" | "cant")
+                {
+                    self.gate_check(n);
+                }
             }
             "scoped_call_expression" => {
                 let scope = self.field_text(n, "scope").unwrap_or_default();
@@ -713,7 +1005,31 @@ impl<'a> Walker<'a> {
                     s if s.starts_with('$') => Receiver::Dynamic,
                     s => Receiver::Type(simple_type_name(s)),
                 };
-                self.push_call(receiver, name, n);
+                self.push_call(receiver, name.clone(), n);
+                match simple_type_name(&scope).as_str() {
+                    "App" => self.container_binding(&name, n),
+                    "Gate"
+                        if matches!(
+                            name.as_str(),
+                            "authorize" | "allows" | "denies" | "check" | "inspect"
+                        ) =>
+                    {
+                        self.gate_check(n)
+                    }
+                    _ => {}
+                }
+            }
+            "class_constant_access_expression" => {
+                let t = self.text(n);
+                if let Some(class) = t.strip_suffix("::class") {
+                    let s = simple_type_name(class);
+                    if !s.is_empty()
+                        && self.facts.class_refs.len() < 4096
+                        && !self.facts.class_refs.contains(&s)
+                    {
+                        self.facts.class_refs.push(s);
+                    }
+                }
             }
             "function_call_expression" => match n.child_by_field_name("function") {
                 Some(f) if matches!(f.kind(), "name" | "qualified_name") => {
@@ -1335,5 +1651,89 @@ class CashbackService extends Base implements Claims {
         let f = extract_facts("PHP", "<?php class { function ( $this->a->b( ").unwrap();
         assert!(f.calls.len() < 10);
         assert!(extract_facts("Cobol", "x").is_err());
+    }
+
+    #[test]
+    fn php_facts_capture_injection_returns_container_and_gates() {
+        let src = r#"<?php
+namespace App\Http\Controllers;
+use App\Services\CashbackService;
+class C {
+    public function store(Request $request, string $reference, CashbackService $cashback): Order
+    {
+        $gateway = $this->gateways->for($method);
+        $gateway->charge($order);
+        Gate::authorize('view', $order);
+        $this->authorize('update', $order);
+        Gate::forUser($user)->authorize('claimCashback', $order);
+        DB::table('orders')->where('id', 1)->update(['x' => 1]);
+        return $cashback->claim($request->user(), $reference);
+    }
+    public function register(): void
+    {
+        $this->app->bind(WalletLedger::class, EloquentWalletLedger::class);
+        $this->app->singleton(\App\Contracts\PaymentGateway::class, SandboxGateway::class);
+    }
+}"#;
+        let f = extract_facts("PHP", src).unwrap();
+        let params: Vec<_> = f
+            .bindings
+            .iter()
+            .filter(|b| b.how == "param")
+            .map(|b| (b.name.as_str(), b.type_name.as_str()))
+            .collect();
+        assert_eq!(
+            params,
+            [("request", "Request"), ("cashback", "CashbackService")]
+        );
+        assert!(f.returns.iter().any(|r| r.name == "store"
+            && r.type_name == "Order"
+            && r.owner.as_deref() == Some("C")));
+        let result = f.bindings.iter().find(|b| b.how == "call_result").unwrap();
+        assert_eq!(result.name, "gateway");
+        let (l, c) = result.from_call.unwrap();
+        assert!(f
+            .calls
+            .iter()
+            .any(|x| x.line == l && x.column == c && x.name == "for"));
+        let gates: Vec<_> = f
+            .calls
+            .iter()
+            .filter_map(|x| match &x.receiver {
+                Receiver::Gate(s) => Some((x.name.as_str(), s.as_str())),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            gates,
+            [
+                ("view", "order"),
+                ("update", "order"),
+                ("claimCashback", "order")
+            ]
+        );
+        let binds: Vec<_> = f
+            .container_bindings
+            .iter()
+            .map(|b| {
+                (
+                    b.abstract_type.as_str(),
+                    b.concrete_type.as_str(),
+                    b.how.as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            binds,
+            [
+                ("WalletLedger", "EloquentWalletLedger", "bind"),
+                ("PaymentGateway", "SandboxGateway", "singleton")
+            ]
+        );
+        assert!(f.class_refs.contains(&"PaymentGateway".to_string()));
+        assert!(f
+            .calls
+            .iter()
+            .any(|x| x.name == "update" && x.chain_root.as_deref() == Some("DB")));
     }
 }

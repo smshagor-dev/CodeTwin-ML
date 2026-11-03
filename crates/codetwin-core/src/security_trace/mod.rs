@@ -3,8 +3,10 @@
 //! cached by content hash. Static results are leads (`candidate`/`potential`); runtime P2
 //! evidence is what confirms behaviour.
 mod analysis;
+mod framework;
 mod graph;
 mod plan;
+mod runtime;
 
 pub use analysis::{
     authorization_matrix, recommendation, root_causes, AuthorizationRow, DataOperation, Middleware,
@@ -13,6 +15,22 @@ pub use analysis::{
 };
 pub use graph::{CallEdge, CallGraph, FnNode, GraphStats};
 pub use plan::{PlanFile, RegressionTest, RemediationPlan};
+pub use runtime::{
+    correlate, parse_runtime_records, EdgeEvidence, ObservedEdge, ObservedOperation,
+    RuntimeCorrelation, RuntimeFrame, RuntimeQuery, RuntimeRecord, RuntimeSite,
+};
+
+/// Runtime requests joined to a project's route traces.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct RuntimeReport {
+    pub project_id: String,
+    pub records: usize,
+    /// Routes that served at least one recorded request.
+    pub routes: Vec<RuntimeCorrelation>,
+    /// `METHOD path` of recorded requests no traced route explains (at most 50).
+    pub unmatched_requests: Vec<String>,
+    pub diagnostics: Vec<String>,
+}
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Component, Path, PathBuf};
@@ -546,7 +564,16 @@ impl<'a> SecurityTraceService<'a> {
         let root = self.root(project_id)?;
         let files = self.active_files(project_id)?;
         let (graph, mut limitations) = self.graph(project_id)?;
-        let routes = self.routes(project_id)?;
+        // Framework configuration decides runtime paths and middleware outside route files.
+        let config_files: Vec<&ActiveFile> = files
+            .iter()
+            .filter(|f| framework::CONFIG_FILES.contains(&f.path.as_str()))
+            .collect();
+        let config = framework::FrameworkConfig::read(&self.sources(&root, &config_files));
+        let mut routes = self.routes(project_id)?;
+        for r in &mut routes {
+            r.path_template = config.path_for(&r.framework, &r.file, &r.path_template);
+        }
         let routes: Vec<_> = routes
             .into_iter()
             .filter(|r| {
@@ -581,7 +608,7 @@ impl<'a> SecurityTraceService<'a> {
             let handler = self.handler_for(&graph, &r);
             let mut route_limits = Vec::new();
             let route_lines = sources.get(&r.file).cloned().flatten();
-            let middleware = match &route_lines {
+            let mut middleware = match &route_lines {
                 Some(lines) => analysis::route_middleware(
                     lines,
                     r.start_line,
@@ -597,6 +624,13 @@ impl<'a> SecurityTraceService<'a> {
                     Vec::new()
                 }
             };
+            config.middleware_for(
+                &r.framework,
+                &r.file,
+                &r.path_template,
+                &mut middleware,
+                analysis::middleware_kind,
+            );
             traces.push(trace_route(
                 &ctx,
                 RouteRef {
@@ -687,6 +721,62 @@ impl<'a> SecurityTraceService<'a> {
         rows.collect::<Result<_, _>>().map_err(|e| e.to_string())
     }
 
+    /// Joins recorded runtime requests to the route traces. Each correlation carries the
+    /// indexed hash of every source file on its trace, binding the evidence to that code.
+    pub fn correlate_runtime(
+        &self,
+        project_id: &str,
+        records: &[RuntimeRecord],
+        cancel: &AtomicBool,
+    ) -> Result<RuntimeReport, String> {
+        let t = self.traces(project_id, None, TraceOptions::default(), cancel)?;
+        let files = self.active_files(project_id)?;
+        let mut routes = Vec::new();
+        let mut matched = vec![false; records.len()];
+        for trace in &t.traces {
+            let mut hashes = BTreeMap::new();
+            let paths = trace
+                .nodes
+                .iter()
+                .map(|n| n.location.as_str())
+                .chain([trace.route.location.as_str()]);
+            for path in paths {
+                let path = path.split(':').next().unwrap_or_default();
+                if let Some(f) = files.iter().find(|f| f.path == path) {
+                    hashes.insert(f.path.clone(), f.hash.clone());
+                }
+            }
+            let c = runtime::correlate(trace, records, hashes);
+            if c.requests == 0 {
+                continue;
+            }
+            for (i, r) in records.iter().enumerate() {
+                if r.method.eq_ignore_ascii_case(&trace.route.method)
+                    && r.route_uri.as_deref().map_or_else(
+                        || template_matches(&trace.route.path_template, &r.path),
+                        |u| runtime_template_eq(u, &trace.route.path_template),
+                    )
+                {
+                    matched[i] = true;
+                }
+            }
+            routes.push(c);
+        }
+        Ok(RuntimeReport {
+            project_id: project_id.into(),
+            records: records.len(),
+            routes,
+            unmatched_requests: records
+                .iter()
+                .zip(&matched)
+                .filter(|(_, m)| !**m)
+                .map(|(r, _)| format!("{} {}", r.method, r.path))
+                .take(50)
+                .collect(),
+            diagnostics: t.limitations,
+        })
+    }
+
     /// Traces the route that served one observed request (`url` may be absolute or a path).
     pub fn trace_request(
         &self,
@@ -710,6 +800,16 @@ impl<'a> SecurityTraceService<'a> {
             Some(t.traces.remove(0))
         })
     }
+}
+
+fn runtime_template_eq(a: &str, b: &str) -> bool {
+    let n = |t: &str| {
+        t.split('/')
+            .map(|s| if s.starts_with('{') { "{}" } else { s })
+            .collect::<Vec<_>>()
+            .join("/")
+    };
+    n(a) == n(b)
 }
 
 struct RouteRow {
