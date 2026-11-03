@@ -270,6 +270,51 @@ fn session_inputs(
     Ok((plan, report))
 }
 
+/// Extends each remediation with source-index evidence: browser observation, route,
+/// handler, data-operation candidates and table definitions, each with provenance.
+fn attach_evidence(db: &Database, project_id: Option<&str>, plan: &Plan, intel: &mut Intelligence) {
+    // Both sides are normalized absolute URLs from the same plan; compare their paths.
+    let path_of = |u: &str| {
+        u.split_once("://")
+            .and_then(|(_, rest)| rest.find('/').map(|i| &rest[i..]))
+            .map(|p| p.split(['?', '#']).next().unwrap_or(p).to_string())
+    };
+    for r in &mut intel.remediation {
+        let Some(record) = intel.records.iter().find(|x| x.test_id == r.test_id) else {
+            continue;
+        };
+        let sources: Vec<String> = plan
+            .routes
+            .iter()
+            .filter(|x| x.method == record.method && path_of(&x.url) == path_of(&record.route))
+            .flat_map(|x| x.sources.clone())
+            .collect();
+        match codetwin_core::evidence_trail::evidence_trail(
+            db,
+            project_id,
+            &record.method,
+            &record.route,
+            &sources,
+        ) {
+            Ok(trail) => {
+                r.evidence = trail
+                    .links
+                    .into_iter()
+                    .map(|l| adversarial::EvidenceLink {
+                        kind: l.kind,
+                        label: l.label,
+                        location: l.location,
+                        provenance: l.provenance,
+                        confidence: l.confidence,
+                    })
+                    .collect();
+                r.evidence_limitations = trail.limitations;
+            }
+            Err(e) => r.evidence_limitations = vec![format!("evidence trail unavailable: {e}")],
+        }
+    }
+}
+
 /// Registers a cancellable P2.3 worker under the session id; removed on drop.
 struct Registration(String);
 impl Registration {
@@ -337,13 +382,15 @@ pub async fn p23_verify(
             )?;
             Some(v)
         };
-        let intel = adversarial::analyze(
+        let mut intel = adversarial::analyze(
             &assessment,
             &plan,
             Some(&report),
             verification.as_ref(),
             Vec::new(),
         );
+        let project_id = store.get(&id)?.and_then(|s| s.project_id);
+        attach_evidence(&db, project_id.as_deref(), &plan, &mut intel);
         let verification = verification
             .as_ref()
             .map(serde_json::to_value)

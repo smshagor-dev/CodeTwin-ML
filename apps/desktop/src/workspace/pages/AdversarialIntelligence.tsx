@@ -13,7 +13,9 @@ import {
   type Contract,
   type CoverageReport,
   type CoverageState,
+  type EvidenceLink,
   type FileEdit,
+  type Intelligence,
   type P23View,
   type PatchProposal,
   type RemediationRecord,
@@ -64,6 +66,43 @@ export class P23Boundary extends Component<
       );
     return this.props.children;
   }
+}
+
+const TRAIL_LABEL: Record<EvidenceLink["kind"], string> = {
+  browser_action: "Browser",
+  api_route: "Route",
+  handler: "Handler",
+  data_operation: "Data operation (candidate)",
+  table_definition: "Table definition",
+};
+
+export function EvidenceTrailView({
+  remediation,
+}: {
+  remediation: Intelligence["remediation"][number];
+}) {
+  return (
+    <article className="p2-finding">
+      <h4>
+        {remediation.finding_rule} · {remediation.test_id}
+      </h4>
+      {!remediation.evidence.length && (
+        <p role="status">No source-index evidence was attached to this finding.</p>
+      )}
+      <ol>
+        {remediation.evidence.map((l, i) => (
+          <li key={`${l.kind}-${i}`}>
+            <strong>{TRAIL_LABEL[l.kind]}</strong>: {l.label}
+            {l.location ? ` · ${l.location}` : ""} · {l.provenance} · confidence{" "}
+            {Math.round(l.confidence * 100)}%
+          </li>
+        ))}
+      </ol>
+      {remediation.evidence_limitations.map((l) => (
+        <p key={l}>{l}</p>
+      ))}
+    </article>
+  );
 }
 
 const NOT_ANALYZED =
@@ -364,6 +403,12 @@ export function P23Panel({
               ))}
             </tbody>
           </table>
+          <h3>Source evidence trails</h3>
+          {!intel.remediation.length &&
+            empty("No findings to trace through the source index.")}
+          {intel.remediation.map((r) => (
+            <EvidenceTrailView key={`${r.test_id}-${r.finding_rule}`} remediation={r} />
+          ))}
           {intel.limitations.map((l) => (
             <p key={l}>{l}</p>
           ))}

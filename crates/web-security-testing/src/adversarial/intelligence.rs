@@ -126,6 +126,20 @@ pub struct Remediation {
     pub suggested_change: String,
     pub regression_test: Value,
     pub requires_human_approval: bool,
+    /// Browser -> route -> handler -> data -> table links from the source index, when a
+    /// project is linked. Filled by the desktop, which owns the index.
+    #[serde(default)]
+    pub evidence: Vec<EvidenceLink>,
+    #[serde(default)]
+    pub evidence_limitations: Vec<String>,
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct EvidenceLink {
+    pub kind: String,
+    pub label: String,
+    pub location: Option<String>,
+    pub provenance: String,
+    pub confidence: f64,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RetestOutcome {
@@ -974,6 +988,8 @@ fn remediation(a: &Assessment, plan: &Plan, records: &[TestRecord]) -> Vec<Remed
                     "rule": rule
                 }),
                 requires_human_approval: true,
+                evidence: Vec::new(),
+                evidence_limitations: Vec::new(),
             });
         }
     }

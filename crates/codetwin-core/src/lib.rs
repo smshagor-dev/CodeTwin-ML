@@ -50,6 +50,7 @@ pub mod database_analysis;
 pub mod db;
 pub mod dependency_audit;
 pub mod domain;
+pub mod evidence_trail;
 pub mod guided_security;
 pub mod identity;
 pub mod impact_analysis;
