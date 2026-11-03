@@ -614,7 +614,9 @@ pub fn explore(
                         if matches!(response.status, 301 | 302 | 303 | 307 | 308) {
                             // Chromium may follow a fulfilled redirect outside its interception
                             // callback. Record the destination and abort before handing it over.
-                            let destination = response.location.as_deref()
+                            let destination = response
+                                .location
+                                .as_deref()
                                 .and_then(|target| url.join(target).ok());
                             let mut data = json!({
                                 "url": destination.as_ref().map(|target| location(target.as_str(), &secrets)),
