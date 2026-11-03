@@ -374,6 +374,7 @@ async function run(c) {
       }
     }
   }
+  if (stopped) return;
   const bounded = queue.some((target) => !visited.has(target)) ||
     states.size >= c.max_states || requests > c.max_requests;
   emit("exploration_complete", {
@@ -392,7 +393,7 @@ lines.on("line", (line) => {
     if (message.type === "start" && !config) {
       config = message;
       run(message).catch(() => close(
-        browser && !browser.isConnected() ? "interrupted" : stopped ? "cancelled" : "failed",
+        browser ? "interrupted" : "failed",
       ));
     } else if (message.type === "response") {
       const p = pending.get(message.id);

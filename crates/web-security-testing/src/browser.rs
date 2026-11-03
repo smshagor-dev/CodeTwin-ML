@@ -611,7 +611,24 @@ pub fn explore(
                         None,
                         &[],
                     ) {
-                        if !response.truncated {
+                        if matches!(response.status, 301 | 302 | 303 | 307 | 308) {
+                            // Chromium may follow a fulfilled redirect outside its interception
+                            // callback. Record the destination and abort before handing it over.
+                            let destination = response.location.as_deref()
+                                .and_then(|target| url.join(target).ok());
+                            let mut data = json!({
+                                "url": destination.as_ref().map(|target| location(target.as_str(), &secrets)),
+                                "redirected_from": location(url.as_str(), &secrets),
+                                "reason": "browser redirect blocked by scoped transport"
+                            });
+                            sanitize_evidence(&mut data, std::slice::from_ref(&redaction_identity));
+                            on_event(&BrowserEvent {
+                                timestamp_ms: now(),
+                                kind: "blocked".into(),
+                                data,
+                            })?;
+                            reply["reason"] = json!("browser redirect blocked by scoped transport");
+                        } else if !response.truncated {
                             let headers: BTreeMap<_, _> = response
                                 .headers
                                 .iter()
@@ -691,6 +708,7 @@ pub fn explore(
                     }
                     Some("cancelled") => {
                         report.status = "cancelled".into();
+                        report.cleaned_up = data["cleaned_up"] == true;
                         break;
                     }
                     Some("failed") => {
@@ -725,6 +743,17 @@ pub fn explore(
         std::thread::sleep(Duration::from_millis(30));
     }
     drop(child);
+    // The reader can receive the final acknowledgement after the child exits.
+    let drain_deadline = Instant::now() + Duration::from_secs(1);
+    while let Some(remaining) = drain_deadline.checked_duration_since(Instant::now()) {
+        match receiver.recv_timeout(remaining) {
+            Ok(Ok(value)) if value["type"] == "health" && value["cleaned_up"] == true => {
+                report.cleaned_up = true;
+            }
+            Ok(_) => {}
+            Err(_) => break,
+        }
+    }
     if std::fs::remove_dir_all(&profile.0).is_err() {
         report.cleaned_up = false;
     }

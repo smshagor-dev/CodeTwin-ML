@@ -151,7 +151,14 @@ fn autonomous_chromium_discovers_spa_routes_and_persists_redacted_events() {
     assert!(report.states.iter().any(|s| s["spa_route"]
         .as_str()
         .is_some_and(|r| r.contains("checkout"))));
-    let events = store.events("p22-browser-test", 0).unwrap();
+    let mut events = Vec::new();
+    let mut cursor = 0;
+    loop {
+        let page = store.events("p22-browser-test", cursor).unwrap();
+        let Some(last) = page.last() else { break };
+        cursor = last.seq;
+        events.extend(page);
+    }
     assert!(events.iter().any(|e| e.kind == "blocked"
         && e.data["url"]
             .as_str()
@@ -364,7 +371,22 @@ fn browser_cancellation_and_real_browser_disconnect_are_truthful() {
     } else {
         root().join("node_modules/playwright-core")
     };
-    std::fs::write(&wrapper,format!("const p=require({});const launch=p.chromium.launch.bind(p.chromium);p.chromium.launch=async options=>{{const browser=await launch(options);const makeContext=browser.newContext.bind(browser);browser.newContext=async settings=>{{const context=await makeContext(settings);context.once(\"page\",()=>setTimeout(()=>browser.close(),300));return context;}};return browser;}};require({});",serde_json::to_string(&package.to_string_lossy()).unwrap(),serde_json::to_string(&engine.to_string_lossy()).unwrap())).unwrap();
+    let engine_source = std::fs::read_to_string(engine).unwrap();
+    let package_path = serde_json::to_string(&package.to_string_lossy()).unwrap();
+    let running = r#"emit("health", { status: "running", cleaned_up: false });"#;
+    assert!(engine_source.contains(running));
+    let instrumented = engine_source
+        .replacen(
+            r#"require("playwright-core")"#,
+            &format!("require({package_path})"),
+            1,
+        )
+        .replacen(
+            running,
+            &format!("{running}\n  setTimeout(() => browser.close(), 300);"),
+            1,
+        );
+    std::fs::write(&wrapper, instrumented).unwrap();
     let mut rt = runtime();
     rt.engine = wrapper;
     let crashed = browser::explore(
