@@ -58,13 +58,22 @@ impl Project {
     fn assessment(&self) -> Assessment {
         let raw = std::fs::read_to_string(fixture().join("contract.json"))
             .unwrap()
-            .replace("http://127.0.0.1:9088", &format!("http://127.0.0.1:{}", self.port));
+            .replace(
+                "http://127.0.0.1:9088",
+                &format!("http://127.0.0.1:{}", self.port),
+            );
         serde_json::from_str(&raw).unwrap()
     }
     fn tests(&self) -> ProjectTestRun {
         run_project_tests(
             &self.root,
-            &[python().into(), "-B".into(), "-m".into(), "unittest".into(), "-q".into()],
+            &[
+                python().into(),
+                "-B".into(),
+                "-m".into(),
+                "unittest".into(),
+                "-q".into(),
+            ],
             Duration::from_secs(120),
         )
         .unwrap()
@@ -88,7 +97,8 @@ fn approval(plan: &Plan) -> Approval {
         state_changes_approved: true,
     }
 }
-const DEFECT: &str = "    # Deliberate defect: cashback is credited without checking settlement or prior credit.\n";
+const DEFECT: &str =
+    "    # Deliberate defect: cashback is credited without checking settlement or prior credit.\n";
 fn edit(replace: &str) -> Vec<FileEdit> {
     vec![FileEdit {
         path: "logic.py".into(),
@@ -103,8 +113,18 @@ const BAD: &str = "    if state[\"credits\"] > 0:\n        return 409\n";
 fn baseline(p: &Project) -> (Assessment, Plan, Report) {
     let a = p.assessment();
     let plan = prepare(&a, go()).unwrap();
-    let report = execute(&a, &plan, &approval(&plan), &format!("lab-rem-{}", p.port), go()).unwrap();
-    assert!(report.findings.iter().any(|f| f.rule == "payment_before_cashback"));
+    let report = execute(
+        &a,
+        &plan,
+        &approval(&plan),
+        &format!("lab-rem-{}", p.port),
+        go(),
+    )
+    .unwrap();
+    assert!(report
+        .findings
+        .iter()
+        .any(|f| f.rule == "payment_before_cashback"));
     assert!(report.findings.iter().any(|f| f.rule == "reward_once"));
     (a, plan, report)
 }
@@ -134,15 +154,28 @@ fn approved_correct_patch_is_verified_fixed_and_incomplete_patch_is_not() {
     let failing: Vec<String> = failed_cases(&report).into_iter().collect();
     let proposal = preview_patch(&p.root, failing.clone(), rules(&report), edit(GOOD)).unwrap();
     assert!(proposal.files[0].diff.contains("+        return 409"));
-    assert_ne!(proposal.files[0].before_sha256, proposal.files[0].after_sha256);
+    assert_ne!(
+        proposal.files[0].before_sha256,
+        proposal.files[0].after_sha256
+    );
     // Previewing writes nothing.
-    assert!(std::fs::read_to_string(p.root.join("logic.py")).unwrap().contains("Deliberate defect"));
+    assert!(std::fs::read_to_string(p.root.join("logic.py"))
+        .unwrap()
+        .contains("Deliberate defect"));
     let ok = approve(&proposal);
     apply_patch(&p.root, &proposal, &ok).unwrap();
     let tests = p.tests();
     assert!(tests.passed, "{}", tests.output_tail);
     let outcome = verify_remediation(
-        &a, &plan, &approval(&plan), &report, &proposal, &ok, Some(tests), "lab-rem-good-verify", go(),
+        &a,
+        &plan,
+        &approval(&plan),
+        &report,
+        &proposal,
+        &ok,
+        Some(tests),
+        "lab-rem-good-verify",
+        go(),
     )
     .unwrap();
     assert_eq!(outcome.verdict, "fixed", "{:#?}", outcome.cases);
@@ -162,7 +195,15 @@ fn approved_correct_patch_is_verified_fixed_and_incomplete_patch_is_not() {
     let tests = q.tests();
     assert!(tests.passed, "{}", tests.output_tail);
     let outcome = verify_remediation(
-        &a, &plan, &approval(&plan), &report, &proposal, &ok, Some(tests), "lab-rem-bad-verify", go(),
+        &a,
+        &plan,
+        &approval(&plan),
+        &report,
+        &proposal,
+        &ok,
+        Some(tests),
+        "lab-rem-bad-verify",
+        go(),
     )
     .unwrap();
     assert_eq!(outcome.verdict, "not_fixed", "{:#?}", outcome.cases);
@@ -196,7 +237,10 @@ fn patch_application_fails_closed() {
     // Files changed after the preview: refuse to apply.
     std::fs::write(
         p.root.join("logic.py"),
-        format!("{}\n# drift\n", String::from_utf8(original.clone()).unwrap()),
+        format!(
+            "{}\n# drift\n",
+            String::from_utf8(original.clone()).unwrap()
+        ),
     )
     .unwrap();
     assert!(apply_patch(&p.root, &proposal, &approve(&proposal))
@@ -205,13 +249,33 @@ fn patch_application_fails_closed() {
     std::fs::write(p.root.join("logic.py"), &original).unwrap();
 
     // Paths stay inside the project; ambiguous or missing search text is rejected.
-    for path in ["../server.py", "/etc/passwd", "C:\\Windows\\win.ini", "missing.py"] {
-        let e = vec![FileEdit { path: path.into(), find: "x".into(), replace: "y".into() }];
-        assert!(preview_patch(&p.root, failing.clone(), vec![], e).is_err(), "{path}");
+    for path in [
+        "../server.py",
+        "/etc/passwd",
+        "C:\\Windows\\win.ini",
+        "missing.py",
+    ] {
+        let e = vec![FileEdit {
+            path: path.into(),
+            find: "x".into(),
+            replace: "y".into(),
+        }];
+        assert!(
+            preview_patch(&p.root, failing.clone(), vec![], e).is_err(),
+            "{path}"
+        );
     }
-    let absent = vec![FileEdit { path: "logic.py".into(), find: "not present".into(), replace: "y".into() }];
+    let absent = vec![FileEdit {
+        path: "logic.py".into(),
+        find: "not present".into(),
+        replace: "y".into(),
+    }];
     assert!(preview_patch(&p.root, failing.clone(), vec![], absent).is_err());
-    let repeated = vec![FileEdit { path: "logic.py".into(), find: "state".into(), replace: "s".into() }];
+    let repeated = vec![FileEdit {
+        path: "logic.py".into(),
+        find: "state".into(),
+        replace: "s".into(),
+    }];
     assert!(preview_patch(&p.root, failing.clone(), vec![], repeated).is_err());
 
     // A patch may not claim cases that did not fail.
@@ -224,7 +288,15 @@ fn patch_application_fails_closed() {
         .clone();
     let stray = preview_patch(&p.root, vec![passing], vec![], edit(GOOD)).unwrap();
     assert!(verify_remediation(
-        &a, &plan, &approval(&plan), &report, &stray, &approve(&stray), None, "lab-rem-stray", go(),
+        &a,
+        &plan,
+        &approval(&plan),
+        &report,
+        &stray,
+        &approve(&stray),
+        None,
+        "lab-rem-stray",
+        go(),
     )
     .is_err());
 
@@ -243,9 +315,20 @@ fn patch_application_fails_closed() {
     let tests = p.tests();
     assert!(!tests.passed);
     let outcome = verify_remediation(
-        &a, &plan, &approval(&plan), &report, &proposal, &ok, Some(tests), "lab-rem-breaks", go(),
+        &a,
+        &plan,
+        &approval(&plan),
+        &report,
+        &proposal,
+        &ok,
+        Some(tests),
+        "lab-rem-breaks",
+        go(),
     )
     .unwrap();
     assert!(!outcome.accepted, "{outcome:#?}");
-    assert!(outcome.reasons.iter().any(|r| r.contains("project tests failed")));
+    assert!(outcome
+        .reasons
+        .iter()
+        .any(|r| r.contains("project tests failed")));
 }

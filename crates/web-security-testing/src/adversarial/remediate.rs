@@ -80,10 +80,11 @@ fn confined(root: &Path, rel: &str) -> Result<PathBuf, String> {
     if rel.is_empty()
         || rel.len() > 512
         || p.is_absolute()
-        || p.components()
-            .any(|c| !matches!(c, Component::Normal(_)))
+        || p.components().any(|c| !matches!(c, Component::Normal(_)))
     {
-        return Err(format!("patch path '{rel}' must be a relative path inside the project"));
+        return Err(format!(
+            "patch path '{rel}' must be a relative path inside the project"
+        ));
     }
     let root = root
         .canonicalize()
@@ -115,7 +116,11 @@ fn simple_diff(path: &str, before: &str, after: &str) -> String {
         .zip(a[prefix..].iter().rev())
         .take_while(|(x, y)| x == y)
         .count();
-    let mut out = format!("--- a/{path}\n+++ b/{path}\n@@ -{} +{} @@\n", prefix + 1, prefix + 1);
+    let mut out = format!(
+        "--- a/{path}\n+++ b/{path}\n@@ -{} +{} @@\n",
+        prefix + 1,
+        prefix + 1
+    );
     for l in &b[prefix..b.len() - suffix] {
         out.push_str(&format!("-{l}\n"));
     }
@@ -187,7 +192,10 @@ pub fn preview_patch(
     if test_ids.is_empty() || test_ids.len() > 200 {
         return Err("a patch must target 1-200 failing P2.3 cases".into());
     }
-    let files: Vec<FilePreview> = compute(root, &edits)?.into_iter().map(|(_, f, _)| f).collect();
+    let files: Vec<FilePreview> = compute(root, &edits)?
+        .into_iter()
+        .map(|(_, f, _)| f)
+        .collect();
     if files.iter().all(|f| f.before_sha256 == f.after_sha256) {
         return Err("the patch does not change any file".into());
     }
@@ -224,7 +232,10 @@ pub fn apply_patch(
     }
     let mut backups = Vec::new();
     for (full, _, _) in &computed {
-        backups.push((full.clone(), std::fs::read(full).map_err(|e| e.to_string())?));
+        backups.push((
+            full.clone(),
+            std::fs::read(full).map_err(|e| e.to_string())?,
+        ));
     }
     for (i, (full, _, after)) in computed.iter().enumerate() {
         if let Err(e) = std::fs::write(full, after) {
@@ -251,7 +262,11 @@ pub fn revert_patch(applied: &AppliedPatch) -> Result<(), String> {
 }
 
 /// Runs the project's own test command (no shell) inside the root, bounded in time and output.
-pub fn run_project_tests(root: &Path, command: &[String], timeout: Duration) -> Result<ProjectTestRun, String> {
+pub fn run_project_tests(
+    root: &Path,
+    command: &[String],
+    timeout: Duration,
+) -> Result<ProjectTestRun, String> {
     let (program, args) = command.split_first().ok_or("test command is empty")?;
     if command.len() > 32 || command.iter().any(|a| a.len() > 512 || a.contains('\0')) {
         return Err("test command exceeds bounds".into());
@@ -266,8 +281,14 @@ pub fn run_project_tests(root: &Path, command: &[String], timeout: Duration) -> 
         .spawn()
         .map_err(|e| format!("test command could not start: {e}"))?;
     let mut streams: Vec<_> = [
-        child.stdout.take().map(|s| Box::new(s) as Box<dyn std::io::Read + Send>),
-        child.stderr.take().map(|s| Box::new(s) as Box<dyn std::io::Read + Send>),
+        child
+            .stdout
+            .take()
+            .map(|s| Box::new(s) as Box<dyn std::io::Read + Send>),
+        child
+            .stderr
+            .take()
+            .map(|s| Box::new(s) as Box<dyn std::io::Read + Send>),
     ]
     .into_iter()
     .flatten()
@@ -295,7 +316,14 @@ pub fn run_project_tests(root: &Path, command: &[String], timeout: Duration) -> 
         output.extend(h.join().unwrap_or_default());
     }
     let text = String::from_utf8_lossy(&output);
-    let tail: String = text.chars().rev().take(4000).collect::<Vec<_>>().into_iter().rev().collect();
+    let tail: String = text
+        .chars()
+        .rev()
+        .take(4000)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
     Ok(ProjectTestRun {
         command: command.to_vec(),
         exit_code: status.and_then(|s| s.code()),

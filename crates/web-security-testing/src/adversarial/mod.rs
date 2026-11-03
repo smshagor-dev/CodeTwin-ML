@@ -420,10 +420,6 @@ mod executor;
 mod intelligence;
 mod planner;
 mod remediate;
-pub use remediate::{
-    apply_patch, preview_patch, revert_patch, run_project_tests, verify_remediation, AppliedPatch,
-    FileEdit, FilePreview, PatchApproval, PatchProposal, ProjectTestRun, RemediationOutcome,
-};
 pub use concurrency::{run_concurrency, ConcurrencyResult, ConcurrencyRound, ConcurrencySpec};
 pub use coverage::{
     adopt_proposals, coverage, CoverageCell, CoverageReport, PermissionCoverage, ProposedPolicy,
@@ -433,6 +429,10 @@ pub use discovery::prepare;
 pub use executor::{execute, execute_selected, execute_with_progress};
 pub use intelligence::*;
 use planner::build_tests;
+pub use remediate::{
+    apply_patch, preview_patch, revert_patch, run_project_tests, verify_remediation, AppliedPatch,
+    FileEdit, FilePreview, PatchApproval, PatchProposal, ProjectTestRun, RemediationOutcome,
+};
 
 #[cfg(test)]
 mod predicate_tests {
