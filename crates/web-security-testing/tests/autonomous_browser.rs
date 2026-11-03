@@ -408,8 +408,9 @@ fn browser_cancellation_and_real_browser_disconnect_are_truthful() {
     .unwrap();
     assert_eq!(crashed.status, "interrupted", "browser health: {health:?}");
     assert!(crashed.cleaned_up);
+    // Verify restart against the normal commerce page, not the cancellation fixture.
     let restarted = browser::explore(
-        &config(&a),
+        &config(&contract(server.1)),
         &runtime(),
         AuthContext::default(),
         "p22-manual-restart",
