@@ -3,7 +3,7 @@ use codetwin_core::adversarial_store::AdversarialEvent;
 use codetwin_core::{
     adversarial_store::{AdversarialSession, AdversarialSessionSummary, AdversarialStore},
     security_trace::{
-        ProjectTraces, RemediationPlan, SecurityTraceService, TraceOptions, TraceRun,
+        ProjectTraces, RemediationPlan, RuntimeReport, SecurityTraceService, TraceOptions, TraceRun,
     },
     Database,
 };
@@ -997,6 +997,93 @@ pub async fn p24_remediation_plan(
             .find(|t| Some(format!("{} {}", t.route.method, t.route.path_template)) == cause.route)
             .ok_or("the finding's route has no source trace")?;
         SecurityTraceService::new(&db).remediation_plan(&project_id, cause, trace)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// P2.5 assurance view of a P2 session: the coverage ledger over the linked project's
+/// source inventory and, when the owner names one, the application's own runtime trace
+/// (a `.jsonl` file inside the indexed project root).
+#[derive(Serialize)]
+pub struct P25Assurance {
+    pub ledger: adversarial::CoverageLedger,
+    pub runtime: Option<RuntimeReport>,
+    pub runtime_diagnostics: Vec<String>,
+    pub limitations: Vec<String>,
+}
+
+#[tauri::command]
+pub async fn p25_assurance(
+    id: String,
+    assessment: Assessment,
+    runtime_trace: Option<String>,
+    state: tauri::State<'_, AppState>,
+) -> Result<P25Assurance, String> {
+    let path = state.database_path.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let (plan, report) = session_inputs(&path, &id, &assessment)?;
+        let db = Database::open(&path).map_err(|e| e.to_string())?;
+        let cancel = AtomicBool::new(false);
+        let mut limitations = Vec::new();
+        let (source, runtime, runtime_diagnostics) = match assessment.project_id.as_deref() {
+            Some(project) => {
+                let svc = SecurityTraceService::new(&db);
+                let all = svc.traces(project, None, TraceOptions::default(), &cancel)?;
+                limitations.extend(all.limitations);
+                match runtime_trace.as_deref().filter(|p| !p.trim().is_empty()) {
+                    Some(rel) => {
+                        let (records, diagnostics) = svc.read_runtime_trace(project, rel.trim())?;
+                        let rt = svc.correlate_runtime(project, &records, &cancel)?;
+                        (all.traces, Some(rt), diagnostics)
+                    }
+                    None => (all.traces, None, Vec::new()),
+                }
+            }
+            None if runtime_trace
+                .as_deref()
+                .is_some_and(|p| !p.trim().is_empty()) =>
+            {
+                return Err("link an indexed project before reading a runtime trace".into());
+            }
+            None => {
+                limitations.push(
+                    "No source project is linked; the ledger covers contract routes only.".into(),
+                );
+                (Vec::new(), None, Vec::new())
+            }
+        };
+        if report.is_none() {
+            limitations.push("The session has no report yet; nothing counts as tested.".into());
+        }
+        let ledger = adversarial::coverage_ledger(
+            &assessment,
+            &plan,
+            report.as_ref(),
+            &source,
+            &[],
+            runtime.as_ref(),
+        );
+        AdversarialStore::new(&db).event(
+            &id,
+            "assurance",
+            &format!(
+                "coverage ledger: {} route(s), {} gap(s){}",
+                ledger.routes.len(),
+                ledger.gaps.len(),
+                runtime
+                    .as_ref()
+                    .map(|r| format!(", {} runtime request(s)", r.records))
+                    .unwrap_or_default()
+            ),
+            adversarial::now_ms(),
+        )?;
+        Ok(P25Assurance {
+            ledger,
+            runtime,
+            runtime_diagnostics,
+            limitations,
+        })
     })
     .await
     .map_err(|e| e.to_string())?

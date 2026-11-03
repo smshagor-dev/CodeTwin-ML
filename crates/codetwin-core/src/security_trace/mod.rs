@@ -721,6 +721,41 @@ impl<'a> SecurityTraceService<'a> {
         rows.collect::<Result<_, _>>().map_err(|e| e.to_string())
     }
 
+    /// Reads an owned application's runtime trace (adapter JSON lines) from inside the
+    /// indexed project root. Absolute paths, `..`, links that leave the root, other file
+    /// types and files over 32 MiB are refused.
+    pub fn read_runtime_trace(
+        &self,
+        project_id: &str,
+        relative_path: &str,
+    ) -> Result<(Vec<RuntimeRecord>, Vec<String>), String> {
+        let root = self.root(project_id)?;
+        let p = Path::new(relative_path);
+        if relative_path.is_empty()
+            || relative_path.len() > 512
+            || p.is_absolute()
+            || p.components().any(|c| !matches!(c, Component::Normal(_)))
+        {
+            return Err("the runtime trace must be a relative path inside the project".into());
+        }
+        if p.extension().and_then(|e| e.to_str()) != Some("jsonl") {
+            return Err("runtime traces are JSON lines (.jsonl)".into());
+        }
+        let full = root
+            .join(p)
+            .canonicalize()
+            .map_err(|_| "runtime trace not found".to_string())?;
+        if !full.starts_with(&root) || !full.is_file() {
+            return Err("the runtime trace escapes the project root".into());
+        }
+        if full.metadata().map_err(|e| e.to_string())?.len() > 32 * 1024 * 1024 {
+            return Err("the runtime trace exceeds 32 MiB".into());
+        }
+        let text = String::from_utf8(std::fs::read(&full).map_err(|e| e.to_string())?)
+            .map_err(|_| "the runtime trace is not UTF-8".to_string())?;
+        Ok(runtime::parse_runtime_records(&text))
+    }
+
     /// Joins recorded runtime requests to the route traces. Each correlation carries the
     /// indexed hash of every source file on its trace, binding the evidence to that code.
     pub fn correlate_runtime(

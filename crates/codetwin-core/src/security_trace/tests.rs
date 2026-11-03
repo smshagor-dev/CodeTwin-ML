@@ -726,3 +726,42 @@ fn benchmark_layered_project_is_incremental() {
         "p24 benchmark (243 files): index+refresh {first:?}, no-change refresh {noop:?}, trace 80 routes {tracing:?}, one-file refresh {incremental:?}"
     );
 }
+
+#[test]
+fn runtime_traces_are_read_only_from_inside_the_project() {
+    let p = index("layered-lab");
+    let svc = SecurityTraceService::new(&p.db);
+    let line = r#"{"version":1,"method":"POST","path":"/cashback","route_uri":"/cashback","action":null,"status":200,"started_ms":1}"#;
+    std::fs::create_dir_all(p.root.join("traces")).unwrap();
+    std::fs::write(
+        p.root.join("traces/run.jsonl"),
+        format!(
+            "{line}
+not json
+"
+        ),
+    )
+    .unwrap();
+    let (records, diagnostics) = svc
+        .read_runtime_trace(&p.project, "traces/run.jsonl")
+        .unwrap();
+    assert_eq!((records.len(), diagnostics.len()), (1, 1));
+    let outside = p.root.parent().unwrap().join("outside.jsonl");
+    std::fs::write(&outside, line).unwrap();
+    for bad in [
+        "../outside.jsonl",
+        "traces/../../outside.jsonl",
+        outside.to_str().unwrap(),
+        "app.py",
+        "",
+    ] {
+        assert!(svc.read_runtime_trace(&p.project, bad).is_err(), "{bad}");
+    }
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&outside, p.root.join("traces/link.jsonl")).unwrap();
+        assert!(svc
+            .read_runtime_trace(&p.project, "traces/link.jsonl")
+            .is_err());
+    }
+}
