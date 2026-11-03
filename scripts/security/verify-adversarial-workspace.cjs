@@ -12,6 +12,8 @@ const contract = JSON.parse(
     "utf8",
   ),
 );
+// Owner-approved concurrency ceiling so the bounded race check can be exercised.
+contract.scope.concurrency = 4;
 (async () => {
   const server = spawn(
     process.execPath,
@@ -51,7 +53,25 @@ const contract = JSON.parse(
     page.on("pageerror", (e) => errors.push(e.message));
     await page.addInitScript(() => {
       window.isTauri = true;
-      window.p2Fixture = { sessions: [], calls: [], fail: false, hold: false };
+      window.p2Fixture = {
+        sessions: [],
+        calls: [],
+        fail: false,
+        hold: false,
+        p23: {},
+        events: {},
+      };
+      const p23View = (id) =>
+        window.p2Fixture.p23[id] ??
+        (window.p2Fixture.p23[id] = {
+          intelligence: null,
+          verification: null,
+          concurrency: [],
+        });
+      const p23Event = (id, stage, message) => {
+        const list = (window.p2Fixture.events[id] ??= []);
+        list.push({ id: list.length + 1, created_ms: Date.now(), stage, message });
+      };
       window.__TAURI_INTERNALS__ = {
         invoke: async (command, args = {}) => {
           const f = window.p2Fixture;
@@ -191,6 +211,150 @@ const contract = JSON.parse(
             f.sessions.find((s) => s.id === args.id).status = "cancelled";
             return;
           }
+          if (command === "p23_intelligence")
+            return structuredClone(p23View(args.id));
+          if (command === "p23_events")
+            return (f.events[args.id] ?? []).filter((e) => e.id > args.after);
+          if (command === "p23_verify") {
+            p23Event(args.id, "verify", "independently reproducing 1 failed cases");
+            const intelligence = {
+              version: "p2.3.1",
+              generated_ms: Date.now(),
+              routes: [
+                {
+                  method: "POST",
+                  url: args.assessment.sandbox_origin + "/legacy/cashback",
+                  sources: ["source_route:lab", "javascript"],
+                  classifications: ["legacy_candidate", "possibly_undocumented"],
+                  tests: 1,
+                },
+              ],
+              authorization: {
+                nodes: [{ id: "identity:regular", kind: "identity", label: "regular" }],
+                edges: [],
+                decisions: [
+                  {
+                    test_id: "case-9",
+                    method: "GET",
+                    path: "/admin/orders",
+                    permission: "orders:read",
+                    identity_id: "regular",
+                    role: "user",
+                    tenant: "tenant-a",
+                    expected: "deny",
+                    observed: "allow",
+                    response_status: 200,
+                    category: "function_level_vertical",
+                    consistent: false,
+                  },
+                ],
+                inconsistencies: [],
+              },
+              workflows: [
+                {
+                  id: "cashback",
+                  owner_tenant: "tenant-a",
+                  actor_id: "regular",
+                  states: ["created", "settled", "rewarded"],
+                  state_oracle: "/state?case={{case_id}}",
+                  transitions: [],
+                  invariants: [
+                    {
+                      id: "payment_before_cashback",
+                      workflow_id: "cashback",
+                      description: "Cashback requires settled payment",
+                      provenance: "owner_confirmed",
+                      status: "confirmed_rule",
+                      evaluation: "violated",
+                      evidence: ["case-1"],
+                    },
+                    {
+                      id: "inferred:cashback:requires:pay",
+                      workflow_id: "cashback",
+                      description: "'cashback' should only succeed after 'pay' (inferred from workflow graph)",
+                      provenance: "inferred",
+                      status: "unconfirmed_hypothesis",
+                      evaluation: "contradicted_by_observation_needs_owner_confirmation",
+                      evidence: ["case-1"],
+                    },
+                  ],
+                },
+              ],
+              records: [
+                {
+                  test_id: "case-1",
+                  version: "p2.3.1",
+                  kind: "skip_prerequisites",
+                  method: "POST",
+                  route: args.assessment.sandbox_origin + "/legacy/cashback",
+                  workflow_id: "cashback",
+                  transition_id: "cashback",
+                  timestamp_ms: Date.now(),
+                  identity_id: "regular",
+                  role: "user",
+                  tenant: "tenant-a",
+                  permission_context: "cashback:write",
+                  expected_state: "operation denied and synthetic state unchanged",
+                  actual_state: "HTTP 200; paid predicate failed",
+                  evidence: ["response:response-digest", "state_after:after-digest"],
+                  verdict: "confirmed",
+                  confidence: "verified_backend_state",
+                  business_impact: "Synthetic wallet credited without payment",
+                  limitations: [],
+                  retest_status: "failed",
+                  rules: ["payment_before_cashback"],
+                },
+              ],
+              hypotheses: [],
+              remediation: [
+                {
+                  finding_rule: "payment_before_cashback",
+                  test_id: "case-1",
+                  trace: ["API route: POST /legacy/cashback"],
+                  root_cause: "Prerequisite for 'cashback' is not verified server-side",
+                  suggested_change: "Re-validate payment settlement before crediting",
+                  regression_test: { kind: "skip_prerequisites" },
+                  requires_human_approval: true,
+                },
+              ],
+              verdicts: { confirmed: 1 },
+              limitations: ["Bounded discovery does not prove complete coverage."],
+            };
+            Object.assign(p23View(args.id), {
+              intelligence,
+              verification: { results: [], findings: [], requests_used: 3 },
+            });
+            p23Event(args.id, "report", 'verdicts {"confirmed":1}');
+            return structuredClone(intelligence);
+          }
+          if (command === "p23_concurrency") {
+            const run = {
+              test_id: "concurrency-cashback-cashback",
+              workflow_id: args.spec.workflow_id,
+              transition_id: args.spec.transition_id,
+              workers: args.spec.workers,
+              started_ms: Date.now(),
+              finished_ms: Date.now(),
+              verdict: "confirmed",
+              requests_used: 21,
+              findings: [],
+              limitations: ["Race windows are timing dependent."],
+              rounds: [1, 2, 3].map((round) => ({
+                round,
+                accepted: args.spec.workers,
+                rejected: 0,
+                errors: 0,
+                violations: ["reward_once"],
+                status: "failed",
+                reason: null,
+                state_before_sha256: "before",
+                state_after_sha256: "after",
+              })),
+            };
+            p23View(args.id).concurrency.unshift(run);
+            p23Event(args.id, "concurrency", "verdict confirmed (21 requests)");
+            return structuredClone(run);
+          }
           return [];
         },
       };
@@ -250,6 +414,69 @@ const contract = JSON.parse(
     );
     await page.getByText("case-1 · regular · failed", { exact: false }).click();
     await page.getByText("after-digest", { exact: true }).waitFor();
+
+    // P2.3: independent reproduction, evidence-graded views and bounded concurrency.
+    await page
+      .getByRole("button", { name: "Independently reproduce & analyze" })
+      .click();
+    await page
+      .getByText('VERIFY   independently reproducing 1 failed cases', {
+        exact: false,
+      })
+      .waitFor();
+    const verify = await page.evaluate(() =>
+      window.p2Fixture.calls.filter((c) => c.command === "p23_verify").at(-1),
+    );
+    assert.equal(verify.args.approval.digest, "fixture-digest");
+    assert.equal(verify.args.approval.state_changes_approved, false);
+    const tab = (name) => page.getByRole("button", { name, exact: true }).click();
+    await tab("Verified findings");
+    await page
+      .getByRole("heading", { name: "CONFIRMED · payment_before_cashback" })
+      .waitFor();
+    await tab("Authorization graph");
+    await page.getByText("function_level_vertical", { exact: true }).waitFor();
+    await tab("Business invariants");
+    await page.getByText("unconfirmed_hypothesis", { exact: false }).waitFor();
+    await tab("Remediation & retest");
+    await page.getByText("Minimal defensive change:", { exact: false }).waitFor();
+    await tab("Evidence & impact");
+    await page.getByText("state_after:after-digest", { exact: false }).waitFor();
+    await tab("Live execution");
+    const runRace = page.getByRole("button", { name: "Run concurrency check" });
+    await page
+      .getByRole("combobox", { name: /^Workflow/ })
+      .selectOption("cashback");
+    await page
+      .getByRole("combobox", { name: /^Transition/ })
+      .selectOption("cashback");
+    // Concurrency always mutates synthetic state: blocked until explicitly approved.
+    assert(await runRace.isDisabled());
+    await page
+      .getByRole("checkbox", {
+        name: "Approve synthetic state changes for reproduction",
+        exact: false,
+      })
+      .check();
+    await runRace.click();
+    await page.getByText("Round 3: 2 accepted", { exact: false }).waitFor({
+      state: "attached",
+    });
+    const race = await page.evaluate(() =>
+      window.p2Fixture.calls.filter((c) => c.command === "p23_concurrency").at(-1),
+    );
+    assert.deepEqual(race.args.spec, {
+      workflow_id: "cashback",
+      transition_id: "cashback",
+      workers: 2,
+      rounds: 3,
+    });
+    assert.equal(race.args.approval.digest, "fixture-digest");
+    assert(
+      !(await page.locator("body").innerText()).includes(
+        "synthetic-user-secret",
+      ),
+    );
     await page.setViewportSize({ width: 390, height: 900 });
     assert(
       await page
@@ -285,7 +512,7 @@ const contract = JSON.parse(
     );
     assert.deepEqual(errors, []);
     console.log(
-      "P2 UI: real command boundary, scope approval, skipped mutations, persisted findings/state hashes, cancellation, secret-free DOM, mobile/dark layout and durable errors passed (fixture IPC).",
+      "P2 UI: real command boundary, scope approval, skipped mutations, persisted findings/state hashes, P2.3 verification/graph/invariant/remediation views, approval-gated concurrency, cancellation, secret-free DOM, mobile/dark layout and durable errors passed (fixture IPC).",
     );
   } finally {
     if (browser) await browser.close();

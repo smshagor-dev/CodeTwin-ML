@@ -109,7 +109,11 @@ fn autonomous_chromium_discovers_spa_routes_and_persists_redacted_events() {
         },
     )
     .unwrap();
-    assert_eq!(report.status, "completed");
+    assert_eq!(
+        report.status, "completed",
+        "contexts: {:#?}\nuncertainty: {:#?}",
+        report.contexts, report.uncertainty
+    );
     assert!(report.cleaned_up);
     assert!(report.pages_visited >= 2);
     for (identity, status) in [
