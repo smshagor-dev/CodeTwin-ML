@@ -1,4 +1,5 @@
 use crate::{with_database, AppState};
+use codetwin_core::adversarial_store::AdversarialEvent;
 use codetwin_core::{
     adversarial_store::{AdversarialSession, AdversarialSessionSummary, AdversarialStore},
     Database,
@@ -13,7 +14,7 @@ use std::{
     },
 };
 use web_security_testing::{
-    adversarial::{self, Approval, Assessment, Plan},
+    adversarial::{self, Approval, Assessment, ConcurrencySpec, Intelligence, Plan, Report},
     SourceEndpointSeed,
 };
 
@@ -238,4 +239,237 @@ pub fn p2_run(
         return Err("P2 worker could not be started".into());
     }
     Ok(())
+}
+
+#[derive(Serialize)]
+pub struct P23View {
+    pub intelligence: Option<Value>,
+    pub verification: Option<Value>,
+    pub concurrency: Vec<Value>,
+}
+
+fn session_inputs(
+    path: &std::path::Path,
+    id: &str,
+    assessment: &Assessment,
+) -> Result<(Plan, Option<Report>), String> {
+    let db = Database::open(path).map_err(|e| e.to_string())?;
+    let session = AdversarialStore::new(&db)
+        .get(id)?
+        .ok_or("P2 session not found")?;
+    if adversarial::assessment_digest(assessment)? != session.plan_digest {
+        return Err("owner contract does not match the prepared session".into());
+    }
+    let plan: Plan = serde_json::from_value(session.plan).map_err(|e| e.to_string())?;
+    let report = match session.report {
+        Some(r) if ["completed", "partial"].contains(&session.status.as_str()) => {
+            Some(serde_json::from_value(r).map_err(|e| e.to_string())?)
+        }
+        _ => None,
+    };
+    Ok((plan, report))
+}
+
+/// Registers a cancellable P2.3 worker under the session id; removed on drop.
+struct Registration(String);
+impl Registration {
+    fn new(id: &str) -> Result<(Self, Arc<AtomicBool>), String> {
+        let flag = Arc::new(AtomicBool::new(false));
+        let mut guard = runs().lock().map_err(|_| "P2 registry unavailable")?;
+        if guard.contains_key(id) {
+            return Err("session is already executing".into());
+        }
+        guard.insert(id.to_string(), flag.clone());
+        Ok((Self(id.to_string()), flag))
+    }
+}
+impl Drop for Registration {
+    fn drop(&mut self) {
+        if let Ok(mut g) = runs().lock() {
+            g.remove(&self.0);
+        }
+    }
+}
+
+/// Independently reproduces failed cases, then persists evidence-graded intelligence.
+#[tauri::command]
+pub async fn p23_verify(
+    id: String,
+    assessment: Assessment,
+    approval: Approval,
+    state: tauri::State<'_, AppState>,
+) -> Result<Intelligence, String> {
+    let path = state.database_path.clone();
+    let (registration, flag) = Registration::new(&id)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let _registration = registration;
+        let (plan, report) = session_inputs(&path, &id, &assessment)?;
+        let report = report.ok_or("run the assessment to completion before verification")?;
+        let db = Database::open(&path).map_err(|e| e.to_string())?;
+        let store = AdversarialStore::new(&db);
+        let failed = adversarial::failed_cases(&report);
+        let verification = if failed.is_empty() {
+            None
+        } else {
+            store.event(
+                &id,
+                "verify",
+                &format!("independently reproducing {} failed cases", failed.len()),
+                adversarial::now_ms(),
+            )?;
+            let v = adversarial::execute_selected(
+                &assessment,
+                &plan,
+                &approval,
+                &format!("{id}-verify"),
+                flag,
+                &failed,
+            )?;
+            store.event(
+                &id,
+                "verify",
+                &format!(
+                    "reproduction finished: {} findings, {} requests",
+                    v.findings.len(),
+                    v.requests_used
+                ),
+                adversarial::now_ms(),
+            )?;
+            Some(v)
+        };
+        let intel = adversarial::analyze(
+            &assessment,
+            &plan,
+            Some(&report),
+            verification.as_ref(),
+            Vec::new(),
+        );
+        let verification = verification
+            .as_ref()
+            .map(serde_json::to_value)
+            .transpose()
+            .map_err(|e| e.to_string())?;
+        store.save_intelligence(
+            &id,
+            &serde_json::to_value(&intel).map_err(|e| e.to_string())?,
+            verification.as_ref(),
+            adversarial::now_ms(),
+        )?;
+        store.event(
+            &id,
+            "report",
+            &format!(
+                "verdicts {}",
+                serde_json::to_string(&intel.verdicts).unwrap_or_default()
+            ),
+            adversarial::now_ms(),
+        )?;
+        Ok(intel)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub fn p23_intelligence(id: String, state: tauri::State<'_, AppState>) -> Result<P23View, String> {
+    with_database(&state, |d| {
+        let store = AdversarialStore::new(d);
+        let (intelligence, verification) = store
+            .intelligence(&id)?
+            .map_or((None, None), |(i, v)| (Some(i), v));
+        Ok(P23View {
+            intelligence,
+            verification,
+            concurrency: store.concurrency_runs(&id)?,
+        })
+    })
+}
+
+#[tauri::command]
+pub fn p23_events(
+    id: String,
+    after: i64,
+    state: tauri::State<'_, AppState>,
+) -> Result<Vec<AdversarialEvent>, String> {
+    with_database(&state, |d| AdversarialStore::new(d).events(&id, after))
+}
+
+#[tauri::command]
+pub async fn p23_concurrency(
+    id: String,
+    assessment: Assessment,
+    approval: Approval,
+    spec: ConcurrencySpec,
+    state: tauri::State<'_, AppState>,
+) -> Result<Value, String> {
+    let path = state.database_path.clone();
+    let (registration, flag) = Registration::new(&id)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let _registration = registration;
+        let (plan, _) = session_inputs(&path, &id, &assessment)?;
+        let db = Database::open(&path).map_err(|e| e.to_string())?;
+        let store = AdversarialStore::new(&db);
+        let run_id = format!(
+            "cc-{}-{}",
+            adversarial::now_ms(),
+            SERIAL.fetch_add(1, Ordering::SeqCst)
+        );
+        store.event(
+            &id,
+            "concurrency",
+            &format!(
+                "{run_id}: {} workers x {} rounds on {}/{}",
+                spec.workers, spec.rounds, spec.workflow_id, spec.transition_id
+            ),
+            adversarial::now_ms(),
+        )?;
+        let result =
+            adversarial::run_concurrency(&assessment, &plan, &approval, &run_id, &spec, flag)?;
+        let value = serde_json::to_value(&result).map_err(|e| e.to_string())?;
+        let verdict = value["verdict"]
+            .as_str()
+            .unwrap_or("inconclusive")
+            .to_string();
+        store.save_concurrency(&run_id, &id, &verdict, &value, adversarial::now_ms())?;
+        store.event(
+            &id,
+            "concurrency",
+            &format!(
+                "{run_id}: verdict {verdict} ({} requests)",
+                result.requests_used
+            ),
+            adversarial::now_ms(),
+        )?;
+        Ok(value)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Merges untrusted local-model suggestions as unverified hypotheses; nothing is executed.
+#[tauri::command]
+pub fn p23_model_hypotheses(
+    id: String,
+    assessment: Assessment,
+    raw: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<Value, String> {
+    let (plan, _) = session_inputs(&state.database_path, &id, &assessment)?;
+    let (accepted, rejected) = adversarial::validate_model_hypotheses(&assessment, &plan, &raw);
+    with_database(&state, |d| {
+        let store = AdversarialStore::new(d);
+        let (intel, verification) = store
+            .intelligence(&id)?
+            .ok_or("verify the session before adding hypotheses")?;
+        let mut intel: Intelligence = serde_json::from_value(intel).map_err(|e| e.to_string())?;
+        intel.hypotheses.retain(|h| h.origin != "local_model");
+        intel.hypotheses.extend(accepted.clone());
+        store.save_intelligence(
+            &id,
+            &serde_json::to_value(&intel).map_err(|e| e.to_string())?,
+            verification.as_ref(),
+            adversarial::now_ms(),
+        )?;
+        Ok(json!({"accepted": accepted.len(), "rejected": rejected}))
+    })
 }

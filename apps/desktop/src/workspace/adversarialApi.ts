@@ -68,6 +68,7 @@ export type Contract = {
     tenant_isolated: boolean;
     read_only?: boolean;
     owner_tenant?: string | null;
+    owner_identity?: string | null;
   }[];
   workflows: Workflow[];
   sandbox_origin: string;
@@ -145,6 +146,146 @@ export type Session = {
   error: string | null;
 };
 
+export type Verdict =
+  | "confirmed"
+  | "potential"
+  | "passed"
+  | "skipped"
+  | "inconclusive";
+export type TestRecord = {
+  test_id: string;
+  version: string;
+  kind: string;
+  method: string;
+  route: string;
+  workflow_id: string | null;
+  transition_id: string | null;
+  timestamp_ms: number;
+  identity_id: string;
+  role: string;
+  tenant: string;
+  permission_context: string;
+  expected_state: string;
+  actual_state: string;
+  evidence: string[];
+  verdict: Verdict;
+  confidence: string;
+  business_impact: string;
+  limitations: string[];
+  retest_status: string;
+  rules: string[];
+};
+export type AuthzDecision = {
+  test_id: string;
+  method: string;
+  path: string;
+  permission: string;
+  identity_id: string;
+  role: string;
+  tenant: string;
+  expected: "allow" | "deny";
+  observed: string | null;
+  response_status: number | null;
+  category: string;
+  consistent: boolean | null;
+};
+export type InvariantRecord = {
+  id: string;
+  workflow_id: string;
+  description: string;
+  provenance: "owner_confirmed" | "inferred";
+  status: string;
+  evaluation: string;
+  evidence: string[];
+};
+export type Intelligence = {
+  version: string;
+  generated_ms: number;
+  routes: {
+    method: string;
+    url: string;
+    sources: string[];
+    classifications: string[];
+    tests: number;
+  }[];
+  authorization: {
+    nodes: { id: string; kind: string; label: string }[];
+    edges: { from: string; to: string; relation: string }[];
+    decisions: AuthzDecision[];
+    inconsistencies: string[];
+  };
+  workflows: (Omit<Workflow, "invariants" | "state_path" | "state_pointer"> & {
+    states: string[];
+    state_oracle: string;
+    invariants: InvariantRecord[];
+  })[];
+  records: TestRecord[];
+  hypotheses: {
+    id: string;
+    origin: string;
+    kind: string;
+    statement: string;
+    route: string | null;
+    identity_id: string | null;
+    score: number;
+    status: string;
+    linked_tests: string[];
+  }[];
+  remediation: {
+    finding_rule: string;
+    test_id: string;
+    trace: string[];
+    root_cause: string;
+    suggested_change: string;
+    regression_test: unknown;
+    requires_human_approval: boolean;
+  }[];
+  verdicts: Partial<Record<Verdict, number>>;
+  limitations: string[];
+};
+export type ConcurrencyRun = {
+  test_id: string;
+  workflow_id: string;
+  transition_id: string;
+  workers: number;
+  started_ms: number;
+  finished_ms: number;
+  verdict: Verdict;
+  requests_used: number;
+  findings: Finding[];
+  limitations: string[];
+  rounds: {
+    round: number;
+    accepted: number;
+    rejected: number;
+    errors: number;
+    violations: string[];
+    status: string;
+    reason: string | null;
+    state_before_sha256: string | null;
+    state_after_sha256: string | null;
+  }[];
+};
+export type P23View = {
+  intelligence: Intelligence | null;
+  verification: Report | null;
+  concurrency: ConcurrencyRun[];
+};
+export type AdversarialEvent = {
+  id: number;
+  created_ms: number;
+  stage: string;
+  message: string;
+};
+
+function approval(digest: string, stateChanges: boolean) {
+  return {
+    digest,
+    expires_ms: Date.now() + 300000,
+    state_changes_approved: stateChanges,
+  };
+}
+
 export function parseContract(text: string): Contract {
   if (new TextEncoder().encode(text).byteLength > 262144)
     throw new Error("Test contract must be at most 256 KiB.");
@@ -211,4 +352,42 @@ export const adversarialApi = {
       },
     }),
   cancel: (id: string) => invoke<void>("p2_cancel", { id }),
+  intelligence: (id: string) => invoke<P23View>("p23_intelligence", { id }),
+  events: (id: string, after: number) =>
+    invoke<AdversarialEvent[]>("p23_events", { id, after }),
+  verify: (
+    id: string,
+    assessment: Contract,
+    digest: string,
+    stateChanges: boolean,
+  ) =>
+    invoke<Intelligence>("p23_verify", {
+      id,
+      assessment,
+      approval: approval(digest, stateChanges),
+    }),
+  concurrency: (
+    id: string,
+    assessment: Contract,
+    digest: string,
+    spec: {
+      workflow_id: string;
+      transition_id: string;
+      workers: number;
+      rounds: number;
+    },
+  ) =>
+    invoke<ConcurrencyRun>("p23_concurrency", {
+      id,
+      assessment,
+      // Concurrency always mutates synthetic state; the UI requires explicit approval first.
+      approval: approval(digest, true),
+      spec,
+    }),
+  modelHypotheses: (id: string, assessment: Contract, raw: string) =>
+    invoke<{ accepted: number; rejected: string[] }>("p23_model_hypotheses", {
+      id,
+      assessment,
+      raw,
+    }),
 };

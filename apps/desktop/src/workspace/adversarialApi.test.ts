@@ -80,4 +80,42 @@ describe("P2 owner contract boundary", () => {
     await adversarialApi.cancel("p2-one");
     expect(invoke).toHaveBeenLastCalledWith("p2_cancel", { id: "p2-one" });
   });
+  it("binds P2.3 verification, concurrency and model input to the reviewed digest", async () => {
+    const parsed = parseContract(JSON.stringify(contract));
+    await adversarialApi.verify("p2-one", parsed, "reviewed-digest", false);
+    expect(invoke).toHaveBeenLastCalledWith(
+      "p23_verify",
+      expect.objectContaining({
+        id: "p2-one",
+        approval: expect.objectContaining({
+          digest: "reviewed-digest",
+          state_changes_approved: false,
+        }),
+      }),
+    );
+    const spec = {
+      workflow_id: "cashback",
+      transition_id: "cashback",
+      workers: 4,
+      rounds: 3,
+    };
+    await adversarialApi.concurrency("p2-one", parsed, "reviewed-digest", spec);
+    expect(invoke).toHaveBeenLastCalledWith(
+      "p23_concurrency",
+      expect.objectContaining({
+        spec,
+        approval: expect.objectContaining({ digest: "reviewed-digest" }),
+      }),
+    );
+    await adversarialApi.events("p2-one", 7);
+    expect(invoke).toHaveBeenLastCalledWith("p23_events", {
+      id: "p2-one",
+      after: 7,
+    });
+    await adversarialApi.modelHypotheses("p2-one", parsed, "[]");
+    expect(invoke).toHaveBeenLastCalledWith(
+      "p23_model_hypotheses",
+      expect.objectContaining({ id: "p2-one", raw: "[]" }),
+    );
+  });
 });

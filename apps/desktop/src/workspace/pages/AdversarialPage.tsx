@@ -8,6 +8,7 @@ import {
 } from "../adversarialApi";
 import { DESKTOP_BACKEND, useWorkspace } from "../WorkspaceContext";
 import { PageHeader } from "../ui";
+import { AdversarialIntelligence } from "./AdversarialIntelligence";
 import "../adversarial.css";
 
 export function Graph({ workflow }: { workflow: Workflow }) {
@@ -456,6 +457,15 @@ export function AdversarialPage() {
               </table>
             </div>
           </section>
+          <AdversarialIntelligence
+            session={session}
+            authorized={authorized}
+            contract={
+              preparedId.current === session.id
+                ? preparedContract.current
+                : null
+            }
+          />
           <section className="p2-card">
             <h2>Verified findings</h2>
             {!report?.findings.length && (

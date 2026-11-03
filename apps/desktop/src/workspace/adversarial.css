@@ -102,4 +102,6 @@
 
 .p22-terminal{background:#07100c;color:#baf7c5;padding:1rem;height:24rem;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font:13px/1.6 ui-monospace,monospace}.p22-metrics{display:flex;flex-wrap:wrap;gap:1rem;margin:1rem 0}.p2-page small{display:block;overflow-wrap:anywhere}
 
+.p2-tabs{display:flex;flex-wrap:wrap;gap:.5rem;margin:1rem 0}.p2-tabs button[aria-pressed="true"]{outline:2px solid var(--ws-accent,#487cb8)}.p2-log{background:#07100c;color:#baf7c5;padding:1rem;max-height:24rem;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;font:13px/1.6 ui-monospace,monospace}.p2-violation td{background:rgba(196,67,48,.12)}
+
 .p2-table-scroll{overflow:auto;max-width:100%}.p2-table-scroll table{min-width:640px;width:100%}.p2-table-scroll td{overflow-wrap:anywhere;max-width:320px}.p2-graph{max-height:32rem;overflow:auto}

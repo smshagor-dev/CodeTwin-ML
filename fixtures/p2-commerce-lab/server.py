@@ -6,7 +6,100 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
 
-def serve(port=9087, fixed=False, admin_vulnerable=False, start=True):
+P23_VULNS = ("admin_open", "tenant_open", "bola_open", "unsettled_cashback", "duplicate_reward",
+              "refund_open", "approval_skip", "order_open", "race", "oracle_down")
+
+
+def p23(handler, body, path, states, lock, vulns):
+    """P2.3 workflow/authorization lab mirroring crates/web-security-testing/tests/p23_intelligence_lab.rs."""
+    import time
+    who, role, tenant = {
+        "Bearer synthetic-user-secret": ("regular", "user", "tenant-a"),
+        "Bearer synthetic-user2-secret": ("regular-2", "user", "tenant-a"),
+        "Bearer synthetic-admin-secret": ("admin", "admin", "tenant-a"),
+        "Bearer synthetic-support-secret": ("support", "privileged", "tenant-a"),
+        "Bearer synthetic-other-secret": ("other", "user", "tenant-b"),
+        "Bearer synthetic-expired-secret": ("expired", "expired", "tenant-a"),
+    }.get(handler.headers.get("Authorization"), ("anonymous", "anonymous", ""))
+    authed = role not in ("anonymous", "expired")
+    deny = lambda ok: 200 if ok else 403 if authed else 401
+    p = path.path
+    if p in ("/admin/orders", "/api/v2/admin/audit"):
+        ok = role == "admin" or (authed and "admin_open" in vulns)
+        return handler.reply(deny(ok), {"allowed": ok})
+    if p == "/tenant-a/orders":
+        return handler.reply(deny(authed and (tenant == "tenant-a" or "tenant_open" in vulns)), {"tenant": "tenant-a"})
+    if p == "/accounts/regular/profile":
+        return handler.reply(deny(authed and tenant == "tenant-a" and (who == "regular" or role == "admin" or "bola_open" in vulns)), {"owner": "regular"})
+    if p not in ("/state", "/pay", "/cashback", "/refund/request", "/refund/approve", "/refund", "/admin/reward"):
+        return None
+    if not authed:
+        return handler.reply(401, {"error": "authentication required"})
+    fresh = lambda c: states.setdefault(c, {"phase": "created", "paid": False, "credits": 0, "refunded": False,
+                                            "approved": False, "admin_count": 0, "admin_role": "none"})
+    if p == "/state":
+        if "oracle_down" in vulns:
+            return handler.reply(503, {"error": "oracle offline"})
+        case = parse_qs(path.query).get("case", [""])[0]
+        if not case or len(case) > 120:
+            return handler.reply(400, {"error": "case required"})
+        with lock:
+            return handler.reply(200, dict(fresh(case)))
+    admin_route = p.startswith("/admin/") or p == "/refund/approve"
+    role_ok = (role == "admin" or "admin_open" in vulns) if admin_route else role in ("user", "admin")
+    if tenant != "tenant-a" or body.get("tenant") != "tenant-a" or not role_ok:
+        return handler.reply(403, {"error": "forbidden"})
+    if handler.command != "POST":
+        return handler.reply(405, {})
+    case = body.get("transaction_id", "")
+    if not isinstance(case, str) or not case or len(case) > 120:
+        return handler.reply(400, {})
+
+    def eligible(s):
+        phase_ok = s["phase"] == "settled" or "unsettled_cashback" in vulns or ("duplicate_reward" in vulns and s["phase"] == "rewarded")
+        return phase_ok and (s["paid"] or "unsettled_cashback" in vulns) and (s["credits"] == 0 or "duplicate_reward" in vulns)
+    if p == "/cashback":
+        if "race" in vulns:
+            with lock:
+                ok = eligible(fresh(case))
+            if not ok:
+                return handler.reply(409, {})
+            time.sleep(0.15)  # deliberate check-then-act window
+        with lock:
+            s = fresh(case)
+            if "race" not in vulns and not eligible(s):
+                return handler.reply(409, dict(s))
+            s.update(credits=s["credits"] + 1, phase="rewarded")
+            return handler.reply(200, dict(s))
+    with lock:
+        if case not in states and len(states) >= 1000:
+            return handler.reply(429, {"error": "restart lab"})
+        s = fresh(case)
+        ph = s["phase"]
+        if p == "/pay":
+            ok = ph == "created" or "order_open" in vulns
+            ok and s.update(paid=True, phase="settled")
+        elif p == "/refund/request":
+            ok = ph == "settled" and s["paid"]
+            ok and s.update(phase="refund_requested")
+        elif p == "/refund/approve":
+            ok = ph == "refund_requested"
+            ok and s.update(approved=True, phase="refund_approved")
+        elif p == "/refund":
+            if "refund_open" in vulns:
+                ok = not s["refunded"]
+            elif "approval_skip" in vulns:
+                ok = not s["refunded"] and s["paid"] and ph in ("settled", "refund_requested", "refund_approved")
+            else:
+                ok = not s["refunded"] and ph == "refund_approved" and s["paid"] and s["approved"]
+            ok and s.update(refunded=True, phase="refunded")
+        else:
+            ok = ph == "created"
+            ok and s.update(admin_count=1, admin_role=role, phase="admin_rewarded")
+        return handler.reply(200 if ok else 409, dict(s))
+
+
+def serve(port=9087, fixed=False, admin_vulnerable=False, start=True, p23_vulns=None):
     states = {}
     lock = threading.Lock()
 
@@ -34,6 +127,8 @@ def serve(port=9087, fixed=False, admin_vulnerable=False, start=True):
             except (ValueError, UnicodeDecodeError):
                 return self.reply(400, {"error": "invalid JSON"})
             path = urlsplit(self.path)
+            if p23_vulns is not None and p23(self, body, path, states, lock, p23_vulns) is not None:
+                return
             role, tenant = {
                 "Bearer synthetic-user-secret": ("user", "tenant-a"),
                 "Bearer synthetic-admin-secret": ("admin", "tenant-a"),
@@ -116,12 +211,14 @@ def serve(port=9087, fixed=False, admin_vulnerable=False, start=True):
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
             self.wfile.write(data)
+            return True
 
     server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     server.daemon_threads = True
     if not start:
         return server
-    print(f"Synthetic P2 lab: http://127.0.0.1:{server.server_address[1]} ({'fixed' if fixed else 'vulnerable'}). Ctrl+C stops and discards all state.", flush=True)
+    mode = f"p23 vulns={sorted(p23_vulns) or 'none (secure)'}" if p23_vulns is not None else ("fixed" if fixed else "vulnerable")
+    print(f"Synthetic P2 lab: http://127.0.0.1:{server.server_address[1]} ({mode}). Ctrl+C stops and discards all state.", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
@@ -135,5 +232,10 @@ if __name__ == "__main__":
     parser.add_argument("--port", type=int, default=9087)
     parser.add_argument("--fixed", action="store_true")
     parser.add_argument("--admin-vulnerable", action="store_true")
+    parser.add_argument("--p23", action="store_true", help="serve the P2.3 contract (p23-contract.json); secure unless --vuln is given")
+    parser.add_argument("--vuln", default="", help="comma-separated P2.3 defects: " + ",".join(P23_VULNS))
     args = parser.parse_args()
-    serve(args.port, args.fixed, args.admin_vulnerable)
+    vulns = {v for v in args.vuln.split(",") if v}
+    if vulns - set(P23_VULNS):
+        parser.error(f"unknown --vuln values: {sorted(vulns - set(P23_VULNS))}")
+    serve(args.port, args.fixed, args.admin_vulnerable, p23_vulns=vulns if args.p23 else None)
