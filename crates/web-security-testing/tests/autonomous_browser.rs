@@ -341,22 +341,24 @@ fn browser_cancellation_and_real_browser_disconnect_are_truthful() {
     a.scope.target_url = format!("http://127.0.0.1:{}/slow", server.1);
     let flag = Arc::new(AtomicBool::new(false));
     let cancel = flag.clone();
-    std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(700));
-        cancel.store(true, Ordering::SeqCst);
-    });
-    let start = Instant::now();
+    let mut running_since = None;
     let report = browser::explore(
         &config(&a),
         &runtime(),
         AuthContext::default(),
         "p22-cancel-test",
         flag,
-        &mut |_| Ok(()),
+        &mut |event| {
+            if event.kind == "health" && event.data["status"] == "running" {
+                running_since = Some(Instant::now());
+                cancel.store(true, Ordering::SeqCst);
+            }
+            Ok(())
+        },
     )
     .unwrap();
     assert_eq!(report.status, "cancelled");
-    assert!(start.elapsed() < Duration::from_secs(12));
+    assert!(running_since.unwrap().elapsed() < Duration::from_secs(12));
     assert!(report.cleaned_up, "browser cleanup was not acknowledged");
     let temp = tempfile::tempdir().unwrap();
     let wrapper = temp.path().join("crash.cjs");
@@ -383,22 +385,28 @@ fn browser_cancellation_and_real_browser_disconnect_are_truthful() {
         )
         .replacen(
             running,
-            &format!("{running}\n  setTimeout(() => browser.close(), 300);"),
+            &format!("{running}\n  await browser.close();\n  return;"),
             1,
         );
     std::fs::write(&wrapper, instrumented).unwrap();
     let mut rt = runtime();
     rt.engine = wrapper;
+    let mut health = Vec::new();
     let crashed = browser::explore(
         &config(&a),
         &rt,
         AuthContext::default(),
         "p22-crash-test",
         Arc::new(AtomicBool::new(false)),
-        &mut |_| Ok(()),
+        &mut |event| {
+            if event.kind == "health" {
+                health.push(event.data.clone());
+            }
+            Ok(())
+        },
     )
     .unwrap();
-    assert_eq!(crashed.status, "interrupted");
+    assert_eq!(crashed.status, "interrupted", "browser health: {health:?}");
     assert!(crashed.cleaned_up);
     let restarted = browser::explore(
         &config(&a),
