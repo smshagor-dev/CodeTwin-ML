@@ -4,6 +4,7 @@
 //! evidence is what confirms behaviour.
 mod analysis;
 mod graph;
+mod plan;
 
 pub use analysis::{
     authorization_matrix, recommendation, root_causes, AuthorizationRow, DataOperation, Middleware,
@@ -11,6 +12,7 @@ pub use analysis::{
     SecurityCheck, SourceHypothesis, TraceNode, TraceOptions,
 };
 pub use graph::{CallEdge, CallGraph, FnNode, GraphStats};
+pub use plan::{PlanFile, RegressionTest, RemediationPlan};
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Component, Path, PathBuf};
@@ -52,6 +54,11 @@ pub struct ProjectTraces {
     pub limitations: Vec<String>,
 }
 
+/// Whether a concrete request path matches an indexed route template (`/a/{id}`, `/a/:id`).
+pub fn route_matches(template: &str, path: &str) -> bool {
+    template_matches(template, path)
+}
+
 pub fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -91,7 +98,8 @@ impl<'a> SecurityTraceService<'a> {
         Self { db }
     }
 
-    fn root(&self, project_id: &str) -> Result<PathBuf, String> {
+    /// The project root from the index record: the only trusted source for remediation.
+    pub fn root(&self, project_id: &str) -> Result<PathBuf, String> {
         let root: Option<String> = self
             .db
             .connection()

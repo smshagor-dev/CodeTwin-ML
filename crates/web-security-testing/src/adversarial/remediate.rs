@@ -43,10 +43,18 @@ pub struct PatchApproval {
     pub approved_ms: u64,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AppliedFile {
+    pub path: String,
+    pub before_sha256: String,
+    pub after_sha256: String,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AppliedPatch {
     pub patch_id: String,
     pub preview_sha256: String,
     pub applied_ms: u64,
+    /// Every written file with the hashes verified on disk after the write.
+    pub files: Vec<AppliedFile>,
     #[serde(skip)]
     backups: Vec<(PathBuf, Vec<u8>)>,
 }
@@ -237,18 +245,37 @@ pub fn apply_patch(
             std::fs::read(full).map_err(|e| e.to_string())?,
         ));
     }
-    for (i, (full, _, after)) in computed.iter().enumerate() {
+    // All-or-nothing: any failed write or post-write hash mismatch restores every file.
+    let rollback = |written: usize| {
+        for (path, original) in backups.iter().take(written) {
+            let _ = std::fs::write(path, original);
+        }
+    };
+    let mut files = Vec::new();
+    for (i, (full, preview, after)) in computed.iter().enumerate() {
         if let Err(e) = std::fs::write(full, after) {
-            for (path, original) in backups.iter().take(i) {
-                let _ = std::fs::write(path, original);
-            }
+            rollback(i + 1);
             return Err(format!("patch write failed and was rolled back: {e}"));
         }
+        let on_disk = std::fs::read(full).map(hash).unwrap_or_default();
+        if on_disk != preview.after_sha256 {
+            rollback(i + 1);
+            return Err(format!(
+                "'{}' did not match the reviewed content after writing; the patch was rolled back",
+                preview.path
+            ));
+        }
+        files.push(AppliedFile {
+            path: preview.path.clone(),
+            before_sha256: preview.before_sha256.clone(),
+            after_sha256: on_disk,
+        });
     }
     Ok(AppliedPatch {
         patch_id: proposal.id.clone(),
         preview_sha256: proposal.preview_sha256.clone(),
         applied_ms: now_ms(),
+        files,
         backups,
     })
 }
