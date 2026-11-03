@@ -242,8 +242,16 @@ fn laravel_admin_tenant_quota_and_dynamic_dispatch() {
             panic!(
                 "no orders operation: nodes {:?}, ops {:?}, edges {:?}, limitations {:?}",
                 labels(orders),
-                orders.data_operations.iter().map(|o| (&o.label, &o.location)).collect::<Vec<_>>(),
-                orders.edges.iter().map(|e| (&e.callee_label, &e.status, &e.resolution)).collect::<Vec<_>>(),
+                orders
+                    .data_operations
+                    .iter()
+                    .map(|o| (&o.label, &o.location))
+                    .collect::<Vec<_>>(),
+                orders
+                    .edges
+                    .iter()
+                    .map(|e| (&e.callee_label, &e.status, &e.resolution))
+                    .collect::<Vec<_>>(),
                 orders.limitations
             )
         });
