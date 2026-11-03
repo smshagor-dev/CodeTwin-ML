@@ -131,16 +131,17 @@ refresh 3.5 ms. Budgets: depth 10 and 200 nodes per trace, 500 routes per projec
 
 ## Known limitations
 
-- Dependency-injection containers configured at runtime (Laravel service providers, Nest
-  modules), reflection, `__call` / `__getattr`, decorators that replace functions, and
-  callbacks passed as values are not resolved. They show up as unresolved or external.
-- Return-type inference is not performed: `$x = $this->resolver->resolve(); $x->m()` stays
-  unresolved.
-- Middleware is read from route declarations, enclosing Laravel groups, decorators and
-  FastAPI `Depends`. Global middleware registered elsewhere (for example a Laravel HTTP
-  kernel or an Express `app.use`) is not attributed to routes.
-- Checks are lexical and branch-insensitive. A check inside an unrelated branch can mask a
-  gap (a false negative), and a guard expressed in an unusual form can be missed (a false
-  positive). Both are why source output is never more than `potential`.
-- The runtime lab used for end-to-end tests is Python; the Laravel fixture is analysed
-  statically only and is never executed.
+P2.5 ([runtime-aware analysis](RUNTIME_AWARE_SECURITY_P25.md)) resolves Laravel container
+bindings, typed parameters and declared return types. It also attributes Laravel
+`bootstrap/app.php`/`Kernel.php` and Next.js middleware, classifies whether each check
+controls an operation, and runs the end-to-end tests against a real Laravel/Next.js lab.
+The following remain:
+
+- Nest modules, reflection, `__call` / `__getattr`, decorators that replace functions,
+  callbacks passed as values, and contextual container bindings are not resolved. They
+  show up as unresolved or external.
+- Return-type inference uses declared return types only.
+- Express `app.use` global middleware is not attributed to routes.
+- Guard analysis is lexical and per function, without path feasibility. A guard
+  expressed in an unusual form can be missed, which is why source output is never more
+  than `potential`.
