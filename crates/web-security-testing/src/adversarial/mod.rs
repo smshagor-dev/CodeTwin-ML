@@ -491,6 +491,109 @@ pub use remediate::{
 };
 
 #[cfg(test)]
+mod policy_setup_tests {
+    use super::*;
+
+    fn lab() -> Assessment {
+        serde_json::from_str(include_str!(
+            "../../../../fixtures/p25-laravel-lab/contract.json"
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn setup_cases_create_the_object_and_always_need_state_change_approval() {
+        let a = lab();
+        let tests = build_tests(&a).unwrap();
+        let read = tests
+            .iter()
+            .find(|t| t.path == "/api/orders/{{case_id}}" && t.identity_id == "peer")
+            .unwrap();
+        assert_eq!(read.setup, ["order"]);
+        assert_eq!(read.setup_workflow_id.as_deref(), Some("commerce"));
+        assert!(
+            read.requires_mutation_approval,
+            "creating the object is a state change"
+        );
+        let approve = tests
+            .iter()
+            .find(|t| t.path.contains("/approve") && t.identity_id == "admin")
+            .unwrap();
+        // Each step brings its prerequisites, in order and once.
+        assert_eq!(approve.setup, ["order", "pay", "request_refund"]);
+        assert!(approve.expected_allowed);
+        // Policies without a setup serialize exactly as before.
+        let plain = tests
+            .iter()
+            .find(|t| t.path == "/api/admin/reports/revenue")
+            .unwrap();
+        assert!(plain.setup.is_empty() && !plain.requires_mutation_approval);
+        assert!(!serde_json::to_string(plain)
+            .unwrap()
+            .contains("setup_workflow_id"));
+    }
+
+    #[test]
+    fn invalid_setups_are_rejected() {
+        let cases: [(&str, fn(&mut Assessment)); 5] = [
+            ("unknown workflow", |a| {
+                a.authorization[0].setup.as_mut().unwrap().workflow = "nope".into()
+            }),
+            ("unknown step", |a| {
+                a.authorization[0].setup.as_mut().unwrap().steps = vec!["teleport".into()]
+            }),
+            ("no steps", |a| {
+                a.authorization[0].setup.as_mut().unwrap().steps.clear()
+            }),
+            ("unbound case", |a| {
+                a.authorization[0].path = "/api/orders/fixed".into()
+            }),
+            ("foreign tenant", |a| {
+                a.authorization[0].owner_tenant = Some("tenant-b".into())
+            }),
+        ];
+        for (name, break_it) in cases {
+            let mut a = lab();
+            break_it(&mut a);
+            assert!(assessment_digest(&a).is_err(), "{name} must be rejected");
+        }
+        assert!(assessment_digest(&lab()).is_ok());
+    }
+
+    #[test]
+    fn unapproved_state_changes_skip_setup_cases_without_sending_anything() {
+        let a = lab();
+        let plan = prepare(&a, Arc::new(AtomicBool::new(false))).unwrap();
+        let mut only = BTreeSet::new();
+        only.insert(
+            plan.tests
+                .iter()
+                .find(|t| t.setup_workflow_id.is_some() && t.method == "GET")
+                .unwrap()
+                .id
+                .clone(),
+        );
+        let approval = Approval {
+            digest: plan.digest.clone(),
+            expires_ms: now_ms() + 60_000,
+            state_changes_approved: false,
+        };
+        // Nothing listens on the contract's port: a case that tried to send would not skip.
+        let r = execute_selected(
+            &a,
+            &plan,
+            &approval,
+            "p25-unapproved",
+            Arc::new(AtomicBool::new(false)),
+            &only,
+        )
+        .unwrap();
+        assert_eq!(r.results[0].status, "skipped");
+        assert_eq!(r.requests_used, 0);
+    }
+}
+
+#[cfg(test)]
 mod predicate_tests {
     use super::*;
     #[test]
