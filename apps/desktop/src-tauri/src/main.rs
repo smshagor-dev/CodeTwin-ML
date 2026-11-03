@@ -1137,6 +1137,7 @@ fn main() {
             adversarial_commands::p23_concurrency,
             adversarial_commands::p23_model_hypotheses,
             adversarial_commands::p23_coverage,
+            adversarial_commands::p23_browser_sessions,
             adversarial_commands::p23_patch_preview,
             adversarial_commands::p23_patch_apply_verify,
             adversarial_commands::p23_remediations,

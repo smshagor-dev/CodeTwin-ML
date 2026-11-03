@@ -438,6 +438,42 @@ mod p23_tests {
     use super::*;
 
     #[test]
+    fn browser_session_choices_are_same_origin_with_observations_only() {
+        let db = Database::open_in_memory().unwrap();
+        let s = codetwin_core::autonomous_store::AutonomousStore(&db);
+        let report = |n: usize| {
+            json!({"browser": {"observations": (0..n)
+                .map(|i| json!({"auth_context_id": if i % 2 == 0 { "regular" } else { "admin" }}))
+                .collect::<Vec<_>>()}})
+        };
+        for (id, origin, obs) in [
+            ("p22-match", "http://127.0.0.1:9", 3),
+            ("p22-empty", "http://127.0.0.1:9", 0),
+            ("p22-other", "http://127.0.0.1:8", 2),
+        ] {
+            s.create(id, origin, 1).unwrap();
+            s.transition(
+                id,
+                "running",
+                "completed",
+                None,
+                Some(&report(obs)),
+                None,
+                2,
+            )
+            .unwrap();
+        }
+        let choices = browser_session_choices(&db, "http://127.0.0.1:9").unwrap();
+        assert_eq!(choices.len(), 1);
+        assert_eq!(choices[0].id, "p22-match");
+        assert_eq!(choices[0].observations, 3);
+        assert_eq!(choices[0].identities, vec!["admin", "regular"]);
+        assert!(browser_session_choices(&db, "http://127.0.0.1:7")
+            .unwrap()
+            .is_empty());
+    }
+
+    #[test]
     fn p23_view_always_serializes_every_section() {
         let db = Database::open_in_memory().unwrap();
         let store = AdversarialStore::new(&db);
@@ -757,6 +793,69 @@ pub fn p23_remediations(
     state: tauri::State<'_, AppState>,
 ) -> Result<Vec<Value>, String> {
     with_database(&state, |d| AdversarialStore::new(d).remediations(&id))
+}
+
+#[derive(Serialize)]
+pub struct BrowserSessionChoice {
+    pub id: String,
+    pub status: String,
+    pub created_ms: u64,
+    pub observations: usize,
+    pub identities: Vec<String>,
+}
+
+/// P2.2 browser sessions usable as coverage evidence for this P2 session: same origin and
+/// carrying per-identity observations. Only summaries are returned.
+fn browser_session_choices(
+    db: &Database,
+    origin: &str,
+) -> Result<Vec<BrowserSessionChoice>, String> {
+    let mut out = Vec::new();
+    let store = codetwin_core::autonomous_store::AutonomousStore(db);
+    // list() returns summaries without reports; load full records for same-origin sessions.
+    for summary in store.list()? {
+        if summary.target_origin != origin {
+            continue;
+        }
+        let Some(s) = store.get(&summary.id)? else {
+            continue;
+        };
+        let observations = s
+            .report
+            .as_ref()
+            .and_then(|r| r["browser"]["observations"].as_array().cloned())
+            .unwrap_or_default();
+        let mut identities: Vec<String> = observations
+            .iter()
+            .filter_map(|o| o["auth_context_id"].as_str().map(str::to_string))
+            .collect();
+        identities.sort();
+        identities.dedup();
+        if observations.is_empty() {
+            continue;
+        }
+        out.push(BrowserSessionChoice {
+            id: s.id,
+            status: s.status,
+            created_ms: s.created_ms,
+            observations: observations.len(),
+            identities,
+        });
+    }
+    Ok(out)
+}
+
+#[tauri::command]
+pub fn p23_browser_sessions(
+    id: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<Vec<BrowserSessionChoice>, String> {
+    with_database(&state, |d| {
+        let session = AdversarialStore::new(d)
+            .get(&id)?
+            .ok_or("P2 session not found")?;
+        browser_session_choices(d, &session.target_origin)
+    })
 }
 
 /// Merges untrusted local-model suggestions as unverified hypotheses; nothing is executed.

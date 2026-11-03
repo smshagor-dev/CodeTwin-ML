@@ -969,6 +969,37 @@ export function normalizeRemediations(raw: unknown): RemediationRecord[] {
   );
 }
 
+export type BrowserSessionChoice = {
+  id: string;
+  status: string;
+  created_ms: number;
+  observations: number;
+  identities: string[];
+};
+export function normalizeBrowserSessions(raw: unknown): BrowserSessionChoice[] {
+  return list(
+    raw,
+    "browser sessions",
+    (x, at) => {
+      const s = obj(x, at);
+      const id = str(s.id, `${at}.id`);
+      if (!/^p22-[A-Za-z0-9-]+$/.test(id))
+        throw new P23ShapeError(`${at}.id`, "not a P2.2 browser session id");
+      const observations = num(s.observations, `${at}.observations`);
+      if (observations < 1)
+        throw new P23ShapeError(`${at}.observations`, "a selectable session must carry observations");
+      return {
+        id,
+        status: str(s.status, `${at}.status`),
+        created_ms: num(s.created_ms, `${at}.created_ms`),
+        observations,
+        identities: strings(s.identities, `${at}.identities`),
+      };
+    },
+    true,
+  );
+}
+
 /** Adds owner-confirmed policies without overwriting an existing route policy. */
 export function adoptPolicies(contract: Contract, confirmed: RoutePolicy[]): Contract {
   const has = (p: RoutePolicy) =>
@@ -1097,6 +1128,8 @@ export const adversarialApi = {
       approval: approval(digest, true),
       spec,
     }).then((r) => normalizeConcurrencyRun(r)),
+  browserSessions: (id: string) =>
+    invoke<unknown>("p23_browser_sessions", { id }).then(normalizeBrowserSessions),
   coverage: (id: string, assessment: Contract, browserSession: string | null) =>
     invoke<unknown>("p23_coverage", {
       id,
