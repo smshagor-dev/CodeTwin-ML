@@ -325,6 +325,7 @@ pub fn coverage(
                 read_only: true,
                 owner_tenant: None,
                 owner_identity: None,
+                setup: None,
             },
             basis,
             status: "requires_owner_confirmation".into(),

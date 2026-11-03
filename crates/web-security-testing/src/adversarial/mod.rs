@@ -49,6 +49,16 @@ pub struct RoutePolicy {
     /// Object-level owner: other non-admin identities must be denied even within the tenant.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner_identity: Option<String>,
+    /// Synthetic object the route acts on, created by the workflow's owning actor before
+    /// each identity's request, so authorization is judged on a real object (not a 404)
+    /// and forbidden requests are checked against the state oracle.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub setup: Option<PolicySetup>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PolicySetup {
+    pub workflow: String,
+    pub steps: Vec<String>,
 }
 pub const SUPPORTED_ROLES: [&str; 6] = [
     "anonymous",
@@ -164,6 +174,9 @@ pub struct TestCase {
     pub setup: Vec<String>,
     pub repeat: usize,
     pub requires_mutation_approval: bool,
+    /// Authorization case whose `setup` steps come from this workflow (see `PolicySetup`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub setup_workflow_id: Option<String>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Plan {
@@ -379,6 +392,30 @@ fn validate(a: &Assessment) -> Result<ScopePolicy, String> {
         }
         if r.read_only && !["GET", "HEAD", "OPTIONS"].contains(&r.method.as_str()) {
             return Err("read-only authorization contracts require safe HTTP methods".into());
+        }
+        if let Some(s) = &r.setup {
+            let w = a
+                .workflows
+                .iter()
+                .find(|w| w.id == s.workflow)
+                .ok_or("authorization setup names an unknown workflow")?;
+            if s.steps.is_empty()
+                || s.steps.len() > 8
+                || s.steps
+                    .iter()
+                    .any(|step| !w.transitions.iter().any(|t| &t.id == step))
+            {
+                return Err(
+                    "authorization setup steps must be 1-8 transitions of its workflow".into(),
+                );
+            }
+            if !r.path.contains("{{case_id}}")
+                || (r.tenant_isolated && r.owner_tenant.as_ref() != Some(&w.owner_tenant))
+            {
+                return Err(
+                    "authorization setup must bind the case and its workflow's owner tenant".into(),
+                );
+            }
         }
         assert_path(&policy, &r.path)?;
         if !["GET", "HEAD", "OPTIONS", "POST", "PUT", "PATCH", "DELETE"]

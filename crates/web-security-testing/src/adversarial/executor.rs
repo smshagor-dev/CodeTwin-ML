@@ -160,9 +160,12 @@ fn run(
             cancelled.clone(),
         );
         let case_id = format!("{session_id}-{}", test.id);
+        // Authorization cases with an object setup borrow the workflow's actor, state oracle
+        // and invariants, but have no transition of their own.
         let workflow = test
             .workflow_id
             .as_ref()
+            .or(test.setup_workflow_id.as_ref())
             .and_then(|id| a.workflows.iter().find(|w| &w.id == id));
         let actor = workflow.and_then(|w| a.identities.iter().find(|i| i.id == w.actor_id));
         let oracle = ScopedRequester::new(
@@ -337,14 +340,18 @@ fn run(
                         }
                         Ok(after) => {
                             result.state_after_sha256 = Some(hash(after.to_string()));
-                            if test.kind == "cross_route_access"
+                            if (test.kind == "cross_route_access"
+                                || (test.kind == "authorization_matrix"
+                                    && test.setup_workflow_id.is_some()))
                                 && !test.expected_allowed
                                 && before.as_ref() != Some(&after)
                             {
                                 result.status = "failed".into();
                                 findings.push(Finding{id:hash(format!("{session_id}:{}:unauthorized-state",test.id)),rule:"unauthorized_state_change".into(),test_id:test.id.clone(),timestamp_ms,confidence:"verified_backend_state".into(),impact:"A forbidden identity changed synthetic backend state".into(),expected:"Forbidden requests must leave backend state unchanged".into(),actual:"Independent state readback changed after the forbidden request".into()});
                             }
-                            if let Some(pointer) = &w.state_pointer {
+                            if let (Some(pointer), Some(_)) =
+                                (&w.state_pointer, &test.transition_id)
+                            {
                                 let transition = w
                                     .transitions
                                     .iter()
