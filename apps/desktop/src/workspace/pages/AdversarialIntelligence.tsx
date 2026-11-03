@@ -13,7 +13,11 @@ import {
   type Contract,
   type CoverageReport,
   type CoverageState,
+  type FileEdit,
   type P23View,
+  type PatchProposal,
+  type RemediationRecord,
+  type RemediationVerdict,
   type Report,
   type RoutePolicy,
   type Session,
@@ -73,6 +77,7 @@ export function P23Panel({
   report,
   controls,
   coverageSlot,
+  remediationSlot,
 }: {
   view: P23ViewName;
   data: P23View | null;
@@ -81,6 +86,7 @@ export function P23Panel({
   report: Report | null;
   controls?: ReactNode;
   coverageSlot?: ReactNode;
+  remediationSlot?: ReactNode;
 }) {
   if (loadError)
     return (
@@ -364,13 +370,19 @@ export function P23Panel({
         </div>
       );
     case "Remediation & retest":
-      if (!intel) return empty();
+      if (!intel)
+        return (
+          <>
+            {empty()}
+            {remediationSlot}
+          </>
+        );
       return (
         <div>
           <p>
             Suggestions are derived from verified evidence and require human
-            approval. A fix counts only after an independent retest passes:
-            prepare and run a new session against the patched sandbox.
+            approval. A fix counts only after the targeted cases are re-run and
+            pass.
           </p>
           {!intel.remediation.length && empty("No verified findings to remediate.")}
           {intel.remediation.map((r) => (
@@ -398,6 +410,7 @@ export function P23Panel({
               </details>
             </article>
           ))}
+          {remediationSlot}
         </div>
       );
   }
@@ -612,6 +625,230 @@ function CoverageSection({
           the contract
         </button>
       )}
+    </div>
+  );
+}
+
+const VERDICT_TEXT: Record<RemediationVerdict, string> = {
+  fixed: "FIXED — retest of every targeted case passed",
+  not_fixed: "NOT FIXED — the retest still reproduces the violation",
+  inconclusive: "INCONCLUSIVE — the retest produced no passing evidence",
+};
+
+export function RemediationHistory({
+  records,
+  error,
+}: {
+  records: RemediationRecord[] | null;
+  error: string | null;
+}) {
+  if (error)
+    return (
+      <p className="p2-error" role="alert">
+        Remediation history unavailable: {error}. No remediation result is shown.
+      </p>
+    );
+  if (!records?.length)
+    return <p role="status">No patches have been previewed for this session.</p>;
+  return (
+    <ul>
+      {records.map((r) => (
+        <li key={r.patch_id}>
+          <strong>{r.patch_id}</strong> · {r.status} · preview{" "}
+          <code>{r.preview_sha256.slice(0, 16)}…</code>
+          {r.approved_by ? ` · approved by ${r.approved_by}` : " · not approved"}
+          {r.outcome ? (
+            <>
+              <p>
+                <strong>{VERDICT_TEXT[r.outcome.verdict]}</strong>
+                {r.outcome.accepted
+                  ? " · accepted (project tests passed)"
+                  : " · not accepted"}
+              </p>
+              <ul>
+                {r.outcome.cases.map((c) => (
+                  <li key={c.test_id}>
+                    {c.test_id} ({c.rules.join(", ") || "no rule"}): {c.outcome}
+                  </li>
+                ))}
+              </ul>
+              {r.outcome.project_tests && (
+                <p>
+                  Project tests {r.outcome.project_tests.passed ? "passed" : "failed"}
+                  {r.outcome.project_tests.timed_out ? " (timed out)" : ""} ·{" "}
+                  {r.outcome.project_tests.command.join(" ")}
+                </p>
+              )}
+              {r.outcome.reasons.map((x) => (
+                <p key={x}>{x}</p>
+              ))}
+            </>
+          ) : (
+            <p>
+              {r.status === "failed"
+                ? `Not verified: ${r.error ?? "unknown error"}`
+                : "Not verified — a patch counts as fixed only after its retest passes."}
+            </p>
+          )}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function RemediationSection({
+  session,
+  contract,
+}: {
+  session: Session;
+  contract: Contract | null;
+}) {
+  const failing = (session.report?.results ?? [])
+    .filter((r) => r.status === "failed")
+    .map((r) => r.test_id);
+  const [root, setRoot] = useState("");
+  const [edit, setEdit] = useState<FileEdit>({ path: "", find: "", replace: "" });
+  const [targets, setTargets] = useState<string[]>([]);
+  const [command, setCommand] = useState("");
+  const [proposal, setProposal] = useState<PatchProposal | null>(null);
+  const [approver, setApprover] = useState("");
+  const [approved, setApproved] = useState(false);
+  const [records, setRecords] = useState<RemediationRecord[] | null>(null);
+  const [historyError, setHistoryError] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const load = useCallback(async () => {
+    if (!DESKTOP_BACKEND) return;
+    try {
+      setRecords(await adversarialApi.remediations(session.id));
+      setHistoryError(null);
+    } catch (e) {
+      setRecords(null);
+      setHistoryError(e instanceof Error ? e.message : String(e));
+    }
+  }, [session.id]);
+  useEffect(() => {
+    void load();
+  }, [load]);
+  async function act(f: () => Promise<unknown>) {
+    setBusy(true);
+    setError(null);
+    try {
+      await f();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+      await load();
+    }
+  }
+  const ready = DESKTOP_BACKEND && contract !== null && !busy;
+  return (
+    <div>
+      <h3>Apply and verify a patch</h3>
+      <p>
+        Patches are applied only to the project directory you name, only after a
+        named approval of the exact previewed change, and are judged only by
+        re-running the failing cases.
+      </p>
+      {error && (
+        <p className="p2-error" role="alert">
+          {error}
+        </p>
+      )}
+      {!failing.length && <p role="status">This session has no failing cases to remediate.</p>}
+      <fieldset>
+        <legend>Failing cases this patch should fix</legend>
+        {failing.map((t) => (
+          <label key={t}>
+            <input
+              type="checkbox"
+              checked={targets.includes(t)}
+              onChange={() =>
+                setTargets((s) => (s.includes(t) ? s.filter((x) => x !== t) : [...s, t]))
+              }
+            />{" "}
+            {t}
+          </label>
+        ))}
+      </fieldset>
+      <label>
+        Project root (absolute path){" "}
+        <input value={root} onChange={(e) => setRoot(e.target.value)} />
+      </label>
+      <label>
+        File (relative to root){" "}
+        <input value={edit.path} onChange={(e) => setEdit({ ...edit, path: e.target.value })} />
+      </label>
+      <label>
+        Exact text to replace
+        <textarea value={edit.find} onChange={(e) => setEdit({ ...edit, find: e.target.value })} />
+      </label>
+      <label>
+        Replacement
+        <textarea value={edit.replace} onChange={(e) => setEdit({ ...edit, replace: e.target.value })} />
+      </label>
+      <button
+        className="ws-button"
+        disabled={!ready || !targets.length || !root || !edit.path || !edit.find}
+        onClick={() =>
+          void act(async () => {
+            setApproved(false);
+            setProposal(
+              await adversarialApi.previewPatch(session.id, contract as Contract, root, targets, [edit]),
+            );
+          })
+        }
+      >
+        Preview patch
+      </button>
+      {proposal && (
+        <div>
+          <p>
+            Preview <code>{proposal.preview_sha256}</code> for {proposal.test_ids.join(", ")}
+          </p>
+          {proposal.files.map((f) => (
+            <pre key={f.path} className="p2-log">
+              {f.diff}
+            </pre>
+          ))}
+          <label>
+            Test command (no shell; space separated){" "}
+            <input value={command} onChange={(e) => setCommand(e.target.value)} placeholder="python -m unittest" />
+          </label>
+          <label>
+            Approver name <input value={approver} onChange={(e) => setApprover(e.target.value)} />
+          </label>
+          <label>
+            <input type="checkbox" checked={approved} onChange={(e) => setApproved(e.target.checked)} />{" "}
+            I approve applying exactly this change (preview {proposal.preview_sha256.slice(0, 16)}…) to
+            this project.
+          </label>
+          <button
+            className="ws-button"
+            disabled={!ready || !approved || !approver.trim()}
+            onClick={() =>
+              void act(async () => {
+                await adversarialApi.applyAndVerify(
+                  session.id,
+                  contract as Contract,
+                  session.plan_digest,
+                  root,
+                  proposal,
+                  approver,
+                  command.trim() ? command.trim().split(/\s+/) : [],
+                );
+                setProposal(null);
+                setApproved(false);
+              })
+            }
+          >
+            {busy ? "Applying and retesting…" : "Apply approved patch and verify"}
+          </button>
+        </div>
+      )}
+      <h3>Remediation history</h3>
+      <RemediationHistory records={records} error={historyError} />
     </div>
   );
 }
@@ -895,6 +1132,7 @@ export function AdversarialIntelligence({
           coverageSlot={
             <CoverageSection session={session} contract={contract} onAdopt={onAdopt} />
           }
+          remediationSlot={<RemediationSection session={session} contract={contract} />}
         />
       </P23Boundary>
     </section>
