@@ -78,15 +78,20 @@ pub struct Predicate {
 impl Predicate {
     fn evaluate(&self, state: &Value) -> Option<bool> {
         let v = state.pointer(&self.pointer)?;
+        // *_field operators compare against another state field (e.g. usage vs quota).
+        let other = match self.operator.as_str() {
+            "eq_field" | "lte_field" => state.pointer(self.value.as_str()?)?,
+            _ => &self.value,
+        };
         match self.operator.as_str() {
-            "eq" => Some(v == &self.value),
-            "gt" | "lte" => {
-                let order = if let (Some(a), Some(b)) = (v.as_i64(), self.value.as_i64()) {
+            "eq" | "eq_field" => Some(v == other),
+            "gt" | "lte" | "lte_field" => {
+                let order = if let (Some(a), Some(b)) = (v.as_i64(), other.as_i64()) {
                     Some(a.cmp(&b))
-                } else if let (Some(a), Some(b)) = (v.as_u64(), self.value.as_u64()) {
+                } else if let (Some(a), Some(b)) = (v.as_u64(), other.as_u64()) {
                     Some(a.cmp(&b))
                 } else {
-                    v.as_f64()?.partial_cmp(&self.value.as_f64()?)
+                    v.as_f64()?.partial_cmp(&other.as_f64()?)
                 }?;
                 Some(if self.operator == "gt" {
                     order.is_gt()
@@ -98,6 +103,7 @@ impl Predicate {
         }
     }
 }
+pub const PREDICATE_OPERATORS: [&str; 5] = ["eq", "gt", "lte", "eq_field", "lte_field"];
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Invariant {
     pub id: String,
@@ -344,7 +350,12 @@ fn validate(a: &Assessment) -> Result<ScopePolicy, String> {
                     || p.value.is_object()
                     || p.value.to_string().len() > 4096
                     || !p.pointer.starts_with('/')
-                    || !["eq", "gt", "lte"].contains(&p.operator.as_str())
+                    || !PREDICATE_OPERATORS.contains(&p.operator.as_str())
+                    || (p.operator.ends_with("_field")
+                        && !p
+                            .value
+                            .as_str()
+                            .is_some_and(|f| f.starts_with('/') && f.len() <= 512))
                 {
                     return Err("invalid invariant predicate".into());
                 }
@@ -449,5 +460,30 @@ mod predicate_tests {
             Some(true)
         );
         assert_eq!(p.evaluate(&serde_json::json!({})), None);
+    }
+
+    #[test]
+    fn field_predicates_compare_usage_against_limits() {
+        let within = Predicate {
+            pointer: "/seats_used".into(),
+            operator: "lte_field".into(),
+            value: serde_json::json!("/seat_limit"),
+        };
+        let s = |used: u64, limit: u64| serde_json::json!({"seats_used": used, "seat_limit": limit, "plan":"pro","want":"pro"});
+        assert_eq!(within.evaluate(&s(1, 1)), Some(true));
+        assert_eq!(within.evaluate(&s(2, 1)), Some(false));
+        // A missing comparison field is unknown, never a pass.
+        assert_eq!(within.evaluate(&serde_json::json!({"seats_used": 1})), None);
+        let same = Predicate {
+            pointer: "/plan".into(),
+            operator: "eq_field".into(),
+            value: serde_json::json!("/want"),
+        };
+        assert_eq!(same.evaluate(&s(0, 1)), Some(true));
+        let literal = Predicate {
+            value: serde_json::json!(5),
+            ..within.clone()
+        };
+        assert_eq!(literal.evaluate(&s(0, 1)), None);
     }
 }

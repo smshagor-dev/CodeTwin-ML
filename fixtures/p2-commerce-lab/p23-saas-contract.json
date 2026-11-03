@@ -1,0 +1,74 @@
+{
+  "scope": {
+    "target_url": "http://127.0.0.1:9087",
+    "allowed_hostnames": ["127.0.0.1"],
+    "allowed_subdomains": [],
+    "allowed_paths": ["/"],
+    "excluded_paths": [],
+    "max_crawl_depth": 1,
+    "max_requests": 800,
+    "concurrency": 4,
+    "timeout_ms": 2000,
+    "response_limit_bytes": 65536,
+    "redirect_limit": 0,
+    "retry_limit": 0,
+    "active_testing": true,
+    "allow_non_idempotent_methods": true,
+    "allow_private_networks": true,
+    "enable_timing_probes": false,
+    "authorization_confirmed": true
+  },
+  "project_id": null,
+  "source_seeds": [],
+  "browser_seeds": [],
+  "identities": [
+    {"id": "anonymous", "role": "anonymous", "tenant": "", "synthetic": true,
+     "auth": {"cookie_header": null, "bearer_token": null, "custom_headers": []}},
+    {"id": "regular", "role": "user", "tenant": "tenant-a", "synthetic": true,
+     "auth": {"cookie_header": null, "bearer_token": "synthetic-user-secret", "custom_headers": []}},
+    {"id": "other", "role": "cross_tenant", "tenant": "tenant-b", "synthetic": true,
+     "auth": {"cookie_header": null, "bearer_token": "synthetic-other-secret", "custom_headers": []}},
+    {"id": "admin", "role": "admin", "tenant": "tenant-a", "synthetic": true,
+     "auth": {"cookie_header": null, "bearer_token": "synthetic-admin-secret", "custom_headers": []}}
+  ],
+  "authorization": [],
+  "workflows": [
+    {
+      "id": "subscription",
+      "owner_tenant": "tenant-a",
+      "actor_id": "regular",
+      "state_path": "/saas/state?case={{case_id}}",
+      "transitions": [
+        {"id": "upgrade", "from": "free", "to": "pro", "method": "POST", "path": "/saas/upgrade",
+         "body": {"tenant": "{{tenant}}", "account_id": "{{case_id}}"},
+         "prerequisites": [], "allowed_roles": ["user", "admin"]},
+        {"id": "add-seat", "from": "account", "to": "account", "method": "POST", "path": "/saas/seats",
+         "body": {"tenant": "{{tenant}}", "account_id": "{{case_id}}"},
+         "prerequisites": [], "allowed_roles": ["user", "admin"]},
+        {"id": "export", "from": "account", "to": "account", "method": "POST", "path": "/saas/export",
+         "body": {"tenant": "{{tenant}}", "account_id": "{{case_id}}"},
+         "prerequisites": [], "allowed_roles": ["user", "admin"]},
+        {"id": "premium-report", "from": "pro", "to": "pro", "method": "POST", "path": "/saas/premium",
+         "body": {"tenant": "{{tenant}}", "account_id": "{{case_id}}"},
+         "prerequisites": ["upgrade"], "allowed_roles": ["user", "admin"]}
+      ],
+      "invariants": [
+        {"id": "seats_within_limit", "description": "Seats in use never exceed the plan's seat limit",
+         "when": {"pointer": "/seats_used", "operator": "gt", "value": 0},
+         "must": {"pointer": "/seats_used", "operator": "lte_field", "value": "/seat_limit"},
+         "impact": "Tenant consumes paid seats beyond its subscription"},
+        {"id": "exports_within_quota", "description": "Exports never exceed the plan's export quota",
+         "when": {"pointer": "/exports_used", "operator": "gt", "value": 0},
+         "must": {"pointer": "/exports_used", "operator": "lte_field", "value": "/export_quota"},
+         "impact": "Usage quota bypass"},
+        {"id": "premium_requires_pro", "description": "Premium features require the pro plan",
+         "when": {"pointer": "/premium_used", "operator": "eq", "value": true},
+         "must": {"pointer": "/plan", "operator": "eq", "value": "pro"},
+         "impact": "Paid feature used without entitlement"}
+      ]
+    }
+  ],
+  "sandbox_origin": "http://127.0.0.1:9087",
+  "synthetic_data_confirmed": true,
+  "environment": "local"
+}

@@ -7,7 +7,46 @@ from urllib.parse import parse_qs, urlsplit
 
 
 P23_VULNS = ("admin_open", "tenant_open", "bola_open", "unsettled_cashback", "duplicate_reward",
-              "refund_open", "approval_skip", "order_open", "race", "oracle_down")
+              "refund_open", "approval_skip", "order_open", "race", "oracle_down",
+              "entitlement_open", "quota_open")
+
+
+def saas(handler, body, path, states, lock, vulns, role, tenant):
+    """Synthetic SaaS subscription: plan entitlements and usage quotas per tenant account."""
+    if role not in ("user", "admin"):
+        return handler.reply(401 if role in ("anonymous", "expired") else 403, {"error": "forbidden"})
+    p = path.path
+    case = parse_qs(path.query).get("case", [""])[0] if p == "/saas/state" else body.get("account_id", "")
+    if not isinstance(case, str) or not case or len(case) > 120:
+        return handler.reply(400, {"error": "synthetic account id required"})
+    fresh = {"plan": "free", "seat_limit": 1, "seats_used": 0, "export_quota": 1,
+             "exports_used": 0, "premium_used": False}
+    with lock:
+        if "saas:" + case not in states and len(states) >= 1000:
+            return handler.reply(429, {"error": "restart lab"})
+        s = states.setdefault("saas:" + case, dict(fresh))
+        if p == "/saas/state" and handler.command == "GET":
+            if "oracle_down" in vulns:
+                return handler.reply(503, {"error": "oracle offline"})
+            return handler.reply(200, dict(s))
+        if handler.command != "POST" or tenant != "tenant-a" or body.get("tenant") != "tenant-a":
+            return handler.reply(403, {"error": "forbidden"})
+        if p == "/saas/upgrade":
+            s.update(plan="pro", seat_limit=3, export_quota=3)
+            ok = True
+        elif p == "/saas/seats":
+            ok = "quota_open" in vulns or s["seats_used"] < s["seat_limit"]
+            ok and s.update(seats_used=s["seats_used"] + 1)
+        elif p == "/saas/export":
+            ok = "quota_open" in vulns or s["exports_used"] < s["export_quota"]
+            ok and s.update(exports_used=s["exports_used"] + 1)
+        elif p == "/saas/premium":
+            ok = "entitlement_open" in vulns or s["plan"] == "pro"
+            ok and s.update(premium_used=True)
+        else:
+            return handler.reply(404, {})
+        # 402 = plan does not include the feature; 429 = usage quota exhausted.
+        return handler.reply(200 if ok else 402 if p == "/saas/premium" else 429, dict(s))
 
 
 def p23(handler, body, path, states, lock, vulns):
@@ -24,6 +63,8 @@ def p23(handler, body, path, states, lock, vulns):
     authed = role not in ("anonymous", "expired")
     deny = lambda ok: 200 if ok else 403 if authed else 401
     p = path.path
+    if p.startswith("/saas/"):
+        return saas(handler, body, path, states, lock, vulns, role, tenant)
     if p in ("/admin/orders", "/api/v2/admin/audit"):
         ok = role == "admin" or (authed and "admin_open" in vulns)
         return handler.reply(deny(ok), {"allowed": ok})

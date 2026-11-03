@@ -9,9 +9,11 @@ export type SourceSeed = {
   content_type: string | null;
   source_label: string;
 };
+export const PREDICATE_OPERATORS = ["eq", "gt", "lte", "eq_field", "lte_field"] as const;
 export type Predicate = {
   pointer: string;
-  operator: "eq" | "gt" | "lte";
+  /** *_field operators compare against another state field named by `value`. */
+  operator: (typeof PREDICATE_OPERATORS)[number];
   value: unknown;
 };
 export type Transition = {
@@ -1018,6 +1020,17 @@ export function parseContract(text: string): Contract {
     throw new Error(
       "An exact sandbox origin and synthetic test identities are required.",
     );
+  for (const w of c.workflows)
+    for (const inv of w.invariants ?? [])
+      for (const p of [inv.when, inv.must]) {
+        if (!p || !PREDICATE_OPERATORS.includes(p.operator))
+          throw new Error(`Invariant ${inv.id} uses an unsupported operator.`);
+        if (
+          p.operator.endsWith("_field") &&
+          !(typeof p.value === "string" && p.value.startsWith("/"))
+        )
+          throw new Error(`Invariant ${inv.id} must compare against a state field such as "/seat_limit".`);
+      }
   return value as Contract; // The Rust boundary performs full scope and graph validation.
 }
 
