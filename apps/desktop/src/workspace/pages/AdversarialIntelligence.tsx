@@ -10,6 +10,7 @@ import {
   adversarialApi,
   COVERAGE_STATES,
   type AdversarialEvent,
+  type BrowserSessionChoice,
   type Contract,
   type CoverageReport,
   type CoverageState,
@@ -597,6 +598,46 @@ export function CoverageView({
   );
 }
 
+export function BrowserSessionPicker({
+  choices,
+  error,
+  value,
+  onChange,
+}: {
+  choices: BrowserSessionChoice[] | null;
+  error: string | null;
+  value: string;
+  onChange: (id: string) => void;
+}) {
+  if (error)
+    return (
+      <p className="p2-error" role="alert">
+        Browser sessions unavailable: {error}. Coverage can still be computed without
+        browser evidence.
+      </p>
+    );
+  return (
+    <label>
+      Browser evidence (P2.2 session, same origin){" "}
+      <select value={value} onChange={(e) => onChange(e.target.value)}>
+        <option value="">None — contract and test evidence only</option>
+        {(choices ?? []).map((c) => (
+          <option key={c.id} value={c.id}>
+            {new Date(c.created_ms).toLocaleString()} · {c.status} · {c.observations}{" "}
+            observations · {c.identities.join(", ") || "no identities"}
+          </option>
+        ))}
+      </select>
+      {choices && !choices.length && (
+        <span role="status">
+          {" "}
+          No P2.2 browser session of this origin has recorded observations yet.
+        </span>
+      )}
+    </label>
+  );
+}
+
 function CoverageSection({
   session,
   contract,
@@ -609,14 +650,38 @@ function CoverageSection({
   const [coverage, setCoverage] = useState<CoverageReport | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [browserSession, setBrowserSession] = useState("");
+  const [choices, setChoices] = useState<BrowserSessionChoice[] | null>(null);
+  const [choicesError, setChoicesError] = useState<string | null>(null);
   const [confirmed, setConfirmed] = useState<Set<string>>(new Set());
   const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    if (!DESKTOP_BACKEND) return;
+    let live = true;
+    setBrowserSession("");
+    adversarialApi
+      .browserSessions(session.id)
+      .then((c) => {
+        if (live) {
+          setChoices(c);
+          setChoicesError(null);
+        }
+      })
+      .catch((e) => {
+        if (live) {
+          setChoices(null);
+          setChoicesError(e instanceof Error ? e.message : String(e));
+        }
+      });
+    return () => {
+      live = false;
+    };
+  }, [session.id]);
   async function compute() {
     if (!contract) return;
     setBusy(true);
     try {
       setCoverage(
-        await adversarialApi.coverage(session.id, contract, browserSession.trim() || null),
+        await adversarialApi.coverage(session.id, contract, browserSession || null),
       );
       setError(null);
       setConfirmed(new Set());
@@ -633,14 +698,12 @@ function CoverageSection({
       .map((p) => p.policy) ?? [];
   return (
     <div>
-      <label>
-        P2.2 browser session (optional){" "}
-        <input
-          value={browserSession}
-          onChange={(e) => setBrowserSession(e.target.value)}
-          placeholder="p22-…"
-        />
-      </label>
+      <BrowserSessionPicker
+        choices={choices}
+        error={choicesError}
+        value={browserSession}
+        onChange={setBrowserSession}
+      />
       <button
         className="ws-button"
         disabled={!DESKTOP_BACKEND || !contract || busy}
