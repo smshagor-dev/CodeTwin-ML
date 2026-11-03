@@ -603,6 +603,166 @@ export function normalizeEvents(raw: unknown): AdversarialEvent[] {
   );
 }
 
+export const COVERAGE_STATES = [
+  "failing",
+  "inconclusive",
+  "skipped",
+  "planned",
+  "untested",
+  "observed_only",
+  "passing",
+] as const;
+export type CoverageState = (typeof COVERAGE_STATES)[number];
+export type RoutePolicy = Contract["authorization"][number];
+export type CoverageReport = {
+  version: string;
+  generated_ms: number;
+  routes: {
+    method: string;
+    path: string;
+    permission: string;
+    sources: string[];
+    in_contract: boolean;
+    state: CoverageState;
+    cells: {
+      identity_id: string;
+      role: string;
+      expected: "allow" | "deny" | null;
+      observed_status: number | null;
+      tests: string[];
+      verdict: Verdict | null;
+      state: CoverageState;
+    }[];
+  }[];
+  permissions: {
+    permission: string;
+    routes: string[];
+    counts: Partial<Record<CoverageState, number>>;
+  }[];
+  proposals: { policy: RoutePolicy; basis: string[]; status: string }[];
+  transitions: {
+    workflow_id: string;
+    transition_id: string;
+    checks: Record<string, CoverageState>;
+    missing: string[];
+  }[];
+  totals: Partial<Record<CoverageState, number>>;
+  review: string[];
+  limitations: string[];
+};
+function coverageState(v: unknown, where: string): CoverageState {
+  if (COVERAGE_STATES.includes(v as CoverageState)) return v as CoverageState;
+  throw new P23ShapeError(where, `unknown coverage state ${JSON.stringify(v)}`);
+}
+function counts(v: unknown, where: string): Partial<Record<CoverageState, number>> {
+  if (v === undefined || v === null) return {};
+  const o = obj(v, where);
+  const out: Partial<Record<CoverageState, number>> = {};
+  for (const [k, n] of Object.entries(o))
+    out[coverageState(k, `${where} key`)] = num(n, `${where}.${k}`);
+  return out;
+}
+
+export function normalizeCoverage(raw: unknown): CoverageReport {
+  const c = obj(raw, "coverage");
+  return {
+    version: str(c.version, "coverage.version"),
+    generated_ms: num(c.generated_ms, "coverage.generated_ms"),
+    routes: list(
+      c.routes,
+      "coverage.routes",
+      (x, at) => {
+        const r = obj(x, at);
+        if (typeof r.in_contract !== "boolean")
+          throw new P23ShapeError(`${at}.in_contract`, `expected boolean, received ${kind(r.in_contract)}`);
+        return {
+          method: str(r.method, `${at}.method`),
+          path: str(r.path, `${at}.path`),
+          permission: str(r.permission, `${at}.permission`),
+          sources: strings(r.sources, `${at}.sources`),
+          in_contract: r.in_contract,
+          state: coverageState(r.state, `${at}.state`),
+          cells: list(
+            r.cells,
+            `${at}.cells`,
+            (y, ct) => {
+              const cell = obj(y, ct);
+              const expected = optStr(cell.expected, `${ct}.expected`);
+              if (expected !== null && expected !== "allow" && expected !== "deny")
+                throw new P23ShapeError(`${ct}.expected`, `unknown expectation ${expected}`);
+              return {
+                identity_id: str(cell.identity_id, `${ct}.identity_id`),
+                role: str(cell.role, `${ct}.role`, ""),
+                expected,
+                observed_status: optNum(cell.observed_status, `${ct}.observed_status`),
+                tests: strings(cell.tests, `${ct}.tests`),
+                verdict:
+                  cell.verdict === undefined || cell.verdict === null
+                    ? null
+                    : verdict(cell.verdict, `${ct}.verdict`),
+                state: coverageState(cell.state, `${ct}.state`),
+              };
+            },
+            true,
+          ),
+        };
+      },
+      true,
+    ),
+    permissions: list(c.permissions, "coverage.permissions", (x, at) => {
+      const p = obj(x, at);
+      return {
+        permission: str(p.permission, `${at}.permission`),
+        routes: strings(p.routes, `${at}.routes`),
+        counts: counts(p.counts, `${at}.counts`),
+      };
+    }),
+    proposals: list(c.proposals, "coverage.proposals", (x, at) => {
+      const p = obj(x, at);
+      const policy = obj(p.policy, `${at}.policy`);
+      return {
+        policy: {
+          method: str(policy.method, `${at}.policy.method`),
+          path: str(policy.path, `${at}.policy.path`),
+          allowed_roles: strings(policy.allowed_roles, `${at}.policy.allowed_roles`),
+          tenant_isolated: policy.tenant_isolated === true,
+          read_only: policy.read_only === true,
+        },
+        basis: strings(p.basis, `${at}.basis`),
+        // A proposal is never pre-confirmed, whatever the payload claims.
+        status: "requires_owner_confirmation",
+      };
+    }),
+    transitions: list(c.transitions, "coverage.transitions", (x, at) => {
+      const t = obj(x, at);
+      const checks: Record<string, CoverageState> = {};
+      for (const [k, v] of Object.entries(
+        t.checks === undefined || t.checks === null ? {} : obj(t.checks, `${at}.checks`),
+      ))
+        checks[k] = coverageState(v, `${at}.checks.${k}`);
+      return {
+        workflow_id: str(t.workflow_id, `${at}.workflow_id`),
+        transition_id: str(t.transition_id, `${at}.transition_id`),
+        checks,
+        missing: strings(t.missing, `${at}.missing`),
+      };
+    }),
+    totals: counts(c.totals, "coverage.totals"),
+    review: strings(c.review, "coverage.review"),
+    limitations: strings(c.limitations, "coverage.limitations"),
+  };
+}
+
+/** Adds owner-confirmed policies without overwriting an existing route policy. */
+export function adoptPolicies(contract: Contract, confirmed: RoutePolicy[]): Contract {
+  const has = (p: RoutePolicy) =>
+    contract.authorization.some((x) => x.method === p.method && x.path === p.path);
+  return {
+    ...contract,
+    authorization: [...contract.authorization, ...confirmed.filter((p) => !has(p))],
+  };
+}
+
 function approval(digest: string, stateChanges: boolean) {
   return {
     digest,
@@ -710,6 +870,12 @@ export const adversarialApi = {
       approval: approval(digest, true),
       spec,
     }).then((r) => normalizeConcurrencyRun(r)),
+  coverage: (id: string, assessment: Contract, browserSession: string | null) =>
+    invoke<unknown>("p23_coverage", {
+      id,
+      assessment,
+      browserSession,
+    }).then(normalizeCoverage),
   modelHypotheses: (id: string, assessment: Contract, raw: string) =>
     invoke<{ accepted: number; rejected: string[] }>("p23_model_hypotheses", {
       id,

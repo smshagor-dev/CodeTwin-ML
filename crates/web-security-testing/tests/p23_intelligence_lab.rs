@@ -751,3 +751,158 @@ fn p23_missing_oracle_is_inconclusive_and_runs_are_redacted_cancellable_and_audi
     assert_eq!(ok[0].status, "unverified_model_suggestion");
     assert_eq!(rejected.len(), 3);
 }
+
+/// Per-identity observations in the shape the browser engine records, gathered with the
+/// same scoped transport the browser uses.
+fn observe(a: &Assessment, path: &str) -> Vec<Value> {
+    use web_security_testing::{RequestBudget, ScopePolicy, ScopedRequester};
+    let policy = ScopePolicy::new(a.scope.clone()).unwrap();
+    let url = policy.target().join(path).unwrap();
+    a.identities
+        .iter()
+        .map(|i| {
+            let r =
+                ScopedRequester::new(policy.clone(), i.auth.clone(), RequestBudget::new(4), go())
+                    .get(&url)
+                    .unwrap();
+            json!({"url": url.as_str(), "method": "GET", "status": r.status,
+                   "auth_context_id": i.id, "initiator": "fetch"})
+        })
+        .collect()
+}
+
+/// Browser evidence → proposed policy → owner adoption → verified failing, then passing.
+#[test]
+fn p23_coverage_matrix_turns_observed_role_differences_into_verified_tests() {
+    let lab = Lab::new();
+    let a = lab.assessment();
+    let plan = prepare(&a, go()).unwrap();
+    let observations = observe(&a, "/api/v2/admin/audit");
+    let run0 = run(&lab, &a, &plan, "lab-cov-secure");
+    let cov = coverage(&a, &plan, Some(&run0.report), None, &observations, &[]);
+
+    // Contract routes are tested and pass for every identity.
+    let orders = cov
+        .routes
+        .iter()
+        .find(|r| r.method == "GET" && r.path == "/admin/orders")
+        .unwrap();
+    assert!(orders.in_contract);
+    assert_eq!(orders.state, "passing", "{orders:#?}");
+    assert!(orders
+        .cells
+        .iter()
+        .all(|c| c.expected.is_some() && !c.tests.is_empty()));
+
+    // The hidden API is only observed: never reported as passing or failing.
+    let audit = cov
+        .routes
+        .iter()
+        .find(|r| r.path == "/api/v2/admin/audit")
+        .unwrap();
+    assert!(!audit.in_contract);
+    assert!(audit
+        .cells
+        .iter()
+        .all(|c| c.state == "observed_only" && c.expected.is_none()));
+    assert_eq!(
+        audit
+            .cells
+            .iter()
+            .find(|c| c.identity_id == "regular")
+            .unwrap()
+            .observed_status,
+        Some(403)
+    );
+    assert!(cov.totals.get("observed_only").copied().unwrap_or(0) >= a.identities.len());
+    assert!(cov.permissions.iter().any(|p| p.permission == "audit:read"));
+
+    // Workflow coverage names the checks that ran and what is missing (no race run yet).
+    let refund = cov
+        .transitions
+        .iter()
+        .find(|t| t.workflow_id == "refund" && t.transition_id == "refund")
+        .unwrap();
+    assert_eq!(
+        refund
+            .checks
+            .get("skip_single_prerequisite")
+            .map(String::as_str),
+        Some("passing")
+    );
+    assert!(refund.missing.contains(&"concurrency".to_string()));
+
+    // Observed differences become a proposal, never a finding.
+    let proposal = cov
+        .proposals
+        .iter()
+        .find(|p| p.policy.path == "/api/v2/admin/audit")
+        .expect("observed admin-only route proposed");
+    assert_eq!(proposal.policy.allowed_roles, vec!["admin".to_string()]);
+    assert_eq!(proposal.status, "requires_owner_confirmation");
+    assert!(run0.report.findings.is_empty());
+
+    // Owner adopts it; the route becomes a real tested authorization contract.
+    let adopted = adopt_proposals(&a, std::slice::from_ref(&proposal.policy));
+    let plan2 = prepare(&adopted, go()).unwrap();
+    assert!(plan2
+        .tests
+        .iter()
+        .any(|t| t.path == "/api/v2/admin/audit" && t.kind == "authorization_matrix"));
+    lab.flags.admin_open.store(true, Ordering::SeqCst);
+    let vuln = run(&lab, &adopted, &plan2, "lab-cov-vuln");
+    let cov_vuln = coverage(
+        &adopted,
+        &plan2,
+        Some(&vuln.report),
+        vuln.verification.as_ref(),
+        &observations,
+        &[],
+    );
+    let audit = cov_vuln
+        .routes
+        .iter()
+        .find(|r| r.path == "/api/v2/admin/audit")
+        .unwrap();
+    assert_eq!(audit.state, "failing");
+    let regular = audit
+        .cells
+        .iter()
+        .find(|c| c.identity_id == "regular")
+        .unwrap();
+    assert_eq!(regular.verdict, Some(Verdict::Confirmed));
+    assert_eq!(regular.expected.as_deref(), Some("deny"));
+    lab.flags.reset();
+    let fixed = run(&lab, &adopted, &plan2, "lab-cov-fixed");
+    let cov_fixed = coverage(
+        &adopted,
+        &plan2,
+        Some(&fixed.report),
+        None,
+        &observations,
+        &[],
+    );
+    let audit = cov_fixed
+        .routes
+        .iter()
+        .find(|r| r.path == "/api/v2/admin/audit")
+        .unwrap();
+    assert_eq!(audit.state, "passing", "{audit:#?}");
+
+    // Unexecuted plans are only "planned"; an unavailable oracle is never "passing".
+    let planned = coverage(&adopted, &plan2, None, None, &[], &[]);
+    assert!(!planned.totals.contains_key("passing"));
+    assert!(planned.totals.contains_key("planned"));
+    lab.flags.oracle_down.store(true, Ordering::SeqCst);
+    let blind = run(&lab, &adopted, &plan2, "lab-cov-blind");
+    let cov_blind = coverage(&adopted, &plan2, Some(&blind.report), None, &[], &[]);
+    let cashback = cov_blind
+        .transitions
+        .iter()
+        .find(|t| t.workflow_id == "cashback" && t.transition_id == "cashback")
+        .unwrap();
+    assert!(
+        cashback.checks.values().all(|s| s == "inconclusive"),
+        "{cashback:#?}"
+    );
+}

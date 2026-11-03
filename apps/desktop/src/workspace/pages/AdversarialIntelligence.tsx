@@ -8,10 +8,14 @@ import {
 } from "react";
 import {
   adversarialApi,
+  COVERAGE_STATES,
   type AdversarialEvent,
   type Contract,
+  type CoverageReport,
+  type CoverageState,
   type P23View,
   type Report,
+  type RoutePolicy,
   type Session,
   type Verdict,
 } from "../adversarialApi";
@@ -26,6 +30,7 @@ export const P23_VIEWS = [
   "Verified findings",
   "Evidence & impact",
   "Remediation & retest",
+  "Authorization coverage",
 ] as const;
 export type P23ViewName = (typeof P23_VIEWS)[number];
 const VERDICTS: Verdict[] = [
@@ -67,6 +72,7 @@ export function P23Panel({
   events,
   report,
   controls,
+  coverageSlot,
 }: {
   view: P23ViewName;
   data: P23View | null;
@@ -74,6 +80,7 @@ export function P23Panel({
   events: AdversarialEvent[];
   report: Report | null;
   controls?: ReactNode;
+  coverageSlot?: ReactNode;
 }) {
   if (loadError)
     return (
@@ -86,6 +93,8 @@ export function P23Panel({
   const concurrency = data?.concurrency ?? [];
   const empty = (text = NOT_ANALYZED) => <p role="status">{text}</p>;
   switch (view) {
+    case "Authorization coverage":
+      return coverageSlot ?? empty();
     case "Routes & APIs":
       if (!intel) return empty();
       return (
@@ -394,6 +403,219 @@ export function P23Panel({
   }
 }
 
+const CELL_MARK: Record<CoverageState, string> = {
+  passing: "pass",
+  failing: "FAIL",
+  inconclusive: "inconclusive",
+  skipped: "skipped",
+  planned: "planned",
+  observed_only: "observed",
+  untested: "untested",
+};
+
+export function CoverageView({
+  coverage,
+  error,
+  confirmed,
+  onToggle,
+}: {
+  coverage: CoverageReport | null;
+  error: string | null;
+  confirmed: Set<string>;
+  onToggle?: (key: string) => void;
+}) {
+  if (error)
+    return (
+      <p className="p2-error" role="alert">
+        Coverage unavailable: {error}. No coverage state is shown.
+      </p>
+    );
+  if (!coverage)
+    return (
+      <p role="status">
+        Coverage not computed yet. Optionally pick a P2.2 browser session of
+        this origin to include observed per-identity responses.
+      </p>
+    );
+  const identities = [
+    ...new Set(coverage.routes.flatMap((r) => r.cells.map((c) => c.identity_id))),
+  ];
+  return (
+    <div className="p2-scroll">
+      <p>
+        {COVERAGE_STATES.map((s) => `${coverage.totals[s] ?? 0} ${s}`).join(" · ")}
+      </p>
+      {coverage.review.map((r) => (
+        <p key={r} role="alert">
+          {r}
+        </p>
+      ))}
+      <h3>Route × identity matrix</h3>
+      {!coverage.routes.length && <p role="status">No routes in scope.</p>}
+      <table>
+        <thead>
+          <tr>
+            <th>Route</th>
+            <th>Permission</th>
+            {identities.map((i) => (
+              <th key={i}>{i}</th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {coverage.routes.map((r) => (
+            <tr key={`${r.method} ${r.path}`} className={r.state === "failing" ? "p2-violation" : ""}>
+              <td>
+                {r.method} {r.path}
+                {r.in_contract ? "" : " (no owner policy)"}
+              </td>
+              <td>{r.permission}</td>
+              {identities.map((i) => {
+                const c = r.cells.find((x) => x.identity_id === i);
+                return (
+                  <td
+                    key={i}
+                    title={
+                      c
+                        ? `expected ${c.expected ?? "unknown"} · observed ${c.observed_status ?? "—"} · tests ${c.tests.join(", ") || "none"}`
+                        : ""
+                    }
+                  >
+                    {c ? CELL_MARK[c.state] : "—"}
+                    {c?.observed_status ? ` (${c.observed_status})` : ""}
+                  </td>
+                );
+              })}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <h3>Per permission</h3>
+      <ul>
+        {coverage.permissions.map((p) => (
+          <li key={p.permission}>
+            <strong>{p.permission}</strong>:{" "}
+            {COVERAGE_STATES.filter((s) => p.counts[s])
+              .map((s) => `${p.counts[s]} ${s}`)
+              .join(", ")}{" "}
+            · {p.routes.join(", ")}
+          </li>
+        ))}
+      </ul>
+      <h3>Workflow check coverage</h3>
+      <ul>
+        {coverage.transitions.map((t) => (
+          <li key={`${t.workflow_id}/${t.transition_id}`}>
+            {t.workflow_id}/{t.transition_id}:{" "}
+            {Object.entries(t.checks)
+              .map(([k, v]) => `${k} ${v}`)
+              .join(", ") || "no checks"}
+            {t.missing.length ? ` · missing ${t.missing.join(", ")}` : ""}
+          </li>
+        ))}
+      </ul>
+      <h3>Policies proposed from observed responses</h3>
+      {!coverage.proposals.length && (
+        <p role="status">No role differences observed on routes without an owner policy.</p>
+      )}
+      {coverage.proposals.map((p) => {
+        const key = `${p.policy.method} ${p.policy.path}`;
+        return (
+          <label key={key}>
+            <input
+              type="checkbox"
+              checked={confirmed.has(key)}
+              onChange={() => onToggle?.(key)}
+            />{" "}
+            I confirm {key} should allow only {p.policy.allowed_roles.join(", ")}{" "}
+            (unconfirmed proposal; based on {p.basis.join("; ")})
+          </label>
+        );
+      })}
+      {coverage.limitations.map((l) => (
+        <p key={l}>{l}</p>
+      ))}
+    </div>
+  );
+}
+
+function CoverageSection({
+  session,
+  contract,
+  onAdopt,
+}: {
+  session: Session;
+  contract: Contract | null;
+  onAdopt?: (policies: RoutePolicy[]) => void;
+}) {
+  const [coverage, setCoverage] = useState<CoverageReport | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [browserSession, setBrowserSession] = useState("");
+  const [confirmed, setConfirmed] = useState<Set<string>>(new Set());
+  const [busy, setBusy] = useState(false);
+  async function compute() {
+    if (!contract) return;
+    setBusy(true);
+    try {
+      setCoverage(
+        await adversarialApi.coverage(session.id, contract, browserSession.trim() || null),
+      );
+      setError(null);
+      setConfirmed(new Set());
+    } catch (e) {
+      setCoverage(null);
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  const chosen =
+    coverage?.proposals
+      .filter((p) => confirmed.has(`${p.policy.method} ${p.policy.path}`))
+      .map((p) => p.policy) ?? [];
+  return (
+    <div>
+      <label>
+        P2.2 browser session (optional){" "}
+        <input
+          value={browserSession}
+          onChange={(e) => setBrowserSession(e.target.value)}
+          placeholder="p22-…"
+        />
+      </label>
+      <button
+        className="ws-button"
+        disabled={!DESKTOP_BACKEND || !contract || busy}
+        onClick={() => void compute()}
+      >
+        {busy ? "Computing…" : "Compute authorization coverage"}
+      </button>
+      <CoverageView
+        coverage={coverage}
+        error={error}
+        confirmed={confirmed}
+        onToggle={(key) =>
+          setConfirmed((s) => {
+            const next = new Set(s);
+            if (!next.delete(key)) next.add(key);
+            return next;
+          })
+        }
+      />
+      {coverage && coverage.proposals.length > 0 && (
+        <button
+          className="ws-button"
+          disabled={!chosen.length || !onAdopt}
+          onClick={() => onAdopt?.(chosen)}
+        >
+          Add {chosen.length} confirmed polic{chosen.length === 1 ? "y" : "ies"} to
+          the contract
+        </button>
+      )}
+    </div>
+  );
+}
+
 export function P23Summary({
   data,
   loadError,
@@ -419,10 +641,12 @@ export function AdversarialIntelligence({
   session,
   contract,
   authorized,
+  onAdopt,
 }: {
   session: Session;
   contract: Contract | null;
   authorized: boolean;
+  onAdopt?: (policies: RoutePolicy[]) => void;
 }) {
   const [view, setView] = useState<P23ViewName>("Live execution");
   const [data, setData] = useState<P23View | null>(null);
@@ -668,6 +892,9 @@ export function AdversarialIntelligence({
           events={events}
           report={report}
           controls={controls}
+          coverageSlot={
+            <CoverageSection session={session} contract={contract} onAdopt={onAdopt} />
+          }
         />
       </P23Boundary>
     </section>
