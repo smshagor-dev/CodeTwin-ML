@@ -239,6 +239,8 @@ export type Intelligence = {
     suggested_change: string;
     regression_test: unknown;
     requires_human_approval: boolean;
+    evidence: EvidenceLink[];
+    evidence_limitations: string[];
   }[];
   verdicts: Partial<Record<Verdict, number>>;
   limitations: string[];
@@ -285,6 +287,20 @@ export class P23ShapeError extends Error {
     this.name = "P23ShapeError";
   }
 }
+export const EVIDENCE_KINDS = [
+  "browser_action",
+  "api_route",
+  "handler",
+  "data_operation",
+  "table_definition",
+] as const;
+export type EvidenceLink = {
+  kind: (typeof EVIDENCE_KINDS)[number];
+  label: string;
+  location: string | null;
+  provenance: string;
+  confidence: number;
+};
 const VERDICT_SET: readonly Verdict[] = [
   "confirmed",
   "potential",
@@ -520,6 +536,20 @@ export function normalizeIntelligence(raw: unknown): Intelligence {
         regression_test: r.regression_test ?? null,
         // Remediation is never applied without a human, whatever the payload says.
         requires_human_approval: true,
+        evidence: list(r.evidence, `${at}.evidence`, (y, e): EvidenceLink => {
+          const l = obj(y, e);
+          const confidence = num(l.confidence, `${e}.confidence`);
+          if (confidence < 0 || confidence > 1)
+            throw new P23ShapeError(`${e}.confidence`, "confidence must be between 0 and 1");
+          return {
+            kind: oneOf(l.kind, `${e}.kind`, EVIDENCE_KINDS),
+            label: str(l.label, `${e}.label`),
+            location: optStr(l.location, `${e}.location`),
+            provenance: str(l.provenance, `${e}.provenance`),
+            confidence,
+          };
+        }),
+        evidence_limitations: strings(r.evidence_limitations, `${at}.evidence_limitations`),
       };
     }),
     verdicts,
