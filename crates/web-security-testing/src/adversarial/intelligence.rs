@@ -147,7 +147,7 @@ pub struct Intelligence {
     pub limitations: Vec<String>,
 }
 
-fn permission(method: &str, path: &str) -> String {
+pub(super) fn permission(method: &str, path: &str) -> String {
     let resource = path
         .split(['/', '?'])
         .rfind(|s| {

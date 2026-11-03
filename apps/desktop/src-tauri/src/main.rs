@@ -1136,6 +1136,7 @@ fn main() {
             adversarial_commands::p23_events,
             adversarial_commands::p23_concurrency,
             adversarial_commands::p23_model_hypotheses,
+            adversarial_commands::p23_coverage,
             prepare_network_assessment,
             approve_network_assessment,
             run_network_assessment,

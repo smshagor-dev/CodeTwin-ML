@@ -414,6 +414,7 @@ fn prerequisites(
 }
 
 mod concurrency;
+mod coverage;
 mod discovery;
 mod executor;
 mod intelligence;
@@ -424,6 +425,10 @@ pub use remediate::{
     FileEdit, FilePreview, PatchApproval, PatchProposal, ProjectTestRun, RemediationOutcome,
 };
 pub use concurrency::{run_concurrency, ConcurrencyResult, ConcurrencyRound, ConcurrencySpec};
+pub use coverage::{
+    adopt_proposals, coverage, CoverageCell, CoverageReport, PermissionCoverage, ProposedPolicy,
+    RouteCoverage, TransitionCoverage,
+};
 pub use discovery::prepare;
 pub use executor::{execute, execute_selected, execute_with_progress};
 pub use intelligence::*;

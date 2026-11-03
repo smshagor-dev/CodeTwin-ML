@@ -7,7 +7,9 @@ vi.mock("@tauri-apps/api/core", () => ({
 }));
 import { invoke } from "@tauri-apps/api/core";
 import {
+  adoptPolicies,
   adversarialApi,
+  normalizeCoverage,
   normalizeConcurrencyRun,
   normalizeEvents,
   normalizeIntelligence,
@@ -15,6 +17,7 @@ import {
   P23ShapeError,
 } from "./adversarialApi";
 import {
+  CoverageView,
   P23_VIEWS,
   P23Boundary,
   P23Panel,
@@ -168,5 +171,137 @@ describe("P2.3 dashboard states", () => {
     const out = renderToStaticMarkup(<>{boundary.render()}</>);
     expect(out).toContain("Authorization graph view could not be displayed: bad row");
     expect(out).not.toMatch(/\bpassed\b/i);
+  });
+});
+
+describe("Authorization coverage", () => {
+  const cell = (identity_id: string, state: string, extra = {}) => ({
+    identity_id,
+    role: "user",
+    expected: null,
+    observed_status: null,
+    tests: [],
+    verdict: null,
+    state,
+    ...extra,
+  });
+  const raw = {
+    version: "p2.3.1",
+    generated_ms: 1,
+    routes: [
+      {
+        method: "GET",
+        path: "/admin/orders",
+        permission: "orders:read",
+        sources: ["owner_contract"],
+        in_contract: true,
+        state: "failing",
+        cells: [
+          cell("regular", "failing", {
+            expected: "deny",
+            verdict: "confirmed",
+            tests: ["case-1"],
+          }),
+        ],
+      },
+      {
+        method: "GET",
+        path: "/api/v2/admin/audit",
+        permission: "audit:read",
+        sources: ["browser_observed"],
+        in_contract: false,
+        state: "observed_only",
+        cells: [cell("regular", "observed_only", { observed_status: 403 })],
+      },
+    ],
+    proposals: [
+      {
+        policy: {
+          method: "GET",
+          path: "/api/v2/admin/audit",
+          allowed_roles: ["admin"],
+        },
+        basis: [
+          "regular (user) observed HTTP 403",
+          "admin (admin) observed HTTP 200",
+        ],
+        status: "confirmed",
+      },
+    ],
+    totals: { failing: 1, observed_only: 1 },
+  };
+
+  it("validates coverage and never trusts a pre-confirmed proposal", () => {
+    const c = normalizeCoverage(raw);
+    expect(c.proposals[0].status).toBe("requires_owner_confirmation");
+    expect(c.permissions).toEqual([]);
+    expect(c.transitions).toEqual([]);
+    expect(() =>
+      normalizeCoverage({
+        ...raw,
+        routes: [{ ...raw.routes[0], state: "secure" }],
+      }),
+    ).toThrow(/routes\[0\]\.state: unknown coverage state "secure"/);
+    expect(() => normalizeCoverage({ ...raw, routes: undefined })).toThrow(
+      /coverage\.routes: required list/,
+    );
+    expect(() =>
+      normalizeCoverage({ ...raw, totals: { passing: "all" } }),
+    ).toThrow(/coverage\.totals\.passing: expected a number/);
+  });
+
+  it("adds confirmed policies without overwriting an existing route policy", () => {
+    const contract = {
+      authorization: [
+        {
+          method: "GET",
+          path: "/api/v2/admin/audit",
+          allowed_roles: ["user"],
+          tenant_isolated: false,
+        },
+      ],
+    } as never;
+    const next = adoptPolicies(contract, [
+      {
+        method: "GET",
+        path: "/api/v2/admin/audit",
+        allowed_roles: ["admin"],
+        tenant_isolated: false,
+      },
+      {
+        method: "GET",
+        path: "/reports",
+        allowed_roles: ["admin"],
+        tenant_isolated: false,
+      },
+    ]);
+    expect(next.authorization.map((p) => p.allowed_roles)).toEqual([
+      ["user"],
+      ["admin"],
+    ]);
+  });
+
+  it("renders failing, observed-only and empty/error states truthfully", () => {
+    const view = (props: Partial<Parameters<typeof CoverageView>[0]>) =>
+      renderToStaticMarkup(
+        <CoverageView
+          coverage={null}
+          error={null}
+          confirmed={new Set()}
+          {...props}
+        />,
+      );
+    const out = view({ coverage: normalizeCoverage(raw) });
+    expect(out).toContain("FAIL");
+    expect(out).toContain("observed (403)");
+    expect(out).toContain("(no owner policy)");
+    expect(out).toContain("unconfirmed proposal");
+    expect(view({})).toContain("Coverage not computed yet");
+    const bad = view({
+      error:
+        "Malformed P2.3 data at coverage: expected an object, received array",
+    });
+    expect(bad).toContain("Coverage unavailable");
+    expect(bad).not.toMatch(/\bpass(ing)?\b/i);
   });
 });

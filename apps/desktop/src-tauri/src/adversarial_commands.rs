@@ -483,6 +483,58 @@ pub async fn p23_concurrency(
     .map_err(|e| e.to_string())?
 }
 
+/// Authorization coverage for a session, optionally enriched with a P2.2 browser session's
+/// per-identity observations of the same origin.
+#[tauri::command]
+pub fn p23_coverage(
+    id: String,
+    assessment: Assessment,
+    browser_session: Option<String>,
+    state: tauri::State<'_, AppState>,
+) -> Result<adversarial::CoverageReport, String> {
+    let (plan, report) = session_inputs(&state.database_path, &id, &assessment)?;
+    with_database(&state, |d| {
+        let store = AdversarialStore::new(d);
+        let session = store.get(&id)?.ok_or("P2 session not found")?;
+        let verification: Option<Report> = store
+            .intelligence(&id)?
+            .and_then(|(_, v)| v)
+            .map(serde_json::from_value)
+            .transpose()
+            .map_err(|e| e.to_string())?;
+        let concurrency: Vec<adversarial::ConcurrencyResult> = store
+            .concurrency_runs(&id)?
+            .into_iter()
+            .map(serde_json::from_value)
+            .collect::<Result<_, _>>()
+            .map_err(|e| e.to_string())?;
+        let observations = match browser_session {
+            Some(browser_id) => {
+                let browser = codetwin_core::autonomous_store::AutonomousStore(d)
+                    .get(&browser_id)?
+                    .ok_or("browser session not found")?;
+                if browser.target_origin != session.target_origin {
+                    return Err("browser session targets a different origin".into());
+                }
+                browser
+                    .report
+                    .as_ref()
+                    .and_then(|r| r["browser"]["observations"].as_array().cloned())
+                    .unwrap_or_default()
+            }
+            None => Vec::new(),
+        };
+        Ok(adversarial::coverage(
+            &assessment,
+            &plan,
+            report.as_ref(),
+            verification.as_ref(),
+            &observations,
+            &concurrency,
+        ))
+    })
+}
+
 /// Merges untrusted local-model suggestions as unverified hypotheses; nothing is executed.
 #[tauri::command]
 pub fn p23_model_hypotheses(
