@@ -467,9 +467,8 @@ fn refresh_is_incremental_and_a_fix_changes_the_trace() {
     assert!(again.stats["files_reused"].as_u64().unwrap() >= 10);
 
     let path = p.root.join("services/cashback_service.py");
-    let text = std::fs::read_to_string(&path).unwrap().replace("
-", "
-").replace(
+    // Checkouts may use CRLF (Windows runners); edit on normalized text.
+    let text = std::fs::read_to_string(&path).unwrap().replace("\r\n", "\n").replace(
         "        # Deliberate defect: credits without a settled payment and without a prior-credit guard.\n",
         "        if self.payments.get_status(case_id) != \"settled\" or self.wallets.credits(case_id) > 0:\n            return 409, self.snapshot(case_id)\n",
     );
