@@ -36,7 +36,7 @@ fn is_param(s: &str) -> bool {
         || (s.starts_with('{') && s.ends_with('}'))
         || (s.starts_with('<') && s.ends_with('>'))
 }
-fn template_matches(template: &str, path: &str) -> bool {
+pub(crate) fn template_matches(template: &str, path: &str) -> bool {
     let (t, p) = (segments(template), segments(path));
     t.len() == p.len() && t.iter().zip(&p).all(|(a, b)| is_param(a) || a == b)
 }
@@ -62,7 +62,7 @@ fn ident(s: &str) -> String {
 
 /// SQL statements give a table and high confidence; ORM/query calls give a lower-confidence
 /// operation without a reliable table.
-fn data_operations(line: &str) -> Vec<(String, Option<String>, f64, &'static str)> {
+pub(crate) fn data_operations(line: &str) -> Vec<(String, Option<String>, f64, &'static str)> {
     let lower = line.to_ascii_lowercase();
     let words: Vec<&str> = line
         .split(|c: char| c.is_whitespace() || c == '(' || c == ',')
@@ -79,8 +79,14 @@ fn data_operations(line: &str) -> Vec<(String, Option<String>, f64, &'static str
                     out.push((format!("UPDATE {t}"), Some(t), 0.8, "sql_statement"));
                 }
             }
-            "insert" if lw.get(i + 1).is_some_and(|x| x == "into") => {
-                if let Some(t) = table(i + 2) {
+            // `INSERT [OR IGNORE|REPLACE] INTO t`
+            "insert"
+                if lw.get(i + 1).is_some_and(|x| x == "into")
+                    || (lw.get(i + 1).is_some_and(|x| x == "or")
+                        && lw.get(i + 3).is_some_and(|x| x == "into")) =>
+            {
+                let k = if lw[i + 1] == "into" { i + 2 } else { i + 4 };
+                if let Some(t) = table(k) {
                     out.push((format!("INSERT INTO {t}"), Some(t), 0.8, "sql_statement"));
                 }
             }
@@ -129,7 +135,7 @@ fn data_operations(line: &str) -> Vec<(String, Option<String>, f64, &'static str
     out
 }
 
-fn table_definitions(line: &str) -> Option<String> {
+pub(crate) fn table_definitions(line: &str) -> Option<String> {
     let lw: Vec<String> = line
         .split_whitespace()
         .map(|w| w.to_ascii_lowercase())
@@ -142,6 +148,10 @@ fn table_definitions(line: &str) -> Option<String> {
             2
         };
         return words.get(k).map(|t| ident(t)).filter(|t| !t.is_empty());
+    }
+    // Laravel migrations: `Schema::create('wallets', function (...) {`
+    if let Some(rest) = line.trim_start().strip_prefix("Schema::create(") {
+        return Some(ident(rest.split(',').next().unwrap_or_default())).filter(|t| !t.is_empty());
     }
     if lw.len() >= 2 && lw[0] == "model" {
         return Some(ident(words[1])).filter(|t| !t.is_empty());
@@ -511,6 +521,17 @@ app.get("/api/health", (req, res) => res.json({ ok: true }));
             Some("wallets")
         );
         assert_eq!(table_definitions("model Order {").as_deref(), Some("Order"));
+        assert_eq!(
+            table_definitions("        Schema::create('wallets', function (Blueprint $table) {")
+                .as_deref(),
+            Some("wallets")
+        );
+        assert_eq!(
+            data_operations("execute(\"INSERT OR IGNORE INTO wallets (id) VALUES (?)\")")[0]
+                .1
+                .as_deref(),
+            Some("wallets")
+        );
         assert_eq!(table_definitions("-- create table soon"), None);
     }
 }
