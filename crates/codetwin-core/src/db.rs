@@ -89,10 +89,14 @@ const DOWN_MIGRATIONS: &[(i64, &str)] = &[
         60,
         include_str!("../migrations/0060_adversarial_intelligence.down.sql"),
     ),
+    (
+        61,
+        include_str!("../migrations/0061_adversarial_remediation.down.sql"),
+    ),
 ];
 
 /// Highest schema version this build applies.
-pub const LATEST_SCHEMA_VERSION: i64 = 60;
+pub const LATEST_SCHEMA_VERSION: i64 = 61;
 /// Pre-migration backups retained next to the database file.
 const MIGRATION_BACKUPS_KEPT: usize = 3;
 
@@ -320,6 +324,10 @@ impl Database {
         self.apply_migration(
             60,
             include_str!("../migrations/0060_adversarial_intelligence.sql"),
+        )?;
+        self.apply_migration(
+            61,
+            include_str!("../migrations/0061_adversarial_remediation.sql"),
         )?;
         Ok(())
     }

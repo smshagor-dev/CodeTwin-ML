@@ -753,6 +753,190 @@ export function normalizeCoverage(raw: unknown): CoverageReport {
   };
 }
 
+export type FileEdit = { path: string; find: string; replace: string };
+export type PatchProposal = {
+  id: string;
+  test_ids: string[];
+  rules: string[];
+  edits: FileEdit[];
+  files: { path: string; before_sha256: string; after_sha256: string; diff: string }[];
+  preview_sha256: string;
+  created_ms: number;
+};
+export type RemediationVerdict = "fixed" | "not_fixed" | "inconclusive";
+export type RemediationOutcome = {
+  patch_id: string;
+  preview_sha256: string;
+  approved_by: string;
+  project_tests: {
+    command: string[];
+    exit_code: number | null;
+    passed: boolean;
+    timed_out: boolean;
+    duration_ms: number;
+    output_tail: string;
+  } | null;
+  cases: { test_id: string; rules: string[]; outcome: string }[];
+  verdict: RemediationVerdict;
+  accepted: boolean;
+  reasons: string[];
+  verified_ms: number;
+};
+export type RemediationRecord = {
+  patch_id: string;
+  status: "previewed" | "applied" | "verified" | "failed";
+  created_ms: number;
+  updated_ms: number;
+  preview_sha256: string;
+  proposal: PatchProposal;
+  approved_by: string | null;
+  outcome: RemediationOutcome | null;
+  verdict: RemediationVerdict | null;
+  error: string | null;
+};
+function sha256(v: unknown, where: string): string {
+  const s = str(v, where);
+  if (!/^[0-9a-f]{64}$/.test(s))
+    throw new P23ShapeError(where, "expected a SHA-256 hex digest");
+  return s;
+}
+function oneOf<T extends string>(v: unknown, where: string, allowed: readonly T[]): T {
+  if (allowed.includes(v as T)) return v as T;
+  throw new P23ShapeError(where, `unexpected value ${JSON.stringify(v)}`);
+}
+function bool(v: unknown, where: string): boolean {
+  if (typeof v === "boolean") return v;
+  throw new P23ShapeError(where, `expected boolean, received ${kind(v)}`);
+}
+const VERDICTS_REM = ["fixed", "not_fixed", "inconclusive"] as const;
+
+export function normalizePatchProposal(raw: unknown, where = "patch"): PatchProposal {
+  const p = obj(raw, where);
+  if (Array.isArray(p.files) && p.files.length === 0)
+    throw new P23ShapeError(`${where}.files`, "a patch preview must change at least one file");
+  return {
+    id: str(p.id, `${where}.id`),
+    test_ids: list(p.test_ids, `${where}.test_ids`, (x, at) => str(x, at), true),
+    rules: strings(p.rules, `${where}.rules`),
+    edits: list(p.edits, `${where}.edits`, (x, at) => {
+      const e = obj(x, at);
+      return {
+        path: str(e.path, `${at}.path`),
+        find: str(e.find, `${at}.find`),
+        replace: str(e.replace, `${at}.replace`),
+      };
+    }),
+    files: list(
+      p.files,
+      `${where}.files`,
+      (x, at) => {
+        const f = obj(x, at);
+        return {
+          path: str(f.path, `${at}.path`),
+          before_sha256: sha256(f.before_sha256, `${at}.before_sha256`),
+          after_sha256: sha256(f.after_sha256, `${at}.after_sha256`),
+          diff: str(f.diff, `${at}.diff`),
+        };
+      },
+      true,
+    ),
+    preview_sha256: sha256(p.preview_sha256, `${where}.preview_sha256`),
+    created_ms: num(p.created_ms, `${where}.created_ms`, 0),
+  };
+}
+
+export function normalizeRemediationOutcome(raw: unknown, where = "outcome"): RemediationOutcome {
+  const o = obj(raw, where);
+  let tests: RemediationOutcome["project_tests"] = null;
+  if (o.project_tests !== undefined && o.project_tests !== null) {
+    const t = obj(o.project_tests, `${where}.project_tests`);
+    tests = {
+      command: strings(t.command, `${where}.project_tests.command`),
+      exit_code: optNum(t.exit_code, `${where}.project_tests.exit_code`),
+      passed: bool(t.passed, `${where}.project_tests.passed`),
+      timed_out: bool(t.timed_out, `${where}.project_tests.timed_out`),
+      duration_ms: num(t.duration_ms, `${where}.project_tests.duration_ms`, 0),
+      output_tail: str(t.output_tail, `${where}.project_tests.output_tail`, ""),
+    };
+  }
+  const verdict = oneOf(o.verdict, `${where}.verdict`, VERDICTS_REM);
+  const accepted = bool(o.accepted, `${where}.accepted`);
+  // "Accepted" is only meaningful for a retest-proven fix with passing project tests.
+  if (accepted && (verdict !== "fixed" || !tests?.passed))
+    throw new P23ShapeError(`${where}.accepted`, "accepted without a fixed verdict and passing project tests");
+  return {
+    patch_id: str(o.patch_id, `${where}.patch_id`),
+    preview_sha256: sha256(o.preview_sha256, `${where}.preview_sha256`),
+    approved_by: str(o.approved_by, `${where}.approved_by`),
+    project_tests: tests,
+    cases: list(
+      o.cases,
+      `${where}.cases`,
+      (x, at) => {
+        const c = obj(x, at);
+        return {
+          test_id: str(c.test_id, `${at}.test_id`),
+          rules: strings(c.rules, `${at}.rules`),
+          outcome: oneOf(c.outcome, `${at}.outcome`, [
+            "fixed",
+            "still_vulnerable",
+            "inconclusive",
+            "not_retested",
+          ] as const),
+        };
+      },
+      true,
+    ),
+    verdict,
+    accepted,
+    reasons: strings(o.reasons, `${where}.reasons`),
+    verified_ms: num(o.verified_ms, `${where}.verified_ms`),
+  };
+}
+
+export function normalizeRemediations(raw: unknown): RemediationRecord[] {
+  return list(
+    raw,
+    "remediations",
+    (x, at) => {
+      const r = obj(x, at);
+      const status = oneOf(r.status, `${at}.status`, [
+        "previewed",
+        "applied",
+        "verified",
+        "failed",
+      ] as const);
+      const outcome =
+        r.outcome === undefined || r.outcome === null
+          ? null
+          : normalizeRemediationOutcome(r.outcome, `${at}.outcome`);
+      const verdict =
+        r.verdict === undefined || r.verdict === null
+          ? null
+          : oneOf(r.verdict, `${at}.verdict`, VERDICTS_REM);
+      if (status === "verified" && (!outcome || verdict !== outcome.verdict))
+        throw new P23ShapeError(at, "verified record without a matching outcome");
+      if (status !== "verified" && verdict !== null)
+        throw new P23ShapeError(at, `a ${status} patch cannot carry a verdict`);
+      const approval =
+        r.approval === undefined || r.approval === null ? null : obj(r.approval, `${at}.approval`);
+      return {
+        patch_id: str(r.patch_id, `${at}.patch_id`),
+        status,
+        created_ms: num(r.created_ms, `${at}.created_ms`),
+        updated_ms: num(r.updated_ms, `${at}.updated_ms`),
+        preview_sha256: sha256(r.preview_sha256, `${at}.preview_sha256`),
+        proposal: normalizePatchProposal(r.proposal, `${at}.proposal`),
+        approved_by: approval ? str(approval.approved_by, `${at}.approval.approved_by`) : null,
+        outcome,
+        verdict,
+        error: optStr(r.error, `${at}.error`),
+      };
+    },
+    true,
+  );
+}
+
 /** Adds owner-confirmed policies without overwriting an existing route policy. */
 export function adoptPolicies(contract: Contract, confirmed: RoutePolicy[]): Contract {
   const has = (p: RoutePolicy) =>
@@ -876,6 +1060,46 @@ export const adversarialApi = {
       assessment,
       browserSession,
     }).then(normalizeCoverage),
+  previewPatch: (
+    id: string,
+    assessment: Contract,
+    projectRoot: string,
+    testIds: string[],
+    edits: FileEdit[],
+  ) =>
+    invoke<unknown>("p23_patch_preview", {
+      id,
+      assessment,
+      projectRoot,
+      testIds,
+      edits,
+    }).then((r) => normalizePatchProposal(r)),
+  applyAndVerify: (
+    id: string,
+    assessment: Contract,
+    digest: string,
+    projectRoot: string,
+    patch: PatchProposal,
+    approvedBy: string,
+    testCommand: string[],
+  ) =>
+    invoke<unknown>("p23_patch_apply_verify", {
+      id,
+      assessment,
+      // The retest replays state-changing cases in the approved synthetic sandbox.
+      approval: approval(digest, true),
+      projectRoot,
+      patchId: patch.id,
+      patchApproval: {
+        patch_id: patch.id,
+        preview_sha256: patch.preview_sha256,
+        approved_by: approvedBy,
+        approved_ms: Date.now(),
+      },
+      testCommand,
+    }).then((r) => normalizeRemediationOutcome(r)),
+  remediations: (id: string) =>
+    invoke<unknown>("p23_remediations", { id }).then(normalizeRemediations),
   modelHypotheses: (id: string, assessment: Contract, raw: string) =>
     invoke<{ accepted: number; rejected: string[] }>("p23_model_hypotheses", {
       id,

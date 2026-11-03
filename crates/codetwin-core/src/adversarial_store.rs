@@ -171,6 +171,95 @@ impl<'a> AdversarialStore<'a> {
             .collect();
         rows
     }
+    /// Records a previewed patch. Re-previewing the identical patch is a no-op.
+    pub fn save_patch_preview(
+        &self,
+        session_id: &str,
+        patch_id: &str,
+        preview_sha256: &str,
+        proposal: &Value,
+        now: u64,
+    ) -> Result<(), String> {
+        self.0.connection().execute("INSERT INTO adversarial_remediations(session_id,patch_id,created_ms,updated_ms,status,preview_sha256,proposal_json) VALUES (?1,?2,?3,?3,'previewed',?4,?5) ON CONFLICT(session_id,patch_id) DO NOTHING",params![session_id,patch_id,now,preview_sha256,proposal.to_string()]).map_err(|e|e.to_string())?;
+        Ok(())
+    }
+    pub fn patch_proposal(
+        &self,
+        session_id: &str,
+        patch_id: &str,
+    ) -> Result<Option<(String, Value)>, String> {
+        let row: Option<(String, String)> = self.0.connection().query_row("SELECT status,proposal_json FROM adversarial_remediations WHERE session_id=?1 AND patch_id=?2",params![session_id,patch_id],|r|Ok((r.get(0)?,r.get(1)?))).optional().map_err(|e|e.to_string())?;
+        row.map(|(s, p)| Ok((s, serde_json::from_str(&p).map_err(|e| e.to_string())?)))
+            .transpose()
+    }
+    /// Only a previewed patch whose hash the approval quotes can move to applied.
+    pub fn mark_patch_applied(
+        &self,
+        session_id: &str,
+        patch_id: &str,
+        preview_sha256: &str,
+        approval: &Value,
+        now: u64,
+    ) -> Result<(), String> {
+        let n = self.0.connection().execute("UPDATE adversarial_remediations SET status='applied',approval_json=?4,updated_ms=?5 WHERE session_id=?1 AND patch_id=?2 AND preview_sha256=?3 AND status='previewed'",params![session_id,patch_id,preview_sha256,approval.to_string(),now]).map_err(|e|e.to_string())?;
+        if n != 1 {
+            return Err("patch is not an unapplied preview with this hash".into());
+        }
+        Ok(())
+    }
+    pub fn finish_patch(
+        &self,
+        session_id: &str,
+        patch_id: &str,
+        verdict: Option<&str>,
+        outcome: Option<&Value>,
+        error: Option<&str>,
+        now: u64,
+    ) -> Result<(), String> {
+        let status = if verdict.is_some() {
+            "verified"
+        } else {
+            "failed"
+        };
+        let n = self.0.connection().execute("UPDATE adversarial_remediations SET status=?3,verdict=?4,outcome_json=?5,error=?6,updated_ms=?7 WHERE session_id=?1 AND patch_id=?2 AND status IN ('previewed','applied')",params![session_id,patch_id,status,verdict,outcome.map(Value::to_string),error,now]).map_err(|e|e.to_string())?;
+        if n != 1 {
+            return Err("patch is not awaiting a result".into());
+        }
+        Ok(())
+    }
+    pub fn remediations(&self, session_id: &str) -> Result<Vec<Value>, String> {
+        let mut q=self.0.connection().prepare("SELECT patch_id,status,created_ms,updated_ms,preview_sha256,proposal_json,approval_json,outcome_json,verdict,error FROM adversarial_remediations WHERE session_id=?1 ORDER BY updated_ms DESC,patch_id LIMIT 100").map_err(|e|e.to_string())?;
+        let rows = q
+            .query_map([session_id], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, u64>(2)?,
+                    r.get::<_, u64>(3)?,
+                    r.get::<_, String>(4)?,
+                    r.get::<_, String>(5)?,
+                    r.get::<_, Option<String>>(6)?,
+                    r.get::<_, Option<String>>(7)?,
+                    r.get::<_, Option<String>>(8)?,
+                    r.get::<_, Option<String>>(9)?,
+                ))
+            })
+            .map_err(|e| e.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+        let parse = |s: &str| serde_json::from_str::<Value>(s).map_err(|e| e.to_string());
+        rows.into_iter()
+            .map(|(id, status, created, updated, sha, proposal, approval, outcome, verdict, error)| {
+                Ok(serde_json::json!({
+                    "patch_id": id, "status": status, "created_ms": created, "updated_ms": updated,
+                    "preview_sha256": sha, "proposal": parse(&proposal)?,
+                    "approval": approval.as_deref().map(parse).transpose()?,
+                    "outcome": outcome.as_deref().map(parse).transpose()?,
+                    "verdict": verdict, "error": error,
+                }))
+            })
+            .collect()
+    }
     pub fn list(&self) -> Result<Vec<AdversarialSession>, String> {
         let mut s=self.0.connection().prepare("SELECT id,project_id,target_origin,plan_digest,status,created_ms,updated_ms,plan_json,report_json,error FROM adversarial_sessions ORDER BY created_ms DESC,id DESC LIMIT 100").map_err(|e|e.to_string())?;
         let rows = s
@@ -285,5 +374,56 @@ mod tests {
             .save_concurrency("cc-2", &second.id, "passed?", &serde_json::json!({}), 10)
             .is_err());
         assert_eq!(s.concurrency_runs(&second.id).unwrap().len(), 1);
+
+        // Remediation: previewed -> applied (hash-bound) -> verified, never skipping a step.
+        let sha = "a".repeat(64);
+        let proposal = serde_json::json!({"id":"patch-1"});
+        s.save_patch_preview(&second.id, "patch-1", &sha, &proposal, 11)
+            .unwrap();
+        s.save_patch_preview(&second.id, "patch-1", &sha, &proposal, 12)
+            .unwrap();
+        assert!(s
+            .finish_patch(&second.id, "patch-x", Some("fixed"), None, None, 13)
+            .is_err());
+        assert!(s
+            .mark_patch_applied(
+                &second.id,
+                "patch-1",
+                &"b".repeat(64),
+                &serde_json::json!({}),
+                13
+            )
+            .is_err());
+        s.mark_patch_applied(
+            &second.id,
+            "patch-1",
+            &sha,
+            &serde_json::json!({"approved_by":"owner"}),
+            14,
+        )
+        .unwrap();
+        assert!(s
+            .mark_patch_applied(&second.id, "patch-1", &sha, &serde_json::json!({}), 15)
+            .is_err());
+        assert!(s
+            .finish_patch(&second.id, "patch-1", Some("secure"), None, None, 15)
+            .is_err());
+        s.finish_patch(
+            &second.id,
+            "patch-1",
+            Some("not_fixed"),
+            Some(&serde_json::json!({"verdict":"not_fixed"})),
+            None,
+            16,
+        )
+        .unwrap();
+        let rows = s.remediations(&second.id).unwrap();
+        assert_eq!(rows[0]["status"], "verified");
+        assert_eq!(rows[0]["verdict"], "not_fixed");
+        assert_eq!(rows[0]["approval"]["approved_by"], "owner");
+        assert_eq!(
+            s.patch_proposal(&second.id, "patch-1").unwrap().unwrap().0,
+            "verified"
+        );
     }
 }
