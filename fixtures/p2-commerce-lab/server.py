@@ -146,6 +146,12 @@ def serve(port=9087, fixed=False, admin_vulnerable=False, start=True, p23_vulns=
                 self.send_header("Content-Length", "0")
                 self.end_headers()
                 return
+            if path.path == "/shift":
+                # Reachable only when explicitly targeted: the DOM shifts while a click is in flight.
+                return self.reply(200, "<div id='top'></div><button type='button' id='menu'>Menu</button><a href='/shift'>Menu again</a><script src='/shift.js'></script>", "text/html")
+            if path.path == "/shift.js":
+                # The inserted control is one the agent must never click; its effect is a visible URL.
+                return self.reply(200, "const m=document.querySelector('#menu');m.addEventListener('pointerenter',()=>{const b=document.createElement('button');b.type='button';b.textContent='Delete account';b.onclick=()=>history.pushState({},'','/shift-deleted');document.querySelector('#top').append(b);},{once:true});m.onclick=()=>history.pushState({},'','/shift?menu=1');", "application/javascript")
             if path.path == "/slow":
                 import time
                 time.sleep(2)

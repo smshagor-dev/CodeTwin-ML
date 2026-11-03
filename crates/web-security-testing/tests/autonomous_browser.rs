@@ -111,9 +111,10 @@ fn autonomous_chromium_discovers_spa_routes_and_persists_redacted_events() {
     .unwrap();
     assert_eq!(
         report.status, "completed",
-        "contexts: {:#?}\nuncertainty: {:#?}",
-        report.contexts, report.uncertainty
+        "reason: {:?}\ncontexts: {:#?}",
+        report.status_reason, report.contexts
     );
+    assert!(report.status_reason.is_none());
     assert!(report.cleaned_up);
     assert!(report.pages_visited >= 2);
     for (identity, status) in [
@@ -181,6 +182,41 @@ fn autonomous_chromium_discovers_spa_routes_and_persists_redacted_events() {
         assert!(!serialized.contains(secret));
     }
     assert!(events.iter().any(|e| e.kind == "state"));
+}
+
+#[test]
+#[ignore = "Executed explicitly by the mandatory Linux/Windows Chromium CI matrix"]
+fn dom_shift_during_click_never_activates_an_unapproved_element() {
+    let server = lab(false, false);
+    let mut a = contract(server.1);
+    a.scope.target_url = format!("http://127.0.0.1:{}/shift", server.1);
+    let mut events = Vec::new();
+    let report = browser::explore(
+        &config(&a),
+        &runtime(),
+        AuthContext::default(),
+        "p22-dom-shift",
+        Arc::new(AtomicBool::new(false)),
+        &mut |e| {
+            events.push((e.kind.clone(), e.data.clone()));
+            Ok(())
+        },
+    )
+    .unwrap();
+    // "Delete account" is inserted under the pointer and excluded by policy; clicking the
+    // re-resolved index would activate it and consume page budget with an unplanned state.
+    assert!(
+        !events
+            .iter()
+            .any(|(_, d)| d.to_string().contains("/shift-deleted")),
+        "{events:#?}"
+    );
+    assert!(events
+        .iter()
+        .any(|(k, d)| k == "navigation"
+            && d["url"].as_str().is_some_and(|u| u.contains("/shift?menu"))));
+    assert_eq!(report.status, "completed", "{events:#?}");
+    assert!(report.cleaned_up);
 }
 
 #[test]
@@ -335,6 +371,12 @@ fn real_browser_state_budget_reports_partial_coverage() {
     assert_eq!(report.status, "partial");
     assert!(report.cleaned_up);
     assert_eq!(report.states.len(), 1);
+    let reason = report.status_reason.as_deref().unwrap_or_default();
+    assert!(reason.contains("state budget 1/1 reached"), "{reason}");
+    assert!(report
+        .uncertainty
+        .iter()
+        .any(|u| u.starts_with("Status partial:")));
 }
 
 #[test]

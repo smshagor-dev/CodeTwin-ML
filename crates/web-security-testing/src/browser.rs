@@ -56,6 +56,49 @@ pub struct BrowserReport {
     pub hypotheses: Vec<Value>,
     #[serde(default)]
     pub contexts: Vec<Value>,
+    /// Why the run is not "completed" (bounded budget, time, interruption, no document).
+    #[serde(default)]
+    pub status_reason: Option<String>,
+}
+/// Explains an engine-bounded run from its exploration summary.
+fn bounded_reason(summary: Option<&Value>) -> String {
+    let Some(s) = summary else {
+        return "engine reported bounded coverage without a summary".into();
+    };
+    let n = |k: &str| s[k].as_u64().unwrap_or(0);
+    let mut parts = Vec::new();
+    if let Some(left) = s["unvisited"].as_array().filter(|l| !l.is_empty()) {
+        parts.push(format!(
+            "page budget {}/{} used with {} queued URL(s) unvisited {:?}; visited {:?}",
+            n("pages_visited"),
+            n("max_pages"),
+            left.len(),
+            left.iter().filter_map(Value::as_str).collect::<Vec<_>>(),
+            s["visited"]
+                .as_array()
+                .map(|v| v.iter().filter_map(Value::as_str).collect::<Vec<_>>())
+                .unwrap_or_default(),
+        ));
+    }
+    if n("states_visited") >= n("max_states") && n("max_states") > 0 {
+        parts.push(format!(
+            "state budget {}/{} reached",
+            n("states_visited"),
+            n("max_states")
+        ));
+    }
+    if n("requests_observed") > n("max_requests") && n("max_requests") > 0 {
+        parts.push(format!(
+            "request budget exceeded ({}/{})",
+            n("requests_observed"),
+            n("max_requests")
+        ));
+    }
+    if parts.is_empty() {
+        "engine reported bounded coverage".into()
+    } else {
+        parts.join("; ")
+    }
 }
 fn combined_status(current: &str, next: &str) -> &'static str {
     if current == "cancelled" || next == "cancelled" {
@@ -160,9 +203,18 @@ pub fn explore_identities(
         {
             sanitize_evidence(value, &redaction_contexts);
         }
-        let context = json!({"identity_id":identity.id,"role":identity.role,"status":report.status,"cleaned_up":report.cleaned_up,"requests_completed":report.requests_completed});
+        let context = json!({"identity_id":identity.id,"role":identity.role,"status":report.status,"status_reason":report.status_reason,"cleaned_up":report.cleaned_up,"requests_completed":report.requests_completed});
         report.contexts.push(context);
+        if let Some(reason) = report.status_reason.take() {
+            report.status_reason = Some(format!("{}: {reason}", identity.id));
+        }
         if let Some(all) = &mut combined {
+            if let Some(reason) = report.status_reason.take() {
+                all.status_reason = Some(match all.status_reason.take() {
+                    Some(prev) => format!("{prev}; {reason}"),
+                    None => reason,
+                });
+            }
             all.requests_completed += report.requests_completed;
             all.pages_visited += report.pages_visited;
             all.cleaned_up &= report.cleaned_up;
@@ -549,7 +601,8 @@ pub fn explore(
         }
     });
     let start = json!({"type":"start","version":1,"session_id":session_id,"target_url":policy.target().as_str(),"identity_id":config.identity_id,"max_pages":config.max_pages,"max_states":config.max_states,"max_requests":policy.config().max_requests.min(500),"headless":config.headless,"proxy_server":proxy.address});
-    let mut report=BrowserReport {status:"interrupted".into(), requests_completed:0,pages_visited:0,observations:Vec::new(),states:Vec::new(),seeds:Vec::new(),uncertainty:vec!["Observed workflows are hypotheses until owner-approved invariants and synthetic state verification confirm them".into(),"Forms, mutating HTTP, downloads, WebSockets, external origins and potentially destructive navigation are blocked during exploration".into()],cleaned_up:false,hypotheses:Vec::new(),contexts:Vec::new()};
+    let mut report=BrowserReport {status:"interrupted".into(), requests_completed:0,pages_visited:0,observations:Vec::new(),states:Vec::new(),seeds:Vec::new(),uncertainty:vec!["Observed workflows are hypotheses until owner-approved invariants and synthetic state verification confirm them".into(),"Forms, mutating HTTP, downloads, WebSockets, external origins and potentially destructive navigation are blocked during exploration".into()],cleaned_up:false,hypotheses:Vec::new(),contexts:Vec::new(),status_reason:None};
+    let mut exploration: Option<Value> = None;
     let run = (|| -> Result<(), String> {
         writeln!(stdin, "{start}").map_err(|_| "browser start failed")?;
         let started = Instant::now();
@@ -561,6 +614,10 @@ pub fn explore(
                 report.status = if cancelled.load(Ordering::SeqCst) {
                     "cancelled"
                 } else {
+                    report.status_reason = Some(format!(
+                        "time budget of {} ms exhausted before the browser finished",
+                        config.duration_ms
+                    ));
                     "partial"
                 }
                 .into();
@@ -696,6 +753,9 @@ pub fn explore(
             if kind == "navigation" {
                 report.pages_visited = data["pages_visited"].as_u64().unwrap_or(0) as usize;
             }
+            if kind == "exploration_complete" {
+                exploration = Some(data.clone());
+            }
             on_event(&BrowserEvent {
                 timestamp_ms: now(),
                 kind: kind.into(),
@@ -721,10 +781,12 @@ pub fn explore(
                     Some("partial") => {
                         report.status = "partial".into();
                         report.cleaned_up = data["cleaned_up"] == true;
+                        report.status_reason = Some(bounded_reason(exploration.as_ref()));
                         break;
                     }
-                    Some("crashed" | "interrupted") => {
+                    Some(s @ ("crashed" | "interrupted")) => {
                         report.cleaned_up = data["cleaned_up"] == true;
+                        report.status_reason = Some(format!("browser reported {s}"));
                         break;
                     }
                     _ => {}
@@ -811,6 +873,15 @@ pub fn explore(
         }
         .into();
         report.uncertainty.push("No accessible approved document was rendered; blocked or inaccessible targets are not successful security assessments".into());
+        report.status_reason = Some("no approved document returned a 2xx response".into());
+    }
+    if report.status == "interrupted" && report.status_reason.is_none() {
+        report.status_reason = Some("browser process ended without a terminal status".into());
+    }
+    if let Some(reason) = &report.status_reason {
+        report
+            .uncertainty
+            .push(format!("Status {}: {reason}", report.status));
     }
     report.requests_completed = budget.used();
     if cancelled.load(Ordering::SeqCst) {

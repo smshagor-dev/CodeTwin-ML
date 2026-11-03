@@ -375,13 +375,20 @@ async function run(c) {
     }
   }
   if (stopped) return;
-  const bounded = queue.some((target) => !visited.has(target)) ||
+  const unvisited = [...new Set(queue.filter((target) => !visited.has(target)))];
+  const bounded = unvisited.length > 0 ||
     states.size >= c.max_states || requests > c.max_requests;
+  // Name which budget bounded coverage so "partial" is explainable, not just reported.
   emit("exploration_complete", {
     pages_visited: visited.size,
     states_visited: states.size,
     requests_observed: requests,
     bounded,
+    max_pages: c.max_pages,
+    max_states: c.max_states,
+    max_requests: c.max_requests,
+    visited: [...visited].slice(0, 50).map(location),
+    unvisited: unvisited.slice(0, 20).map(location),
   });
   await close(bounded ? "partial" : "completed");
 }
