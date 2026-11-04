@@ -42,6 +42,8 @@ pub struct AuthzDecision {
     pub response_status: Option<u16>,
     pub category: String,
     pub consistent: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relation: Option<Relation>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct AuthorizationGraph {
@@ -311,6 +313,7 @@ fn authorization_graph(a: &Assessment, plan: &Plan, report: Option<&Report>) -> 
                     owner_tenant: Some(w.owner_tenant.clone()),
                     owner_identity: None,
                     setup: None,
+                    delegates: Vec::new(),
                 })
             });
         let Some(policy) = policy else { continue };
@@ -318,7 +321,9 @@ fn authorization_graph(a: &Assessment, plan: &Plan, report: Option<&Report>) -> 
         let observed = r.and_then(|r| r.response_status).map(|s| {
             if (200..300).contains(&s) {
                 "allow"
-            } else if [401, 403].contains(&s) {
+            } else if [401, 403].contains(&s)
+                || (s == 404 && t.object_bound && r.is_some_and(|r| r.status == "passed"))
+            {
                 "deny"
             } else {
                 "other"
@@ -344,13 +349,21 @@ fn authorization_graph(a: &Assessment, plan: &Plan, report: Option<&Report>) -> 
             response_status: r.and_then(|r| r.response_status),
             category: if t.expected_allowed {
                 "permitted".into()
+            } else if matches!(
+                t.relation,
+                Some(Relation::SameTenantNonOwner | Relation::Delegate)
+            ) && policy.allowed_roles.contains(&i.role)
+            {
+                "object_level_horizontal".into()
             } else {
                 deny_category(&policy, i).into()
             },
+            relation: t.relation,
         });
         debug_assert!(
             t.kind != "authorization_matrix"
-                || expected_route_access(&policy, i) == t.expected_allowed
+                || expected_route_access(&policy, i, planner::route_relation(a, &policy, i))
+                    == t.expected_allowed
         );
     }
     // Same expected decision for the same permission and identity, different backend outcome.

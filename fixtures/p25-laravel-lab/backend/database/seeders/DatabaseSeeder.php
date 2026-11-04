@@ -15,6 +15,8 @@ class DatabaseSeeder extends Seeder
         ['name' => 'Synthetic Bob', 'email' => 'bob@tenant-a.test', 'role' => 'user', 'tenant_id' => 'tenant-a', 'token' => 'synthetic-peer-secret'],
         ['name' => 'Synthetic Carol', 'email' => 'carol@tenant-b.test', 'role' => 'user', 'tenant_id' => 'tenant-b', 'token' => 'synthetic-other-secret'],
         ['name' => 'Synthetic Dana', 'email' => 'dana@tenant-a.test', 'role' => 'admin', 'tenant_id' => 'tenant-a', 'token' => 'synthetic-admin-secret'],
+        ['name' => 'Synthetic Erin', 'email' => 'erin@tenant-a.test', 'role' => 'user', 'tenant_id' => 'tenant-a', 'token' => 'synthetic-delegate-secret', 'delegate_for' => 'alice@tenant-a.test'],
+        ['name' => 'Synthetic Frank', 'email' => 'frank@tenant-b.test', 'role' => 'admin', 'tenant_id' => 'tenant-b', 'token' => 'synthetic-foreign-admin-secret'],
     ];
 
     public function run(): void
@@ -26,6 +28,9 @@ class DatabaseSeeder extends Seeder
                 'password' => Hash::make('synthetic-password'),
                 'role' => $identity['role'],
                 'tenant_id' => $identity['tenant_id'],
+                'delegate_for' => isset($identity['delegate_for'])
+                    ? User::where('email', $identity['delegate_for'])->value('id')
+                    : null,
             ]);
             ApiToken::create(['user_id' => $user->id, 'token_hash' => hash('sha256', $identity['token'])]);
         }

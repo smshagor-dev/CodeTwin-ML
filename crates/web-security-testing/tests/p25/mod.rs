@@ -293,7 +293,17 @@ impl Drop for Lab {
 }
 
 pub fn contract_for(origin: &str) -> Assessment {
-    let raw = std::fs::read_to_string(lab_dir().join("contract.json"))
+    contract_file(origin, "contract.json")
+}
+
+/// The P2.6 contract: the P2.5 contract plus object models, a delegate, a foreign
+/// administrator and the express-refund path.
+pub fn ownership_contract_for(origin: &str) -> Assessment {
+    contract_file(origin, "contract-ownership.json")
+}
+
+fn contract_file(origin: &str, name: &str) -> Assessment {
+    let raw = std::fs::read_to_string(lab_dir().join(name))
         .unwrap()
         .replace("http://127.0.0.1:9095", origin);
     serde_json::from_str(&raw).unwrap()

@@ -15,6 +15,8 @@ return new class extends Migration
             $table->string('password');
             $table->string('role');
             $table->string('tenant_id');
+            // Synthetic delegation: this user may view the orders of the referenced user.
+            $table->unsignedBigInteger('delegate_for')->nullable();
             $table->timestamps();
         });
         Schema::create('api_tokens', function (Blueprint $table) {

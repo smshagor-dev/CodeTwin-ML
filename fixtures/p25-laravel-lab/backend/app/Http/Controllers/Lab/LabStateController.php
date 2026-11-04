@@ -36,13 +36,13 @@ class LabStateController extends Controller
     {
         $workspace = DB::table('workspaces')->where('reference', $reference)->first();
         if (! $workspace) {
-            return ['phase' => 'created', 'plan' => 'none', 'entitled_exports' => false, 'exports' => 0,
+            return ['phase' => 'created', 'exists' => false, 'plan' => 'none', 'entitled_exports' => false, 'exports' => 0,
                 'usage' => 0, 'quota_limit' => config('lab.free_quota')];
         }
         $exports = DB::table('exports')->where('workspace_id', $workspace->id)->count();
         $entitled = DB::table('subscriptions')->where('workspace_id', $workspace->id)->where('status', 'active')->where('plan', 'pro')->exists();
 
-        return ['phase' => $exports > 0 ? 'exported' : $workspace->plan, 'plan' => $workspace->plan,
+        return ['phase' => $exports > 0 ? 'exported' : $workspace->plan, 'exists' => true, 'plan' => $workspace->plan,
             'entitled_exports' => $entitled, 'exports' => $exports,
             'usage' => DB::table('usage_records')->where('workspace_id', $workspace->id)->count(),
             'quota_limit' => (int) $workspace->quota_limit];

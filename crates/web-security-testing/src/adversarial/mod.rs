@@ -54,20 +54,89 @@ pub struct RoutePolicy {
     /// and forbidden requests are checked against the state oracle.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub setup: Option<PolicySetup>,
+    /// Identities granted this route on the owner's object by delegation.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub delegates: Vec<String>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PolicySetup {
     pub workflow: String,
     pub steps: Vec<String>,
 }
-pub const SUPPORTED_ROLES: [&str; 6] = [
+pub const SUPPORTED_ROLES: [&str; 8] = [
     "anonymous",
     "user",
     "privileged",
     "admin",
+    "tenant_admin",
+    "global_admin",
     "cross_tenant",
     "expired_session",
 ];
+
+/// Object-level access model of a workflow's synthetic object: the workflow actor owns
+/// (and creates) it. Without this model, workflow cases judge tenants only and say so.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ObjectModel {
+    /// Resource kind, e.g. "order".
+    pub resource: String,
+    /// Identities granted access to the owner's objects by delegation.
+    #[serde(default)]
+    pub delegates: Vec<String>,
+    /// Transitions a delegate may perform; all others stay owner-only.
+    #[serde(default)]
+    pub delegate_transitions: Vec<String>,
+    /// Administrators of the owning tenant may operate on the object (role rules still apply).
+    #[serde(default)]
+    pub tenant_admin_access: bool,
+    /// `global_admin` identities may operate on objects of any tenant.
+    #[serde(default)]
+    pub global_admin_access: bool,
+    /// State pointer attesting that the object exists, so a 404 on a prepared object
+    /// counts as a denial rather than a missing fixture.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exists_pointer: Option<String>,
+}
+
+/// How an identity relates to a synthetic object, independent of its role.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Relation {
+    Owner,
+    Delegate,
+    SameTenantNonOwner,
+    OtherTenant,
+    TenantAdmin,
+    GlobalAdmin,
+    Anonymous,
+    ExpiredSession,
+}
+impl Relation {
+    pub fn of(i: &Identity, owner: &Identity, delegates: &[String]) -> Self {
+        match i.role.as_str() {
+            "anonymous" => Self::Anonymous,
+            "expired_session" => Self::ExpiredSession,
+            _ if i.id == owner.id => Self::Owner,
+            "global_admin" => Self::GlobalAdmin,
+            _ if i.tenant != owner.tenant => Self::OtherTenant,
+            "admin" | "tenant_admin" => Self::TenantAdmin,
+            _ if delegates.contains(&i.id) => Self::Delegate,
+            _ => Self::SameTenantNonOwner,
+        }
+    }
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Owner => "owner",
+            Self::Delegate => "delegate",
+            Self::SameTenantNonOwner => "same_tenant_non_owner",
+            Self::OtherTenant => "other_tenant",
+            Self::TenantAdmin => "tenant_admin",
+            Self::GlobalAdmin => "global_admin",
+            Self::Anonymous => "anonymous",
+            Self::ExpiredSession => "expired_session",
+        }
+    }
+}
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Transition {
     pub id: String,
@@ -132,6 +201,8 @@ pub struct Workflow {
     pub state_pointer: Option<String>,
     pub transitions: Vec<Transition>,
     pub invariants: Vec<Invariant>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub object: Option<ObjectModel>,
 }
 #[derive(Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -177,6 +248,13 @@ pub struct TestCase {
     /// Authorization case whose `setup` steps come from this workflow (see `PolicySetup`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub setup_workflow_id: Option<String>,
+    /// The identity's relation to the case's synthetic object, when an owner is known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relation: Option<Relation>,
+    /// The case's object exists (prepared by its owner) and its access is judged by an
+    /// owner-declared object model, so a 404 is a denial, not a missing fixture.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub object_bound: bool,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Plan {
@@ -347,6 +425,23 @@ fn validate(a: &Assessment) -> Result<ScopePolicy, String> {
             }
             prerequisites(w, &t.id, &mut BTreeSet::new(), &mut Vec::new())?;
         }
+        if let Some(o) = &w.object {
+            if o.resource.is_empty()
+                || o.resource.len() > 64
+                || o.delegates.len() > 16
+                || o.delegates
+                    .iter()
+                    .any(|d| d == &w.actor_id || !a.identities.iter().any(|i| &i.id == d))
+                || o.delegate_transitions
+                    .iter()
+                    .any(|t| !w.transitions.iter().any(|x| &x.id == t))
+                || o.exists_pointer
+                    .as_ref()
+                    .is_some_and(|p| !p.starts_with('/') || p.len() > 512)
+            {
+                return Err("object model needs a bounded resource, declared non-owner delegates and known transitions".into());
+            }
+        }
         let mut rule_ids = BTreeSet::new();
         for rule in &w.invariants {
             if rule.id.is_empty()
@@ -381,6 +476,17 @@ fn validate(a: &Assessment) -> Result<ScopePolicy, String> {
             .is_some_and(|o| !a.identities.iter().any(|i| &i.id == o))
         {
             return Err("object owner must be a declared synthetic identity".into());
+        }
+        if !r.delegates.is_empty()
+            && (r.owner_identity.is_none()
+                || r.delegates.len() > 16
+                || r.delegates.iter().any(|d| {
+                    Some(d) == r.owner_identity.as_ref() || !a.identities.iter().any(|i| &i.id == d)
+                }))
+        {
+            return Err(
+                "route delegates must be declared non-owner identities of an owned object".into(),
+            );
         }
         if r.tenant_isolated && r.owner_tenant.as_ref().is_none_or(|t| t.is_empty()) {
             return Err(
@@ -590,6 +696,162 @@ mod policy_setup_tests {
         .unwrap();
         assert_eq!(r.results[0].status, "skipped");
         assert_eq!(r.requests_used, 0);
+    }
+}
+
+#[cfg(test)]
+mod object_model_tests {
+    use super::*;
+
+    fn lab() -> Assessment {
+        serde_json::from_str(include_str!(
+            "../../../../fixtures/p25-laravel-lab/contract-ownership.json"
+        ))
+        .unwrap()
+    }
+    fn case<'a>(tests: &'a [TestCase], transition: &str, who: &str) -> &'a TestCase {
+        tests
+            .iter()
+            .find(|t| {
+                t.kind == "cross_route_access"
+                    && t.transition_id.as_deref() == Some(transition)
+                    && t.identity_id == who
+            })
+            .unwrap()
+    }
+
+    #[test]
+    fn relations_separate_tenant_membership_from_ownership() {
+        let a = lab();
+        let id = |n: &str| a.identities.iter().find(|i| i.id == n).unwrap();
+        let owner = id("regular");
+        let d = vec!["delegate".to_string()];
+        let rel = |n: &str| Relation::of(id(n), owner, &d);
+        assert_eq!(rel("regular"), Relation::Owner);
+        assert_eq!(rel("peer"), Relation::SameTenantNonOwner);
+        assert_eq!(rel("delegate"), Relation::Delegate);
+        assert_eq!(rel("other"), Relation::OtherTenant);
+        assert_eq!(rel("admin"), Relation::TenantAdmin);
+        assert_eq!(rel("foreign_admin"), Relation::OtherTenant);
+        assert_eq!(rel("anonymous"), Relation::Anonymous);
+        assert_eq!(rel("expired"), Relation::ExpiredSession);
+        let global = Identity {
+            role: "global_admin".into(),
+            tenant: "tenant-z".into(),
+            ..id("admin").clone()
+        };
+        assert_eq!(Relation::of(&global, owner, &d), Relation::GlobalAdmin);
+    }
+
+    #[test]
+    fn same_tenant_non_owners_are_denied_on_a_real_prepared_object() {
+        let tests = build_tests(&lab()).unwrap();
+        let peer = case(&tests, "pay", "peer");
+        assert!(!peer.expected_allowed && peer.object_bound);
+        assert_eq!(peer.relation, Some(Relation::SameTenantNonOwner));
+        // The owner creates the object first, so a refusal is a real verdict, not a 404.
+        assert_eq!(peer.setup, ["order"]);
+        // Creating one's own object is not an ownership question.
+        let create = case(&tests, "order", "peer");
+        assert!(create.expected_allowed && create.setup.is_empty());
+        // Delegation covers only the declared operations.
+        let read = tests
+            .iter()
+            .find(|t| {
+                t.method == "GET"
+                    && t.path == "/api/orders/{{case_id}}"
+                    && t.identity_id == "delegate"
+            })
+            .unwrap();
+        assert!(read.expected_allowed);
+        assert!(!case(&tests, "express_refund", "delegate").expected_allowed);
+    }
+
+    #[test]
+    fn object_model_grants_follow_the_declared_policy() {
+        let mut a = lab();
+        let w = a.workflows.iter_mut().find(|w| w.id == "commerce").unwrap();
+        let o = w.object.as_mut().unwrap();
+        o.delegate_transitions = vec!["cashback".into()];
+        o.tenant_admin_access = true;
+        w.transitions
+            .iter_mut()
+            .find(|t| t.id == "request_refund")
+            .unwrap()
+            .allowed_roles
+            .push("admin".into());
+        let tests = build_tests(&a).unwrap();
+        assert!(case(&tests, "cashback", "delegate").expected_allowed);
+        assert!(!case(&tests, "pay", "delegate").expected_allowed);
+        assert!(case(&tests, "request_refund", "admin").expected_allowed);
+        // The role layer still applies to tenant administrators.
+        assert!(!case(&tests, "pay", "admin").expected_allowed);
+        assert!(!case(&tests, "request_refund", "foreign_admin").expected_allowed);
+    }
+
+    #[test]
+    fn identities_of_the_same_class_are_tested_once() {
+        let mut a = lab();
+        let mut twin = a
+            .identities
+            .iter()
+            .find(|i| i.id == "peer")
+            .unwrap()
+            .clone();
+        twin.id = "peer-2".into();
+        a.identities.push(twin);
+        let tests = build_tests(&a).unwrap();
+        assert!(!tests
+            .iter()
+            .any(|t| t.kind == "cross_route_access" && t.identity_id == "peer-2"));
+        // Route policies still list every identity.
+        assert!(tests
+            .iter()
+            .any(|t| t.kind == "authorization_matrix" && t.identity_id == "peer-2"));
+    }
+
+    #[test]
+    fn workflows_without_an_object_model_report_the_uncertainty() {
+        let mut a = lab();
+        for w in &mut a.workflows {
+            w.object = None;
+        }
+        let tests = build_tests(&a).unwrap();
+        let peer = case(&tests, "pay", "peer");
+        // Tenant-only knowledge: no ownership verdict, and no object preparation is implied.
+        assert!(peer.expected_allowed && !peer.object_bound);
+        let plan = prepare(&a, Arc::new(AtomicBool::new(false))).unwrap();
+        assert!(plan
+            .uncertainty
+            .iter()
+            .any(|u| u.contains("'commerce' declares no object model")));
+    }
+
+    #[test]
+    fn invalid_object_models_are_rejected() {
+        let cases: [(&str, fn(&mut Assessment)); 5] = [
+            ("unknown delegate", |a| {
+                a.workflows[0].object.as_mut().unwrap().delegates = vec!["ghost".into()]
+            }),
+            ("owner as delegate", |a| {
+                a.workflows[0].object.as_mut().unwrap().delegates = vec!["regular".into()]
+            }),
+            ("unknown transition", |a| {
+                a.workflows[0].object.as_mut().unwrap().delegate_transitions = vec!["x".into()]
+            }),
+            ("relative pointer", |a| {
+                a.workflows[0].object.as_mut().unwrap().exists_pointer = Some("exists".into())
+            }),
+            ("route delegate without owner", |a| {
+                a.authorization[3].delegates = vec!["peer".into()]
+            }),
+        ];
+        for (name, break_it) in cases {
+            let mut a = lab();
+            break_it(&mut a);
+            assert!(assessment_digest(&a).is_err(), "{name} must be rejected");
+        }
+        assert!(assessment_digest(&lab()).is_ok());
     }
 }
 

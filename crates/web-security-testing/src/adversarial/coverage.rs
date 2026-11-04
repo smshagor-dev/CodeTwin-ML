@@ -3,7 +3,7 @@
 //! Browser differences only ever become *proposed* policies; nothing is a finding until
 //! an adopted policy has been executed and verified.
 use super::intelligence::permission;
-use super::planner::expected_route_access;
+use super::planner::{expected_route_access, expected_transition_access, route_relation};
 use super::*;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -187,9 +187,18 @@ pub fn coverage(
         let mut cells = Vec::new();
         for (id, role, identity) in &people {
             let expected = match (policy, transition, identity) {
-                (Some(p), _, Some(i)) => Some(expected_route_access(p, i)),
+                (Some(p), _, Some(i)) => Some(expected_route_access(p, i, route_relation(a, p, i))),
                 (None, Some((w, t)), Some(i)) => {
-                    Some(t.allowed_roles.contains(&i.role) && i.tenant == w.owner_tenant)
+                    let owner = a.identities.iter().find(|o| o.id == w.actor_id);
+                    let delegates = w
+                        .object
+                        .as_ref()
+                        .map(|o| o.delegates.as_slice())
+                        .unwrap_or(&[]);
+                    owner.map(|o| {
+                        i.id == o.id
+                            || expected_transition_access(w, t, i, Relation::of(i, o, delegates))
+                    })
                 }
                 _ => None,
             }
@@ -326,6 +335,7 @@ pub fn coverage(
                 owner_tenant: None,
                 owner_identity: None,
                 setup: None,
+                delegates: Vec::new(),
             },
             basis,
             status: "requires_owner_confirmation".into(),
