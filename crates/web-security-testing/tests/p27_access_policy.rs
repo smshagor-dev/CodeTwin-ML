@@ -249,7 +249,7 @@ fn route(
             let Some(pos) = docs.shares.iter().position(|s| s.0 == *id) else {
                 return (404, json!({}));
             };
-            if !docs.owners[docs.shares[pos].2].iter().any(|x| *x == user) {
+            if !docs.owners[docs.shares[pos].2].contains(&user) {
                 return (403, json!({}));
             }
             docs.shares.remove(pos);
@@ -258,7 +258,7 @@ fn route(
         ("POST", ["docs", doc, "transfer"]) => {
             let to = body["to"].as_str().and_then(known);
             match (docs.owners.get_mut(*doc), to) {
-                (Some(o), Some(to)) if o.iter().any(|x| *x == user) => {
+                (Some(o), Some(to)) if o.contains(&user) => {
                     *o = vec![to];
                     (200, json!({}))
                 }
@@ -448,6 +448,14 @@ fn shared_resources_follow_the_declared_policy_end_to_end() {
     );
     let cov = access_coverage(&a, &plan, Some(&report));
     assert_eq!(cov.dimensions["lifecycle"].len(), 3);
+    // `CODETWIN_P27_FIXTURE_OUT=<file>` saves this run in the desktop's persisted shape.
+    if let Ok(out) = std::env::var("CODETWIN_P27_FIXTURE_OUT") {
+        let mut value = serde_json::to_value(&report).unwrap();
+        value["coverage"] = serde_json::to_value(&cov).unwrap();
+        let run = json!({"id":"ac-fixture","created_ms":report.finished_ms,"status":report.status,
+            "findings":report.findings.len(),"plan":plan,"report":value,"error":null});
+        std::fs::write(out, serde_json::to_string_pretty(&run).unwrap()).unwrap();
+    }
     assert!(cov.dimensions["relation"]["delegate"].passed >= 1);
     assert!(cov.dimensions["relation"]["explicit_deny"].passed >= 1);
     assert!(cov.reasons.is_empty(), "{:?}", cov.reasons);

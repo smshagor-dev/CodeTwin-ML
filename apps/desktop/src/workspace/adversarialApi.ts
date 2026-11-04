@@ -75,6 +75,8 @@ export type Contract = {
   workflows: Workflow[];
   sandbox_origin: string;
   synthetic_data_confirmed: boolean;
+  /** P2.7 relationship policy; passed through to the backend unchanged. */
+  access?: Record<string, unknown> | null;
 };
 export type Case = {
   id: string;
