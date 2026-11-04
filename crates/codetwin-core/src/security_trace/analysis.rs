@@ -307,6 +307,7 @@ pub(crate) fn checks_in(line: &str) -> Vec<&'static str> {
             "hasrole(",
             "has_role(",
             "haspermission",
+            "has_perm(",
             "has_permission",
             "permission_required",
             "is_superuser",

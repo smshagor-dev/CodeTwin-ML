@@ -1,10 +1,21 @@
-//! Bounded path-sensitive guard analysis (P2.6). Each traced C-like function body (PHP,
-//! TypeScript/JavaScript, Go, Java, C#) is parsed into a structured statement tree:
-//! sequences, `if`/`else`, loops, `try`/`catch`/`finally` and inline closures; `switch`
-//! is kept opaque. Paths through it are enumerated with their branch conditions,
-//! contradictory conditions are pruned, and every statement records which guard kinds
-//! dominate it on each path. A sensitive operation is statically protected only if a guard
-//! of the required kind lies on every feasible path from some function on its call chain.
+//! Bounded path-sensitive guard analysis (P2.6, extended in P2.7). Each traced function
+//! body is parsed into a structured statement tree: sequences, `if`/`else`/`elif`, loops,
+//! `try`/`catch`/`except`/`finally`, inline closures, C-like `switch`/`case` (with
+//! fall-through and `break`), PHP and Rust `match`, and Python `match`/`case`. C-like
+//! languages (PHP, TypeScript/JavaScript, Java, C#, Kotlin), brace languages with
+//! unparenthesised conditions (Go, Rust) and indentation-structured Python are supported.
+//! Paths are enumerated with their branch conditions, contradictory conditions are pruned,
+//! and every statement records which guard kinds dominate it on each path. A sensitive
+//! operation is statically protected only if a guard of the required kind lies on every
+//! feasible path from some function on its call chain.
+//!
+//! Conditions are abstracted deterministically: a condition is split into a disjunction
+//! of conjunctions of atoms (`||`/`or`, `&&`/`and`). A branch entered when the condition
+//! holds is guarded only by kinds every disjunct guarantees; a denial exit (`throw`,
+//! `abort`, `raise`, a 401/403 return) guards the fall-through with kinds any failing
+//! disjunct would have caught; an early success `return` guards nothing on its own.
+//! Helpers whose every return value is a check (`return $doc->owner_id === $user->id`)
+//! lend their kinds to conditions that call them.
 //!
 //! This is not symbolic execution: conditions are compared as normalised text, loops run
 //! zero or one time, exceptions inside `try` jump to `catch` before any guard in the `try`,
@@ -98,12 +109,78 @@ enum Stmt {
         start: usize,
         end: usize,
     },
+    /// `switch`/`case`, `match`: arms tried in order on `subject`.
+    Switch {
+        subject: (usize, usize),
+        arms: Vec<Arm>,
+        /// C-like arms continue into the next one unless they leave it.
+        fallthrough: bool,
+        /// Some arm always matches (`match` must; a `default`/`_` arm does).
+        exhaustive: bool,
+        /// `break` leaves the switch (C-like) rather than an enclosing loop.
+        breaks: bool,
+    },
+}
+
+#[derive(Debug)]
+struct Arm {
+    /// Pattern text; `None` for `default` / `_`.
+    label: Option<(usize, usize)>,
+    body: Vec<Stmt>,
+}
+
+/// Lexical profile of a supported language.
+#[derive(Debug, Clone, Copy, Default)]
+struct Syntax {
+    /// `#` starts a comment (PHP, Python).
+    hash_comments: bool,
+    /// Conditions need no parentheses (`if x {`): Go and Rust.
+    paren_free: bool,
+    /// `'` delimits only character literals; lifetimes stay code.
+    rust: bool,
+    /// Indentation-structured blocks and triple-quoted strings.
+    python: bool,
+    /// `switch` arms do not fall through.
+    go: bool,
+    /// `match` is an expression with `pattern => arm` arms (PHP 8, Rust).
+    match_expr: bool,
+}
+
+fn syntax(language: &str) -> Option<Syntax> {
+    let s = Syntax::default();
+    Some(match language {
+        "PHP" => Syntax {
+            hash_comments: true,
+            match_expr: true,
+            ..s
+        },
+        "TypeScript" | "JavaScript" | "TSX" | "JSX" | "Java" | "C#" | "Kotlin" => s,
+        "Go" => Syntax {
+            paren_free: true,
+            go: true,
+            ..s
+        },
+        "Rust" => Syntax {
+            paren_free: true,
+            rust: true,
+            match_expr: true,
+            ..s
+        },
+        "Python" => Syntax {
+            hash_comments: true,
+            python: true,
+            ..s
+        },
+        _ => return None,
+    })
 }
 
 /// Replaces comment and string contents with spaces, byte for byte, so offsets and line
 /// numbers survive. `code` keeps strings (for conditions); `masked` blanks them as well.
-/// `#` starts a comment only in PHP; in TypeScript/JavaScript it is a private member.
-fn mask(src: &str, hash_comments: bool) -> (Vec<u8>, Vec<u8>) {
+/// `#` starts a comment only in PHP and Python; in TypeScript/JavaScript it is a private
+/// member and in Rust an attribute.
+fn mask(src: &str, syn: Syntax) -> (Vec<u8>, Vec<u8>) {
+    let hash_comments = syn.hash_comments;
     let b = src.as_bytes();
     let mut code = b.to_vec();
     let mut masked = b.to_vec();
@@ -131,7 +208,15 @@ fn mask(src: &str, hash_comments: bool) -> (Vec<u8>, Vec<u8>) {
             blank(&mut code, i, end);
             blank(&mut masked, i, end);
             i = end;
-        } else if c == b'\'' || c == b'"' || c == b'`' {
+        } else if syn.python && (src[i..].starts_with("\"\"\"") || src[i..].starts_with("'''")) {
+            let quote = &src[i..i + 3];
+            let end = src[i + 3..].find(quote).map_or(b.len(), |p| i + 3 + p + 3);
+            blank(&mut masked, i + 3, end.saturating_sub(3));
+            i = end;
+        } else if syn.rust && c == b'\'' && !rust_char_literal(b, i) {
+            // A lifetime (`'a`), not a character literal.
+            i += 1;
+        } else if c == b'\'' || c == b'"' || (c == b'`' && !syn.rust && !syn.python) {
             let mut j = i + 1;
             while j < b.len() && b[j] != c {
                 j += if b[j] == b'\\' { 2 } else { 1 };
@@ -146,6 +231,23 @@ fn mask(src: &str, hash_comments: bool) -> (Vec<u8>, Vec<u8>) {
     (code, masked)
 }
 
+/// `'x'`, `'\n'`, `'\u{1F600}'` or a multi-byte `'é'` at `i`; otherwise a lifetime.
+fn rust_char_literal(b: &[u8], i: usize) -> bool {
+    match b.get(i + 1) {
+        Some(b'\\') => true,
+        Some(&c) => {
+            let width = match c {
+                0x00..=0x7f => 1,
+                0xc0..=0xdf => 2,
+                0xe0..=0xef => 3,
+                _ => 4,
+            };
+            b.get(i + 1 + width) == Some(&b'\'')
+        }
+        None => false,
+    }
+}
+
 fn is_ident(c: u8) -> bool {
     c.is_ascii_alphanumeric() || c == b'_' || c == b'$'
 }
@@ -154,9 +256,128 @@ struct Parser<'a> {
     m: &'a [u8],
     count: usize,
     failed: bool,
+    syn: Syntax,
 }
 
 impl Parser<'_> {
+    /// First offset at depth 0 (of `()[]{}`) from `p` where `stop` holds, before `end`.
+    fn top_level(&self, p: usize, end: usize, stop: impl Fn(usize) -> bool) -> Option<usize> {
+        let mut depth = 0i32;
+        let mut k = p;
+        while k < end {
+            if depth == 0 && stop(k) {
+                return Some(k);
+            }
+            match self.m[k] {
+                b'(' | b'[' | b'{' => depth += 1,
+                b')' | b']' | b'}' => depth -= 1,
+                _ => {}
+            }
+            if depth < 0 {
+                return None;
+            }
+            k += 1;
+        }
+        None
+    }
+    /// A condition or loop head: `( ... )`, or, for Go and Rust, everything up to the
+    /// block's `{`. Returns (head, offset of the head's end).
+    fn head(&self, p: usize, end: usize) -> Option<(usize, usize)> {
+        if self.syn.paren_free {
+            let s = self.ws(p, end);
+            let b = self.top_level(s, end, |k| self.m[k] == b'{')?;
+            Some((s, b))
+        } else {
+            self.paren(p, end)
+        }
+    }
+    /// Offset after a head returned by `head` (a closing parenthesis is skipped).
+    fn after_head(&self, h: (usize, usize)) -> usize {
+        if self.syn.paren_free {
+            h.1
+        } else {
+            h.1 + 1
+        }
+    }
+    /// `case` / `default` arms of a C-like switch block body.
+    fn case_arms(&mut self, p: usize, end: usize, nesting: usize) -> Option<Vec<Arm>> {
+        let mut arms = Vec::new();
+        let mut k = self.ws(p, end);
+        while k < end {
+            let (label, colon) = if self.word(k, end, "case") {
+                let c = self.top_level(k + 4, end, |x| {
+                    self.m[x] == b':' && self.m.get(x + 1) != Some(&b':') && self.m[x - 1] != b':'
+                })?;
+                (Some((k + 4, c)), c)
+            } else if self.word(k, end, "default") {
+                let c = self.ws(k + 7, end);
+                (c < end && self.m[c] == b':').then_some(())?;
+                (None, c)
+            } else {
+                return None;
+            };
+            let mut body = Vec::new();
+            let mut q = colon + 1;
+            loop {
+                q = self.ws(q, end);
+                if q >= end || self.word(q, end, "case") || self.word(q, end, "default") {
+                    break;
+                }
+                self.count += 1;
+                if self.count > MAX_STMTS || self.failed {
+                    self.failed = true;
+                    return None;
+                }
+                q = self.stmt(q, end, nesting + 1, &mut body);
+            }
+            arms.push(Arm { label, body });
+            k = q;
+        }
+        Some(arms)
+    }
+    /// `pattern => arm,` arms of a PHP or Rust `match` block body.
+    fn match_arms(&mut self, p: usize, end: usize, nesting: usize) -> Option<Vec<Arm>> {
+        let mut arms = Vec::new();
+        let mut k = self.ws(p, end);
+        while k < end {
+            let arrow = self.top_level(k, end, |x| {
+                self.m[x] == b'=' && self.m.get(x + 1) == Some(&b'>')
+            })?;
+            let label_text = String::from_utf8_lossy(&self.m[k..arrow])
+                .trim()
+                .to_string();
+            let label = (!["default", "_"].contains(&label_text.as_str())).then_some((k, arrow));
+            let q = self.ws(arrow + 2, end);
+            let (body, next) = if q < end && self.m[q] == b'{' {
+                let close = self.matching(q, end)?;
+                let body = self.block(q + 1, close - 1, nesting + 1);
+                let n = self.ws(close, end);
+                (
+                    body,
+                    if n < end && self.m[n] == b',' {
+                        n + 1
+                    } else {
+                        close
+                    },
+                )
+            } else {
+                let e = self.top_level(q, end, |x| self.m[x] == b',').unwrap_or(end);
+                (self.block(q, e, nesting + 1), (e + 1).min(end))
+            };
+            arms.push(Arm { label, body });
+            k = self.ws(next, end);
+        }
+        Some(arms)
+    }
+    /// A statement containing a top-level `match` expression (PHP 8, Rust): returns the
+    /// offset of the `match` keyword.
+    fn match_keyword(&self, p: usize, end: usize) -> Option<usize> {
+        if !self.syn.match_expr {
+            return None;
+        }
+        let stop = self.top_level(p, end, |k| self.m[k] == b';' || self.m[k] == b'{')?;
+        (p..stop).find(|&k| self.word(k, end, "match"))
+    }
     fn ws(&self, mut p: usize, end: usize) -> usize {
         while p < end && self.m[p].is_ascii_whitespace() {
             p += 1;
@@ -251,17 +472,17 @@ impl Parser<'_> {
             return p + 1;
         }
         if self.word(p, end, "if") {
-            let Some(cond) = self.paren(p + 2, end) else {
+            let Some(cond) = self.head(p + 2, end) else {
                 self.failed = true;
                 return end;
             };
-            let after = self.ws(cond.1 + 1, end);
+            let after = self.ws(self.after_head(cond), end);
             if after < end && m[after] == b':' {
                 // PHP alternative syntax is not modelled.
                 self.failed = true;
                 return end;
             }
-            let (then, mut q) = self.body(cond.1 + 1, end, nesting);
+            let (then, mut q) = self.body(self.after_head(cond), end, nesting);
             let mut other = None;
             let e = self.ws(q, end);
             if self.word(e, end, "elseif") {
@@ -278,14 +499,19 @@ impl Parser<'_> {
         }
         for kw in ["foreach", "for", "while"] {
             if self.word(p, end, kw) {
-                let Some(head) = self.paren(p + kw.len(), end) else {
+                let Some(head) = self.head(p + kw.len(), end) else {
                     self.failed = true;
                     return end;
                 };
-                let (body, q) = self.body(head.1 + 1, end, nesting);
+                let (body, q) = self.body(self.after_head(head), end, nesting);
                 out.push(Stmt::Loop(body));
                 return q;
             }
+        }
+        if self.syn.rust && self.word(p, end, "loop") {
+            let (body, q) = self.body(p + 4, end, nesting);
+            out.push(Stmt::Loop(body));
+            return q;
         }
         if self.word(p, end, "do") {
             let (body, q) = self.body(p + 2, end, nesting);
@@ -325,14 +551,80 @@ impl Parser<'_> {
             return q;
         }
         if self.word(p, end, "switch") {
-            let q = self
-                .paren(p + 6, end)
-                .map(|h| self.ws(h.1 + 1, end))
-                .and_then(|b| (b < end && m[b] == b'{').then(|| self.matching(b, end)))
-                .flatten()
-                .unwrap_or(end);
-            out.push(Stmt::Opaque { start: p, end: q });
-            return q;
+            let head = self.head(p + 6, end);
+            let brace = head.map(|h| self.ws(self.after_head(h), end));
+            let close = brace
+                .filter(|&b| b < end && m[b] == b'{')
+                .and_then(|b| self.matching(b, end));
+            let (Some(subject), Some(b), Some(close)) = (head, brace, close) else {
+                out.push(Stmt::Opaque { start: p, end });
+                return end;
+            };
+            // An unrecognised arm shape stays opaque (ambiguous), never guessed.
+            let count = self.count;
+            match self.case_arms(b + 1, close - 1, nesting) {
+                Some(arms) if !self.failed => {
+                    let exhaustive = arms.iter().any(|a| a.label.is_none());
+                    out.push(Stmt::Switch {
+                        subject,
+                        arms,
+                        fallthrough: !self.syn.go,
+                        exhaustive,
+                        breaks: true,
+                    });
+                }
+                _ => {
+                    self.failed = false;
+                    self.count = count;
+                    out.push(Stmt::Opaque {
+                        start: p,
+                        end: close,
+                    });
+                }
+            }
+            return close;
+        }
+        if let Some(k) = self.match_keyword(p, end) {
+            let subject = if self.syn.rust {
+                self.head(k + 5, end)
+            } else {
+                self.paren(k + 5, end)
+            };
+            let brace = subject.map(|h| self.ws(self.after_head(h), end));
+            let close = brace
+                .filter(|&b| b < end && m[b] == b'{')
+                .and_then(|b| self.matching(b, end));
+            if let (Some(subject), Some(b), Some(close)) = (subject, brace, close) {
+                let count = self.count;
+                if let Some(arms) = self
+                    .match_arms(b + 1, close - 1, nesting)
+                    .filter(|_| !self.failed)
+                {
+                    out.push(Stmt::Switch {
+                        subject,
+                        arms,
+                        fallthrough: false,
+                        exhaustive: true,
+                        breaks: false,
+                    });
+                    // What precedes the expression (`return`, `$x =`) runs after it.
+                    if m[p..k].iter().any(|c| !c.is_ascii_whitespace()) {
+                        out.push(Stmt::Simple {
+                            start: p,
+                            end: k,
+                            closures: Vec::new(),
+                        });
+                    }
+                    return close;
+                }
+                self.failed = false;
+                self.count = count;
+                out.push(Stmt::Opaque {
+                    start: p,
+                    end: close,
+                });
+                return close;
+            }
         }
         self.simple(p, end, nesting, out)
     }
@@ -391,6 +683,329 @@ impl Parser<'_> {
     }
 }
 
+/// One logical Python line: physical lines joined while brackets are open or a line ends
+/// with `\`. Offsets index the masked text; blank and comment-only lines are dropped.
+#[derive(Debug, Clone, Copy)]
+struct PyLine {
+    indent: usize,
+    start: usize,
+    end: usize,
+}
+
+const PY_HEADERS: [&str; 15] = [
+    "if", "elif", "else", "for", "while", "try", "except", "finally", "with", "match", "case",
+    "def", "class", "async", "@",
+];
+
+impl Parser<'_> {
+    fn py_lines(&self) -> Vec<PyLine> {
+        let m = self.m;
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i < m.len() {
+            let line_start = i;
+            let mut k = i;
+            while k < m.len() && (m[k] == b' ' || m[k] == b'\t') {
+                k += 1;
+            }
+            let indent = k - line_start;
+            let start = k;
+            let mut depth = 0i32;
+            loop {
+                if k >= m.len() {
+                    break;
+                }
+                match m[k] {
+                    b'(' | b'[' | b'{' => depth += 1,
+                    b')' | b']' | b'}' => depth -= 1,
+                    b'\n' => {
+                        let continued = depth > 0
+                            || m[start..k].iter().rev().find(|c| !c.is_ascii_whitespace())
+                                == Some(&b'\\');
+                        if !continued {
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+                k += 1;
+            }
+            if m[start..k].iter().any(|c| !c.is_ascii_whitespace()) {
+                out.push(PyLine {
+                    indent,
+                    start,
+                    end: k,
+                });
+            }
+            i = k + 1;
+        }
+        out
+    }
+    /// Header keyword of a logical line, if it opens a compound statement.
+    fn py_keyword(&self, l: &PyLine) -> Option<&'static str> {
+        if self.m[l.start] == b'@' {
+            return Some("@");
+        }
+        PY_HEADERS
+            .iter()
+            .copied()
+            .find(|kw| *kw != "@" && self.word(l.start, l.end, kw))
+    }
+    /// The `:` ending a compound header (not a slice, annotation, walrus or lambda).
+    fn py_colon(&self, l: &PyLine) -> Option<usize> {
+        let mut lambdas = 0usize;
+        let mut k = l.start;
+        let mut depth = 0i32;
+        while k < l.end {
+            match self.m[k] {
+                b'(' | b'[' | b'{' => depth += 1,
+                b')' | b']' | b'}' => depth -= 1,
+                b'l' if depth == 0 && self.word(k, l.end, "lambda") => lambdas += 1,
+                b':' if depth == 0 && self.m.get(k + 1) != Some(&b'=') => {
+                    if lambdas == 0 {
+                        return Some(k);
+                    }
+                    lambdas -= 1;
+                }
+                _ => {}
+            }
+            k += 1;
+        }
+        None
+    }
+    /// The suite of the header at `lines[i]`: an inline statement after its colon, or the
+    /// following lines indented deeper. Returns (statements, index after the suite).
+    fn py_suite(
+        &mut self,
+        lines: &[PyLine],
+        i: usize,
+        colon: usize,
+        nesting: usize,
+    ) -> (Vec<Stmt>, usize) {
+        let l = lines[i];
+        if self.m[colon + 1..l.end]
+            .iter()
+            .any(|c| !c.is_ascii_whitespace())
+        {
+            let s = self.ws(colon + 1, l.end);
+            return (
+                vec![Stmt::Simple {
+                    start: s,
+                    end: l.end,
+                    closures: Vec::new(),
+                }],
+                i + 1,
+            );
+        }
+        match lines.get(i + 1) {
+            Some(n) if n.indent > l.indent => self.py_block(lines, i + 1, n.indent, nesting + 1),
+            _ => {
+                self.failed = true;
+                (Vec::new(), i + 1)
+            }
+        }
+    }
+    fn py_block(
+        &mut self,
+        lines: &[PyLine],
+        mut i: usize,
+        indent: usize,
+        nesting: usize,
+    ) -> (Vec<Stmt>, usize) {
+        let mut out = Vec::new();
+        if nesting > MAX_NESTING {
+            self.failed = true;
+            return (out, lines.len());
+        }
+        while i < lines.len() && !self.failed {
+            let l = lines[i];
+            if l.indent < indent {
+                break;
+            }
+            if l.indent > indent {
+                self.failed = true;
+                break;
+            }
+            self.count += 1;
+            if self.count > MAX_STMTS {
+                self.failed = true;
+                break;
+            }
+            let kw = self.py_keyword(&l);
+            let colon = kw.filter(|k| *k != "@").and_then(|_| self.py_colon(&l));
+            let simple = Stmt::Simple {
+                start: l.start,
+                end: l.end,
+                closures: Vec::new(),
+            };
+            match (kw, colon) {
+                (Some("if"), Some(c)) => {
+                    let (stmt, next) = self.py_if(lines, i, c, l.start + 2, nesting);
+                    out.push(stmt);
+                    i = next;
+                }
+                (Some("for" | "while"), Some(c)) => {
+                    let (body, mut next) = self.py_suite(lines, i, c, nesting);
+                    out.push(Stmt::Loop(body));
+                    // A loop's `else` runs after a loop that did not `break`.
+                    if let Some(e) = lines
+                        .get(next)
+                        .filter(|e| e.indent == indent && self.word(e.start, e.end, "else"))
+                    {
+                        let c = self.py_colon(e).unwrap_or(e.end);
+                        let (els, n) = self.py_suite(lines, next, c, nesting);
+                        out.extend(els);
+                        next = n;
+                    }
+                    i = next;
+                }
+                (Some("try"), Some(c)) => {
+                    let (mut body, mut next) = self.py_suite(lines, i, c, nesting);
+                    let mut catches = Vec::new();
+                    let mut finally = None;
+                    while let Some(h) = lines.get(next).copied().filter(|h| h.indent == indent) {
+                        let Some(hc) = self.py_colon(&h) else { break };
+                        if self.word(h.start, h.end, "except") {
+                            let (cb, n) = self.py_suite(lines, next, hc, nesting);
+                            catches.push(cb);
+                            next = n;
+                        } else if self.word(h.start, h.end, "else") {
+                            // Runs when the body raised nothing.
+                            let (eb, n) = self.py_suite(lines, next, hc, nesting);
+                            body.extend(eb);
+                            next = n;
+                        } else if self.word(h.start, h.end, "finally") {
+                            let (fb, n) = self.py_suite(lines, next, hc, nesting);
+                            finally = Some(fb);
+                            next = n;
+                        } else {
+                            break;
+                        }
+                    }
+                    out.push(Stmt::Try {
+                        body,
+                        catches,
+                        finally,
+                    });
+                    i = next;
+                }
+                (Some("with"), Some(c)) => {
+                    out.push(Stmt::Simple {
+                        start: l.start,
+                        end: c,
+                        closures: Vec::new(),
+                    });
+                    let (body, next) = self.py_suite(lines, i, c, nesting);
+                    out.extend(body);
+                    i = next;
+                }
+                (Some("async"), Some(c))
+                    if self.word(self.ws(l.start + 5, l.end), l.end, "with")
+                        || self.word(self.ws(l.start + 5, l.end), l.end, "for") =>
+                {
+                    let is_for = self.word(self.ws(l.start + 5, l.end), l.end, "for");
+                    let (body, next) = self.py_suite(lines, i, c, nesting);
+                    if is_for {
+                        out.push(Stmt::Loop(body));
+                    } else {
+                        out.push(Stmt::Simple {
+                            start: l.start,
+                            end: c,
+                            closures: Vec::new(),
+                        });
+                        out.extend(body);
+                    }
+                    i = next;
+                }
+                (Some("match"), Some(c)) => {
+                    let subject = (self.ws(l.start + 5, c), c);
+                    let mut arms = Vec::new();
+                    let mut next = i + 1;
+                    let arm_indent = lines.get(next).map_or(0, |n| n.indent);
+                    if arm_indent <= indent {
+                        self.failed = true;
+                        break;
+                    }
+                    while let Some(h) = lines.get(next).copied().filter(|h| h.indent == arm_indent)
+                    {
+                        let (true, Some(hc)) =
+                            (self.word(h.start, h.end, "case"), self.py_colon(&h))
+                        else {
+                            self.failed = true;
+                            break;
+                        };
+                        let pattern = (self.ws(h.start + 4, hc), hc);
+                        let text = String::from_utf8_lossy(&self.m[pattern.0..pattern.1])
+                            .trim()
+                            .to_string();
+                        let (body, n) = self.py_suite(lines, next, hc, nesting + 1);
+                        arms.push(Arm {
+                            label: (text != "_").then_some(pattern),
+                            body,
+                        });
+                        next = n;
+                    }
+                    let exhaustive = arms.iter().any(|a| a.label.is_none());
+                    out.push(Stmt::Switch {
+                        subject,
+                        arms,
+                        fallthrough: false,
+                        exhaustive,
+                        breaks: false,
+                    });
+                    i = next;
+                }
+                (Some("def" | "class" | "async"), Some(c)) => {
+                    // A nested definition runs later, if at all: its body is not on this path.
+                    out.push(Stmt::Simple {
+                        start: l.start,
+                        end: c,
+                        closures: Vec::new(),
+                    });
+                    let (_, next) = self.py_suite(lines, i, c, nesting);
+                    i = next;
+                }
+                (Some("elif" | "else" | "except" | "finally" | "case"), _) => {
+                    // A continuation clause without its opening header.
+                    self.failed = true;
+                }
+                _ => {
+                    out.push(simple);
+                    i += 1;
+                }
+            }
+        }
+        (out, i)
+    }
+    /// `if` / `elif` chain starting at `lines[i]`, with the condition starting at `from`.
+    fn py_if(
+        &mut self,
+        lines: &[PyLine],
+        i: usize,
+        colon: usize,
+        from: usize,
+        nesting: usize,
+    ) -> (Stmt, usize) {
+        let l = lines[i];
+        let cond = (self.ws(from, colon), colon);
+        let (then, next) = self.py_suite(lines, i, colon, nesting);
+        let mut other = None;
+        let mut after = next;
+        if let Some(e) = lines.get(next).copied().filter(|e| e.indent == l.indent) {
+            if let (true, Some(c)) = (self.word(e.start, e.end, "elif"), self.py_colon(&e)) {
+                let (stmt, n) = self.py_if(lines, next, c, e.start + 4, nesting + 1);
+                other = Some(vec![stmt]);
+                after = n;
+            } else if let (true, Some(c)) = (self.word(e.start, e.end, "else"), self.py_colon(&e)) {
+                let (o, n) = self.py_suite(lines, next, c, nesting);
+                other = Some(o);
+                after = n;
+            }
+        }
+        (Stmt::If { cond, then, other }, after)
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord)]
 struct State {
     guards: BTreeSet<&'static str>,
@@ -424,6 +1039,10 @@ pub(crate) struct FunctionPaths {
     pub exit_guards: BTreeSet<&'static str>,
     exits_seen: bool,
     pub non_controlling: Vec<(usize, String)>,
+    /// Check kinds every `return <value>` computes: a call to this function used as a
+    /// condition is that check (e.g. `canEdit()` returning an owner comparison).
+    pub returns_checks: BTreeSet<&'static str>,
+    returns_seen: bool,
 }
 
 pub(crate) struct LineQuery {
@@ -467,6 +1086,14 @@ impl FunctionPaths {
                 .unwrap_or_default(),
         })
     }
+    fn note_return_value(&mut self, kinds: BTreeSet<&'static str>) {
+        if self.returns_seen {
+            self.returns_checks.retain(|k| kinds.contains(k));
+        } else {
+            self.returns_checks = kinds;
+            self.returns_seen = true;
+        }
+    }
     fn note_exit(&mut self, s: &State) {
         if self.exits_seen {
             self.exit_guards.retain(|k| s.holds(k));
@@ -485,9 +1112,127 @@ struct Analyzer<'a> {
     call_guards: &'a BTreeMap<usize, BTreeSet<&'static str>>,
     /// Absolute lines that hold a sensitive operation or a call toward one.
     sinks: &'a BTreeSet<usize>,
+    /// Callee short name -> check kinds its return value computes (see `returns_checks`).
+    predicates: &'a BTreeMap<String, BTreeSet<&'static str>>,
     location: &'a str,
     fp: FunctionPaths,
     branches: usize,
+    /// States leaving through `break`/`continue`, per enclosing loop or C-like switch.
+    breaks: Vec<Vec<State>>,
+}
+
+/// One atom of a condition and whether it states that a check failed (`!x`, `not x`,
+/// `a !== b`, `cannot(...)`).
+struct Atom {
+    text: String,
+    negative: bool,
+}
+
+/// Splits `text` at top-level occurrences of any of `ops` (outside brackets and quotes).
+fn split_top(text: &str, ops: &[&str]) -> Vec<String> {
+    let b = text.as_bytes();
+    let mut parts = Vec::new();
+    let (mut depth, mut quote, mut last, mut k) = (0i32, None::<u8>, 0, 0);
+    while k < b.len() {
+        let c = b[k];
+        match quote {
+            Some(q) => {
+                if c == b'\\' {
+                    k += 1;
+                } else if c == q {
+                    quote = None;
+                }
+            }
+            None => match c {
+                b'\'' | b'"' => quote = Some(c),
+                b'(' | b'[' | b'{' => depth += 1,
+                b')' | b']' | b'}' => depth -= 1,
+                _ if depth == 0 => {
+                    if let Some(op) = ops.iter().find(|op| text[k..].starts_with(*op)) {
+                        parts.push(text[last..k].trim().to_string());
+                        k += op.len();
+                        last = k;
+                        continue;
+                    }
+                }
+                _ => {}
+            },
+        }
+        k += 1;
+    }
+    parts.push(text[last..].trim().to_string());
+    parts.retain(|p| !p.is_empty());
+    parts
+}
+
+/// The condition as a disjunction of conjunctions of atoms. Outer parentheses around the
+/// whole condition or an atom are removed.
+fn dnf(cond: &str) -> Vec<Vec<Atom>> {
+    /// Removes parentheses that enclose everything: "(a) && (b)" stays as it is.
+    fn strip(s: &str) -> &str {
+        let t = s.trim();
+        if !t.starts_with('(') {
+            return t;
+        }
+        let mut depth = 0;
+        for (k, c) in t.bytes().enumerate() {
+            match c {
+                b'(' => depth += 1,
+                b')' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return if k == t.len() - 1 { strip(&t[1..k]) } else { t };
+                    }
+                }
+                _ => {}
+            }
+        }
+        t
+    }
+    split_top(strip(cond), &["||", " or "])
+        .iter()
+        .map(|d| {
+            split_top(strip(d), &["&&", " and "])
+                .into_iter()
+                .map(|a| {
+                    let t = strip(&a).to_string();
+                    let l = t.to_ascii_lowercase();
+                    let negative = (l.starts_with('!') && !l.starts_with("!="))
+                        || l.starts_with("not ")
+                        || l.contains("!=")
+                        || l.contains("<>")
+                        || l.contains(" is not ")
+                        || l.contains("cannot(")
+                        || l.contains("denies(");
+                    Atom { text: t, negative }
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// A statement that leaves by refusing the request (as opposed to an early success).
+fn denial_text(lower: &str) -> bool {
+    match exit_word(lower) {
+        Some("throw") => true,
+        Some("return") => [
+            "403",
+            "401",
+            "forbidden",
+            "unauthori",
+            "denied",
+            "deny",
+            "permission",
+            "not_found",
+            "notfound",
+            "404",
+            "abort",
+            "err(",
+        ]
+        .iter()
+        .any(|w| lower.contains(w)),
+        _ => false,
+    }
 }
 
 fn normalise(s: &str) -> String {
@@ -507,7 +1252,10 @@ fn exit_word(lower: &str) -> Option<&'static str> {
         "break" | "continue" => Some("loop"),
         _ if head.starts_with("abort(")
             || head.starts_with("notfound(")
-            || head.starts_with("redirect(") =>
+            || head.starts_with("redirect(")
+            || head.starts_with("panic!(")
+            || head.starts_with("bail!(")
+            || head.starts_with("unreachable!(") =>
         {
             Some("throw")
         }
@@ -557,6 +1305,11 @@ impl Analyzer<'_> {
                     || catches.iter().any(|c| self.contains_sink(c))
                     || finally.as_ref().is_some_and(|f| self.contains_sink(f))
             }
+            Stmt::Switch { subject, arms, .. } => {
+                self.span(subject.0, subject.1)
+                    .any(|l| self.sinks.contains(&l))
+                    || arms.iter().any(|a| self.contains_sink(&a.body))
+            }
         })
     }
     /// Every path through `stmts` leaves the function (or loop).
@@ -578,6 +1331,43 @@ impl Analyzer<'_> {
                 finally.as_ref().is_some_and(|f| self.always_exits(f))
                     || (self.always_exits(body) && catches.iter().all(|c| self.always_exits(c)))
             }
+            // Every arm leaves (and some arm always matches); a C-like `break` only leaves
+            // the switch, so those arms do not count.
+            Stmt::Switch {
+                arms,
+                exhaustive: true,
+                breaks,
+                ..
+            } => arms
+                .iter()
+                .all(|a| self.always_exits(&a.body) && !(*breaks && self.breaks_out(&a.body))),
+            _ => false,
+        })
+    }
+    /// Some statement directly in `stmts` is `break`/`continue`.
+    fn breaks_out(&self, stmts: &[Stmt]) -> bool {
+        stmts.iter().any(|s| match s {
+            Stmt::Simple { start, end, .. } => {
+                exit_word(&self.text(*start, *end).to_ascii_lowercase()) == Some("loop")
+            }
+            Stmt::If { then, other, .. } => {
+                self.breaks_out(then) || other.as_ref().is_some_and(|o| self.breaks_out(o))
+            }
+            _ => false,
+        })
+    }
+    /// Every path through `stmts` that leaves does so by refusing the request.
+    fn denies(&self, stmts: &[Stmt]) -> bool {
+        stmts.iter().any(|s| match s {
+            Stmt::Simple { start, end, .. } => {
+                denial_text(&self.text(*start, *end).to_ascii_lowercase())
+            }
+            Stmt::If {
+                then,
+                other: Some(o),
+                ..
+            } => self.denies(then) && self.denies(o),
+            Stmt::Try { body, .. } => self.denies(body),
             _ => false,
         })
     }
@@ -631,10 +1421,20 @@ impl Analyzer<'_> {
                     self.branch(*cond, then, other.as_deref(), states)
                 }
                 Stmt::Loop(body) => {
+                    // Zero or one iteration; `break`/`continue` rejoin after the loop.
+                    self.breaks.push(Vec::new());
                     let mut after = self.walk(body, states.clone());
+                    after.extend(self.breaks.pop().unwrap_or_default());
                     after.extend(states);
                     self.bound(after)
                 }
+                Stmt::Switch {
+                    subject,
+                    arms,
+                    fallthrough,
+                    exhaustive,
+                    breaks,
+                } => self.switch(*subject, arms, *fallthrough, *exhaustive, *breaks, states),
                 Stmt::Try {
                     body,
                     catches,
@@ -677,10 +1477,13 @@ impl Analyzer<'_> {
             .filter(|l| !inner.iter().any(|r| r.contains(l)))
             .collect();
         self.record(own.iter().copied(), &states);
-        // Closure bodies may run zero or more times: their guards never leak out.
+        // Closure bodies may run zero or more times: their guards never leak out, and a
+        // `break` inside one never reaches an enclosing loop.
+        let outer = std::mem::take(&mut self.breaks);
         for (_, _, body) in closures {
             let _ = self.walk(body, states.clone());
         }
+        self.breaks = outer;
         // The statement's own text: closure bodies are analysed on their own.
         let mut own_code = self.code[start..end.min(self.code.len())].to_vec();
         for (a, b, _) in closures {
@@ -724,14 +1527,137 @@ impl Analyzer<'_> {
         Self::guard(&mut states, &kinds, &site);
         match exit_word(&lower) {
             Some("return") => {
+                // `return <value>`: what the value checks, for callers using it as a condition.
+                let value = text.trim_start()[6..].trim().trim_end_matches(';').trim();
+                if !value.is_empty() {
+                    let kinds = self.atom_kinds(value);
+                    self.fp.note_return_value(kinds);
+                }
                 for s in &states {
                     self.fp.note_exit(s);
+                }
+                Vec::new()
+            }
+            Some("loop") => {
+                if let Some(top) = self.breaks.last_mut() {
+                    top.extend(states);
                 }
                 Vec::new()
             }
             Some(_) => Vec::new(),
             None => states,
         }
+    }
+    /// Guard kinds a single condition atom checks, including kinds of a called predicate.
+    fn atom_kinds(&self, atom: &str) -> BTreeSet<&'static str> {
+        let mut kinds: BTreeSet<&'static str> = checks_in(&format!("if ({atom})"))
+            .into_iter()
+            .filter(|k| GUARD_KINDS.contains(k))
+            .collect();
+        // A role flag tested on its own (`user.is_admin`, `not request.user.is_staff`).
+        let lower = atom.to_ascii_lowercase();
+        if ["is_admin", "is_staff", "is_superuser", "isadmin"]
+            .iter()
+            .any(|f| lower.contains(f))
+        {
+            kinds.insert("authorization");
+        }
+        for (name, k) in self.predicates {
+            let at = atom.find(&format!("{name}("));
+            let bounded = at.is_some_and(|i| {
+                i == 0 || !is_ident(atom.as_bytes()[i - 1]) || atom.as_bytes()[i - 1] == b'$'
+            });
+            if bounded {
+                kinds.extend(k.iter().copied());
+            }
+        }
+        kinds
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn switch(
+        &mut self,
+        subject: (usize, usize),
+        arms: &[Arm],
+        fallthrough: bool,
+        exhaustive: bool,
+        breaks: bool,
+        states: Vec<State>,
+    ) -> Vec<State> {
+        let stext = self.text(subject.0, subject.1);
+        self.record(self.span(subject.0, subject.1 + 1), &states);
+        let conds: Vec<Option<String>> = arms
+            .iter()
+            .map(|a| {
+                a.label
+                    .map(|(x, y)| format!("{stext} == {}", self.text(x, y)))
+            })
+            .collect();
+        // Entering an arm: its pattern matched and every earlier pattern did not.
+        let not_earlier = |me: &mut Self, mut s: Vec<State>, upto: usize| {
+            for c in conds.iter().take(upto).flatten() {
+                s = me.with_cond(&s, c, false);
+            }
+            s
+        };
+        if breaks {
+            self.breaks.push(Vec::new());
+        }
+        let mut out = Vec::new();
+        let mut carry: Vec<State> = Vec::new();
+        for (k, arm) in arms.iter().enumerate() {
+            let mut entry = match &conds[k] {
+                Some(c) => {
+                    let s = self.with_cond(&states, c, true);
+                    not_earlier(self, s, k)
+                }
+                None => not_earlier(self, states.clone(), conds.len()),
+            };
+            self.branches += 1;
+            let id = self.branches;
+            if let Some(c) = &conds[k] {
+                // The arm runs only when its pattern matched (e.g. `role == 'admin'`). Unlike
+                // an `if` body, the match is a fact of the whole path: it persists after the
+                // arm, so `match (true) { isAdmin() => .., default => throw }` guards what
+                // follows.
+                let kinds = self.atom_kinds(c);
+                let site = format!("{}:{}", self.location, self.line_of(subject.0));
+                Self::guard(&mut entry, &kinds, &site);
+            }
+            if fallthrough {
+                entry.extend(std::mem::take(&mut carry));
+            }
+            let after = self.walk_scoped(&arm.body, entry, id);
+            if fallthrough {
+                carry = after;
+            } else {
+                out.extend(after);
+            }
+        }
+        out.extend(carry);
+        if !exhaustive {
+            let skipped = not_earlier(self, states, conds.len());
+            out.extend(skipped);
+        }
+        if breaks {
+            // `walk_scoped` already ended each arm's guard on the states parked here.
+            out.extend(self.breaks.pop().unwrap_or_default());
+        }
+        self.bound(out)
+    }
+    /// Walks `stmts` with branch-scoped guard `id`, then ends that guard on every state that
+    /// left the region, including states parked by `break` for an enclosing loop or switch.
+    fn walk_scoped(&mut self, stmts: &[Stmt], states: Vec<State>, id: usize) -> Vec<State> {
+        let marks: Vec<usize> = self.breaks.iter().map(Vec::len).collect();
+        let mut out = self.walk(stmts, states);
+        for s in &mut out {
+            s.scoped.retain(|(b, _, _)| *b != id);
+        }
+        for (level, mark) in marks.into_iter().enumerate() {
+            for s in self.breaks[level].iter_mut().skip(mark) {
+                s.scoped.retain(|(b, _, _)| *b != id);
+            }
+        }
+        out
     }
     fn branch(
         &mut self,
@@ -747,36 +1673,94 @@ impl Analyzer<'_> {
             .into_iter()
             .filter(|k| CHECK_KINDS.contains(k))
             .collect();
-        let mut kinds: BTreeSet<&'static str> = checks_in(&format!("if ({ctext})"))
-            .into_iter()
-            .filter(|k| GUARD_KINDS.contains(k))
-            .collect();
+        // A helper that always guards before returning guards whichever way it answers.
+        let mut called = BTreeSet::new();
         for l in span.clone() {
             if let Some(k) = self.call_guards.get(&l) {
-                kinds.extend(k.iter().copied());
+                called.extend(k.iter().copied());
             }
         }
         let first = *span.start();
         let site = format!("{}:{first}", self.location);
+        let terms: Vec<Vec<(BTreeSet<&'static str>, bool)>> = dnf(&ctext)
+            .iter()
+            .map(|d| {
+                d.iter()
+                    .map(|a| (self.atom_kinds(&a.text), a.negative))
+                    .collect()
+            })
+            .collect();
+        // Kinds every set guarantees. Owner-or-admin alternatives satisfy authorization as a
+        // class even though neither specific kind holds on its own.
+        let intersect = |sets: &mut dyn Iterator<Item = BTreeSet<&'static str>>| {
+            let sets: Vec<_> = sets.collect();
+            let mut out: BTreeSet<&'static str> = sets
+                .iter()
+                .cloned()
+                .reduce(|a, b| a.intersection(&b).copied().collect())
+                .unwrap_or_default();
+            let class = ["authorization", "ownership_check"];
+            if !sets.is_empty()
+                && sets.iter().all(|s| class.iter().any(|k| s.contains(k)))
+                && !class.iter().any(|k| out.contains(k))
+            {
+                out.insert("authorization");
+            }
+            out
+        };
+        // Entering `then`: some disjunct holds, i.e. all of its positive atoms passed.
+        let then_kinds = intersect(&mut terms.iter().map(|d| {
+            d.iter()
+                .filter(|(_, neg)| !neg)
+                .flat_map(|(k, _)| k.iter().copied())
+                .collect()
+        }));
+        // Leaving on denial: falling through means every disjunct failed, so each failing
+        // atom shared by all of a disjunct's conjuncts was checked.
+        let fall_kinds: BTreeSet<&'static str> = terms
+            .iter()
+            .flat_map(|d| intersect(&mut d.iter().map(|(k, _)| k.clone())))
+            .collect();
+        // Entering `else`: every disjunct failed; a lone negative atom then passed.
+        let else_kinds: BTreeSet<&'static str> = terms
+            .iter()
+            .filter(|d| d.len() == 1 && d[0].1)
+            .flat_map(|d| d[0].0.iter().copied())
+            .collect();
         let exits = self.always_exits(then);
-        let negated = ctext.trim_start().starts_with('!');
+        // An early success return is not a refusal: authorization is not implied after it,
+        // unless the condition itself states the failed check (`if (!owns) return ...`).
+        let denial = self.denies(then);
         let mut then_in = self.with_cond(&states, &ctext, true);
+        Self::guard(&mut then_in, &called, &site);
         self.branches += 1;
         let id = self.branches;
-        if !exits && !negated && !kinds.is_empty() {
+        if !exits && !then_kinds.is_empty() {
             // The branch body runs only when the check holds; the guard ends with it.
             for s in &mut then_in {
-                s.scoped.push((id, kinds.clone(), site.clone()));
+                s.scoped.push((id, then_kinds.clone(), site.clone()));
             }
         }
-        let mut then_out = self.walk(then, then_in);
-        for s in &mut then_out {
-            s.scoped.retain(|(b, _, _)| *b != id);
-        }
+        let then_out = self.walk_scoped(then, then_in, id);
         let mut else_in = self.with_cond(&states, &ctext, false);
+        Self::guard(&mut else_in, &called, &site);
         if exits {
+            let all_negative = terms.iter().all(|d| d.iter().all(|(_, n)| *n));
+            let kept: BTreeSet<&'static str> = fall_kinds
+                .into_iter()
+                .filter(|k| {
+                    denial || all_negative || !["authorization", "ownership_check"].contains(k)
+                })
+                .collect();
             // Failing the check leaves the function: the fall-through is guarded.
-            Self::guard(&mut else_in, &kinds, &site);
+            Self::guard(&mut else_in, &kept, &site);
+        }
+        self.branches += 1;
+        let else_id = self.branches;
+        if !else_kinds.is_empty() && other.is_some() {
+            for s in &mut else_in {
+                s.scoped.push((else_id, else_kinds.clone(), site.clone()));
+            }
         }
         if !all_kinds.is_empty() && !exits && !self.contains_sink(then) {
             self.fp.non_controlling.push((
@@ -788,7 +1772,7 @@ impl Analyzer<'_> {
             ));
         }
         let else_out = match other {
-            Some(o) => self.walk(o, else_in),
+            Some(o) => self.walk_scoped(o, else_in, else_id),
             None => else_in,
         };
         let mut all = then_out;
@@ -798,6 +1782,7 @@ impl Analyzer<'_> {
 }
 
 /// Analyses a function whose body spans `lines[start_line-1 .. end_line]` (1-based).
+#[cfg(test)]
 pub(crate) fn analyze_function(
     lines: &[String],
     start_line: usize,
@@ -807,29 +1792,69 @@ pub(crate) fn analyze_function(
     call_guards: &BTreeMap<usize, BTreeSet<&'static str>>,
     sinks: &BTreeSet<usize>,
 ) -> FunctionPaths {
-    let supported = matches!(
+    analyze_function_with(
+        lines,
+        start_line,
+        end_line,
         language,
-        "PHP" | "TypeScript" | "JavaScript" | "TSX" | "JSX" | "Go" | "Java" | "C#" | "Kotlin"
-    );
+        location,
+        call_guards,
+        sinks,
+        &BTreeMap::new(),
+    )
+}
+
+/// `analyze_function` with predicate summaries of the function's callees.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn analyze_function_with(
+    lines: &[String],
+    start_line: usize,
+    end_line: usize,
+    language: &str,
+    location: &str,
+    call_guards: &BTreeMap<usize, BTreeSet<&'static str>>,
+    sinks: &BTreeSet<usize>,
+    predicates: &BTreeMap<String, BTreeSet<&'static str>>,
+) -> FunctionPaths {
     let fp = FunctionPaths::default();
-    if !supported || start_line == 0 || end_line > lines.len() || start_line > end_line {
+    let Some(syn) = syntax(language) else {
+        return fp;
+    };
+    if start_line == 0 || end_line > lines.len() || start_line > end_line {
         return fp;
     }
     let text = lines[start_line - 1..end_line].join("\n");
-    let (code, masked) = mask(&text, language == "PHP");
+    let (code, masked) = mask(&text, syn);
     let mut parser = Parser {
         m: &masked,
         count: 0,
         failed: false,
+        syn,
     };
-    // The body is the first brace block after the signature.
-    let Some(open) = masked.iter().position(|&c| c == b'{') else {
-        return fp;
+    let stmts = if syn.python {
+        // The body is the suite of the first `def` (decorators may precede it).
+        let pl = parser.py_lines();
+        let Some(i) = pl.iter().position(|l| {
+            parser.word(l.start, l.end, "def")
+                || (parser.word(l.start, l.end, "async")
+                    && parser.word(parser.ws(l.start + 5, l.end), l.end, "def"))
+        }) else {
+            return fp;
+        };
+        let Some(colon) = parser.py_colon(&pl[i]) else {
+            return fp;
+        };
+        parser.py_suite(&pl, i, colon, 0).0
+    } else {
+        // The body is the first brace block after the signature.
+        let Some(open) = masked.iter().position(|&c| c == b'{') else {
+            return fp;
+        };
+        let Some(close) = parser.matching(open, masked.len()) else {
+            return fp;
+        };
+        parser.block(open + 1, close - 1, 0)
     };
-    let Some(close) = parser.matching(open, masked.len()) else {
-        return fp;
-    };
-    let stmts = parser.block(open + 1, close - 1, 0);
     if parser.failed {
         return fp;
     }
@@ -846,12 +1871,14 @@ pub(crate) fn analyze_function(
         line_starts,
         call_guards,
         sinks,
+        predicates,
         location,
         fp: FunctionPaths {
             supported: true,
             ..Default::default()
         },
         branches: 0,
+        breaks: Vec::new(),
     };
     let end_states = a.walk(&stmts, vec![State::default()]);
     // Falling off the end is a normal exit too.
@@ -942,6 +1969,7 @@ impl Composer<'_, '_> {
         }
         let node = self.input.graph.nodes.get(symbol)?.clone();
         let mut call_guards: BTreeMap<usize, BTreeSet<&'static str>> = BTreeMap::new();
+        let mut predicates: BTreeMap<String, BTreeSet<&'static str>> = BTreeMap::new();
         let mut sinks = self.sinks.get(symbol).cloned().unwrap_or_default();
         for e in self.outgoing(symbol) {
             let Some(callee) = e.callee.as_deref() else {
@@ -954,6 +1982,20 @@ impl Composer<'_, '_> {
                         .or_default()
                         .extend(fp.exit_guards.iter().copied());
                 }
+                // A predicate helper (service, policy) whose answer is a check.
+                let name = e
+                    .callee_label
+                    .rsplit([':', '.', '>'])
+                    .next()
+                    .unwrap_or_default()
+                    .trim_end_matches("()")
+                    .to_string();
+                if !fp.returns_checks.is_empty() && !name.is_empty() {
+                    predicates
+                        .entry(name)
+                        .or_default()
+                        .extend(fp.returns_checks.iter().copied());
+                }
             }
             if self.reaches_sink(callee, 0) {
                 sinks.insert(e.line);
@@ -965,13 +2007,21 @@ impl Composer<'_, '_> {
             .get(node.start_line.saturating_sub(1)..node.end_line.min(source.len()))?
             .join("\n");
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        (&body, &node.language, node.start_line, &call_guards, &sinks).hash(&mut h);
+        (
+            &body,
+            &node.language,
+            node.start_line,
+            &call_guards,
+            &sinks,
+            &predicates,
+        )
+            .hash(&mut h);
         let key = h.finish();
         let cached = cache().lock().ok().and_then(|c| c.get(&key).cloned());
         let fp = match cached {
             Some(fp) => fp,
             None => {
-                let fp = Arc::new(analyze_function(
+                let fp = Arc::new(analyze_function_with(
                     &source,
                     node.start_line,
                     node.end_line,
@@ -979,6 +2029,7 @@ impl Composer<'_, '_> {
                     &node.path,
                     &call_guards,
                     &sinks,
+                    &predicates,
                 ));
                 if let Ok(mut c) = cache().lock() {
                     if c.len() >= CACHE_LIMIT {
@@ -1352,13 +2403,22 @@ mod tests {
     }
 
     #[test]
-    fn contradictory_paths_are_pruned_and_switch_is_ambiguous() {
+    fn contradictory_paths_are_pruned_and_switch_arms_are_analysed() {
         let src = "function f($order, $mode) {\n    if ($mode === 'a') {\n        Gate::authorize('x', $order);\n    }\n    if ($mode === 'a') {\n        $orders->save($order);\n    }\n    switch ($mode) {\n        case 'b': $orders->delete($order); break;\n    }\n}";
         let fp = run(src, &[6, 9]);
         let q = fp.query(6, AUTH).unwrap();
         assert_eq!((q.paths, q.unguarded), (1, 0));
         assert!(fp.pruned >= 1);
-        assert!(fp.query(9, AUTH).unwrap().ambiguous);
+        // P2.7: the arm is analysed; the delete is reachable without the guard.
+        let d = fp.query(9, AUTH).unwrap();
+        assert!(!d.ambiguous && d.unguarded >= 1, "{:?}", d.unguarded_path);
+        assert!(d.unguarded_path.iter().any(|c| c == "$mode == 'b' = true"));
+        // A switch whose body does not start with `case`/`default` stays opaque.
+        let odd = run(
+            "function f($o, $m) {\n    switch ($m) {\n        $x = 1;\n        case 1: $orders->delete($o);\n    }\n}",
+            &[4],
+        );
+        assert!(odd.query(4, AUTH).unwrap().ambiguous);
     }
 
     #[test]
@@ -1384,9 +2444,9 @@ mod tests {
         let q = fp.query(3, AUTH).unwrap();
         assert_eq!((q.paths, q.unguarded), (1, 0));
         assert!(q.dominating.contains("ownership_check"));
-        let (_, masked) = mask("this.#x; # php comment", false);
+        let (_, masked) = mask("this.#x; # php comment", syntax("TypeScript").unwrap());
         assert!(String::from_utf8(masked).unwrap().contains("this.#x"));
-        let (_, php) = mask("$a; # comment", true);
+        let (_, php) = mask("$a; # comment", syntax("PHP").unwrap());
         assert!(!String::from_utf8(php).unwrap().contains("comment"));
     }
 
@@ -1402,5 +2462,211 @@ mod tests {
         let guards = BTreeMap::from([(2, helper.exit_guards.clone())]);
         let fp = analyze_function(&lines, 1, 4, "PHP", "f.php", &guards, &BTreeSet::from([3]));
         assert_eq!(fp.query(3, AUTH).unwrap().unguarded, 0);
+    }
+
+    // ---- P2.7: each source below is an ordinary authorization function; the expected
+    // outcome is stated beside it and follows from the code, not from CodeTwin output.
+
+    type Predicates = BTreeMap<String, BTreeSet<&'static str>>;
+    fn lang(src: &str, language: &str, sinks: &[usize]) -> FunctionPaths {
+        lang_with(src, language, sinks, &BTreeMap::new(), &BTreeMap::new())
+    }
+    fn lang_with(
+        src: &str,
+        language: &str,
+        sinks: &[usize],
+        guards: &BTreeMap<usize, BTreeSet<&'static str>>,
+        predicates: &Predicates,
+    ) -> FunctionPaths {
+        let lines: Vec<String> = src.lines().map(String::from).collect();
+        analyze_function_with(
+            &lines,
+            1,
+            lines.len(),
+            language,
+            "f",
+            guards,
+            &sinks.iter().copied().collect(),
+            predicates,
+        )
+    }
+    const STATE: &[&str] = &["state_check"];
+
+    /// Acceptance: one branch credits cashback without the settlement check that guards
+    /// the other; a log-only check of the same fact is not a guard.
+    #[test]
+    fn cashback_branch_without_settlement_is_found_and_log_only_check_is_not_a_guard() {
+        let src = "public function credit(Order $order, Request $request) {\n    if ($request->boolean('instant')) {\n        $this->wallet->credit($order->user, $order->cashback);\n        return;\n    }\n    if ($order->payment->status !== 'settled') {\n        throw new BusinessRuleViolation('payment not settled');\n    }\n    if ($order->payment->status === 'settled') { Log::info('settled'); }\n    $this->wallet->credit($order->user, $order->cashback);\n}";
+        let fp = lang(src, "PHP", &[3, 10]);
+        let instant = fp.query(3, STATE).unwrap();
+        assert_eq!((instant.paths, instant.unguarded), (1, 1));
+        assert_eq!(input_hints(&instant.unguarded_path), ["instant"]);
+        let standard = fp.query(10, STATE).unwrap();
+        assert_eq!(standard.unguarded, 0, "{:?}", standard.unguarded_path);
+        assert!(fp
+            .non_controlling
+            .iter()
+            .any(|(_, t)| t.contains("=== 'settled'")));
+    }
+
+    #[test]
+    fn early_success_return_is_not_an_authorization_guard() {
+        // Admins get everything early; everyone else reaches the delete unchecked.
+        let src = "function f($user, $doc) {\n    if ($user->isAdmin()) {\n        return $this->repo->all();\n    }\n    $this->repo->delete($doc);\n}";
+        assert_eq!(lang(src, "PHP", &[5]).query(5, AUTH).unwrap().unguarded, 1);
+        // A refusal on the negated check does guard the fall-through.
+        let src = "function f($user, $doc) {\n    if (! $user->isAdmin()) {\n        return response()->json([], 403);\n    }\n    $this->repo->delete($doc);\n}";
+        assert_eq!(lang(src, "PHP", &[5]).query(5, AUTH).unwrap().unguarded, 0);
+    }
+
+    #[test]
+    fn disjunctions_and_conjunctions_are_abstracted_per_atom() {
+        // `admin || override flag`: the flag alone opens the branch, so it is unguarded.
+        let src = "function f($user, $doc, $request) {\n    if ($user->isAdmin() || $request->has('override')) {\n        $docs->delete($doc);\n    }\n}";
+        assert_eq!(lang(src, "PHP", &[3]).query(3, AUTH).unwrap().unguarded, 1);
+        // `admin && owner` holds inside the branch.
+        let src = "function f($user, $doc) {\n    if ($user->isAdmin() && $doc->owner_id === $user->id) {\n        $docs->delete($doc);\n    }\n}";
+        assert_eq!(lang(src, "PHP", &[3]).query(3, AUTH).unwrap().unguarded, 0);
+        // Not owner and not admin -> refuse: the fall-through is owner-or-admin.
+        let src = "function f($user, $doc) {\n    if ($doc->owner_id !== $user->id && ! $user->isAdmin()) {\n        abort(403);\n    }\n    $docs->delete($doc);\n}";
+        let q = lang(src, "PHP", &[5]).query(5, AUTH).unwrap();
+        assert_eq!(q.unguarded, 0);
+        assert!(q.dominating.contains("authorization"));
+    }
+
+    #[test]
+    fn switch_arms_fall_through_and_break_to_the_end() {
+        // The express arm credits without the settlement assertion the standard arm makes.
+        let src = "function f($order, $mode) {\n    switch ($mode) {\n        case 'standard':\n            abort_unless($order->status === 'settled', 409);\n        case 'express':\n            $wallet->credit($order);\n            break;\n        default:\n            throw new InvalidArgumentException();\n    }\n    $wallet->audit($order);\n}";
+        let fp = lang(src, "PHP", &[6, 11]);
+        let credit = fp.query(6, STATE).unwrap();
+        // Entered directly as 'express' (unguarded) or by falling through 'standard'.
+        assert_eq!((credit.paths, credit.unguarded), (2, 1));
+        assert!(credit
+            .unguarded_path
+            .iter()
+            .any(|c| c == "$mode == 'express' = true"));
+        // After the switch only the two `break` paths remain; the default threw.
+        let after = fp.query(11, STATE).unwrap();
+        assert_eq!((after.paths, after.unguarded), (2, 1));
+        // Go arms never fall through.
+        let go = "func credit(o *Order, mode string) error {\n\tswitch mode {\n\tcase \"standard\":\n\t\tif o.Status != \"settled\" {\n\t\t\treturn errors.New(\"forbidden\")\n\t\t}\n\tcase \"express\":\n\t\twallet.Credit(o)\n\t}\n\treturn nil\n}";
+        let fp = lang(go, "Go", &[8]);
+        assert_eq!(fp.query(8, STATE).unwrap().unguarded, 1);
+    }
+
+    #[test]
+    fn php_match_with_throwing_default_guards_what_follows() {
+        let src = "function destroy($user, $doc) {\n    match (true) {\n        $user->isAdmin() => null,\n        $doc->owner_id === $user->id => null,\n        default => throw new AuthorizationException(),\n    };\n    $this->docs->delete($doc);\n}";
+        let q = lang(src, "PHP", &[7]).query(7, AUTH).unwrap();
+        assert_eq!((q.paths, q.unguarded), (2, 0));
+        // Without the throwing default the match is still exhaustive, but one arm lets
+        // anyone through.
+        let src = "function destroy($user, $doc) {\n    $mode = match ($doc->kind) {\n        'draft' => 'soft',\n        default => 'hard',\n    };\n    $this->docs->delete($doc);\n}";
+        assert!(lang(src, "PHP", &[6]).query(6, AUTH).unwrap().unguarded >= 1);
+    }
+
+    #[test]
+    fn rust_match_and_unparenthesised_conditions() {
+        let src = "fn delete(user: &User, doc: &Doc, repo: &Repo) -> Result<(), Error> {\n    match user.role {\n        Role::Admin => {}\n        _ if doc.owner_id == user.id => {}\n        _ => return Err(Error::Forbidden),\n    }\n    repo.delete(doc.id)?;\n    Ok(())\n}";
+        let q = lang(src, "Rust", &[7]).query(7, AUTH).unwrap();
+        assert_eq!((q.paths, q.unguarded), (2, 0));
+        let open = src.replace("_ => return Err(Error::Forbidden),", "_ => {}");
+        assert_eq!(
+            lang(&open, "Rust", &[7]).query(7, AUTH).unwrap().unguarded,
+            1
+        );
+        // Lifetimes are code, not strings; `if` needs no parentheses.
+        let src = "fn update<'a>(user: &'a User, doc: &'a mut Doc) -> Result<(), Error> {\n    if doc.owner_id != user.id {\n        return Err(Error::Forbidden);\n    }\n    doc.save()?;\n    Ok(())\n}";
+        assert_eq!(lang(src, "Rust", &[5]).query(5, AUTH).unwrap().unguarded, 0);
+    }
+
+    #[test]
+    fn python_fastapi_and_django_conditions() {
+        let fastapi = "@router.delete(\"/docs/{doc_id}\")\nasync def delete_doc(doc_id: int, user: User = Depends(current_user), db: Session = Depends(get_db)):\n    \"\"\"Delete a document (owner or admin).\"\"\"\n    doc = db.get(Doc, doc_id)\n    if doc is None:\n        raise HTTPException(status_code=404)\n    if doc.owner_id != user.id and not user.is_admin:\n        raise HTTPException(status_code=403)\n    db.delete(doc)\n    db.commit()";
+        let q = lang(fastapi, "Python", &[9]).query(9, AUTH).unwrap();
+        assert_eq!((q.paths, q.unguarded), (1, 0), "{:?}", q.unguarded_path);
+        // The same handler with the check inverted into an `elif` chain: the owner branch
+        // is guarded, the `else` branch writes for anyone.
+        let chain = "def update(request, pk):\n    doc = get_object_or_404(Document, pk=pk)\n    if doc.owner_id == request.user.id:\n        doc.title = request.POST[\"title\"]\n    elif request.user.is_superuser:\n        doc.title = request.POST[\"title\"]\n    else:\n        doc.title = \"\"  # anonymous edit\n    doc.save()";
+        let fp = lang(chain, "Python", &[4, 6, 8]);
+        assert_eq!(fp.query(4, AUTH).unwrap().unguarded, 0);
+        assert_eq!(fp.query(6, AUTH).unwrap().unguarded, 0);
+        assert_eq!(fp.query(8, AUTH).unwrap().unguarded, 1);
+        let django = "def update_document(request, pk):\n    doc = get_object_or_404(Document, pk=pk)\n    if not request.user.has_perm('docs.change_document', doc):\n        raise PermissionDenied\n    for field in FIELDS:\n        if field not in request.POST:\n            continue\n        setattr(doc, field, request.POST[field])\n    doc.save()";
+        let fp = lang(django, "Python", &[9]);
+        assert_eq!(fp.query(9, AUTH).unwrap().unguarded, 0);
+    }
+
+    #[test]
+    fn python_match_case_with_helper_guard() {
+        let src = "def apply(action, user, doc, repo):\n    match action:\n        case \"archive\":\n            ensure_owner(user, doc)\n            repo.archive(doc)\n        case \"delete\":\n            repo.delete(doc)\n        case _:\n            raise ValueError(action)";
+        let guards = BTreeMap::from([(4, BTreeSet::from(["ownership_check"]))]);
+        let fp = lang_with(src, "Python", &[5, 7], &guards, &BTreeMap::new());
+        assert_eq!(fp.query(5, AUTH).unwrap().unguarded, 0);
+        let delete = fp.query(7, AUTH).unwrap();
+        assert_eq!(delete.unguarded, 1);
+        assert!(delete
+            .unguarded_path
+            .contains(&"action == \"delete\" = true".to_string()));
+    }
+
+    #[test]
+    fn predicate_helpers_lend_their_check_to_conditions() {
+        let helper = lang(
+            "private function canEdit($user, $doc) {\n    return $doc->owner_id === $user->id;\n}",
+            "PHP",
+            &[],
+        );
+        assert!(helper.returns_checks.contains("ownership_check"));
+        let src = "function update($user, $doc) {\n    if (! $this->canEdit($user, $doc)) {\n        abort(403);\n    }\n    $this->docs->save($doc);\n}";
+        let preds = BTreeMap::from([("canEdit".to_string(), helper.returns_checks.clone())]);
+        let with = lang_with(src, "PHP", &[5], &BTreeMap::new(), &preds);
+        assert_eq!(with.query(5, AUTH).unwrap().unguarded, 0);
+        // Without the summary the opaque helper is not trusted.
+        assert_eq!(lang(src, "PHP", &[5]).query(5, AUTH).unwrap().unguarded, 1);
+        // A helper with one unchecked return lends nothing.
+        let mixed = lang(
+            "function canEdit($user, $doc) {\n    if ($user->isAdmin()) { return true; }\n    return $doc->owner_id === $user->id;\n}",
+            "PHP",
+            &[],
+        );
+        assert!(mixed.returns_checks.is_empty());
+    }
+
+    #[test]
+    fn nested_loops_and_breaks_stay_conservative() {
+        // The ownership check inside the inner loop may run zero times.
+        let src = "async function sync(user, items) {\n  for (const item of items) {\n    for (const r of item.refs) {\n      if (r.owner_id !== user.id) { throw new Error('forbidden') }\n    }\n    await db.update(item)\n  }\n}";
+        assert!(
+            lang(src, "TypeScript", &[6])
+                .query(6, AUTH)
+                .unwrap()
+                .unguarded
+                >= 1
+        );
+        // A `break` inside a guarded branch does not carry the branch guard out of the loop.
+        let src = "function f($user, $docs) {\n    foreach ($docs as $doc) {\n        if ($user->can('update', $doc)) {\n            break;\n        }\n    }\n    $repo->save($doc);\n}";
+        assert!(lang(src, "PHP", &[7]).query(7, AUTH).unwrap().unguarded >= 1);
+    }
+
+    #[test]
+    fn unknown_shapes_remain_unresolved() {
+        // A continuation clause without its header cannot be placed on a path.
+        let src = "def f(user, doc):\n    elif user.is_admin:\n        doc.delete()";
+        let fp = lang(src, "Python", &[3]);
+        assert!(!fp.supported && fp.query(3, AUTH).is_none());
+        // Kotlin `when` is not modelled; nothing claims it is protected.
+        let src = "fun f(user: User, doc: Doc) {\n    when (user.role) { \"admin\" -> repo.delete(doc) }\n}";
+        let q = lang(src, "Kotlin", &[2]).query(2, AUTH).unwrap();
+        assert_eq!(q.unguarded, 1);
+        // Path explosion is reported, never decided.
+        let mut many = String::from("function f($a, $doc) {\n");
+        for i in 0..8 {
+            many.push_str(&format!("    if ($a[{i}]) {{ log({i}); }}\n"));
+        }
+        many.push_str("    $repo->delete($doc);\n}");
+        let q = lang(&many, "PHP", &[10]).query(10, AUTH).unwrap();
+        assert!(q.ambiguous);
     }
 }
