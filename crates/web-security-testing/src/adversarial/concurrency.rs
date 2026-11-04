@@ -34,6 +34,9 @@ pub struct ParallelismObservation {
     pub attested_requests: usize,
     /// Client time from the synchronized release to the last response.
     pub spread_ms: u64,
+    /// Attested windows longer than the client's own wait for that request (discarded).
+    #[serde(default)]
+    pub inconsistent_windows: usize,
 }
 
 /// Largest number of half-open intervals overlapping at one instant.
@@ -65,9 +68,19 @@ fn parse_window(v: &str) -> Option<(u64, u64, String)> {
     .then(|| (start, end, worker.to_string()))
 }
 
+/// Slack for clock granularity when comparing an attested window with the client's view.
+const WINDOW_SLACK_US: u64 = 25_000;
+
+/// The server cannot have executed a request for longer than the client waited for it; an
+/// attested window that claims so is not evidence (misconfigured or untruthful target).
+fn consistent(window: &(u64, u64, String), client_elapsed_us: u64) -> bool {
+    window.1 - window.0 <= client_elapsed_us + WINDOW_SLACK_US
+}
+
 fn observe(
     client: &[(u64, u64)],
     attested: &[(u64, u64, String)],
+    inconsistent: usize,
     spread_ms: u64,
 ) -> ParallelismObservation {
     let windows: Vec<(u64, u64)> = attested.iter().map(|(a, b, _)| (*a, *b)).collect();
@@ -75,11 +88,13 @@ fn observe(
     let server = (!windows.is_empty()).then(|| max_overlap(&windows));
     ParallelismObservation {
         status: match server {
+            _ if inconsistent > 0 => "unverified",
             Some(n) if n >= 2 => "verified",
             Some(_) if attested.len() >= 2 => "serialized",
             _ => "unverified",
         }
         .into(),
+        inconsistent_windows: inconsistent,
         client_max_in_flight: max_overlap(client),
         server_max_overlap: server,
         server_workers: workers.len(),
@@ -302,6 +317,7 @@ pub fn run_concurrency(
             })
             .collect();
         let (mut client, mut attested, mut last) = (Vec::new(), Vec::new(), start_at);
+        let mut inconsistent = 0;
         for h in handles {
             match h.join() {
                 Ok(Ok((s, received, window))) => {
@@ -313,7 +329,11 @@ pub fn run_concurrency(
                     let us = received.saturating_duration_since(start_at).as_micros() as u64;
                     client.push((0, us));
                     last = last.max(received);
-                    attested.extend(window);
+                    match window {
+                        Some(w) if consistent(&w, us) => attested.push(w),
+                        Some(_) => inconsistent += 1,
+                        None => {}
+                    }
                 }
                 _ => rec.errors += 1,
             }
@@ -321,6 +341,7 @@ pub fn run_concurrency(
         let observed = observe(
             &client,
             &attested,
+            inconsistent,
             last.saturating_duration_since(start_at).as_millis() as u64,
         );
         let parallel = observed.status == "verified";
@@ -423,6 +444,7 @@ mod tests {
         let parallel = observe(
             &client,
             &[w(0, 40, "1"), w(10, 50, "2"), w(20, 60, "3")],
+            0,
             120,
         );
         assert_eq!(parallel.status, "verified");
@@ -435,11 +457,24 @@ mod tests {
         let serial = observe(
             &client,
             &[w(0, 30, "1"), w(30, 60, "1"), w(60, 90, "1")],
+            0,
             120,
         );
         assert_eq!(serial.status, "serialized");
         assert_eq!(serial.client_max_in_flight, 3);
-        assert_eq!(observe(&client, &[], 120).status, "unverified");
+        assert_eq!(observe(&client, &[], 0, 120).status, "unverified");
+    }
+
+    #[test]
+    fn windows_longer_than_the_client_wait_are_not_evidence() {
+        let w = (0, 900_000, "1".to_string());
+        // A 0.9 s server execution inside a 0.1 s round trip cannot be real.
+        assert!(!consistent(&w, 100_000));
+        assert!(consistent(&(0, 90_000, "1".into()), 100_000));
+        let client = [(0, 100_000), (0, 100_000)];
+        let forged = observe(&client, &[(0, 60_000, "1".into())], 1, 100);
+        assert_eq!(forged.status, "unverified");
+        assert_eq!(forged.inconsistent_windows, 1);
     }
 
     #[test]

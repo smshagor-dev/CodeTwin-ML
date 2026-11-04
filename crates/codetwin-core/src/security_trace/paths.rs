@@ -102,7 +102,8 @@ enum Stmt {
 
 /// Replaces comment and string contents with spaces, byte for byte, so offsets and line
 /// numbers survive. `code` keeps strings (for conditions); `masked` blanks them as well.
-fn mask(src: &str) -> (Vec<u8>, Vec<u8>) {
+/// `#` starts a comment only in PHP; in TypeScript/JavaScript it is a private member.
+fn mask(src: &str, hash_comments: bool) -> (Vec<u8>, Vec<u8>) {
     let b = src.as_bytes();
     let mut code = b.to_vec();
     let mut masked = b.to_vec();
@@ -117,7 +118,7 @@ fn mask(src: &str) -> (Vec<u8>, Vec<u8>) {
     while i < b.len() {
         let c = b[i];
         let next = b.get(i + 1).copied();
-        if (c == b'/' && next == Some(b'/')) || (c == b'#' && next != Some(b'[')) {
+        if (c == b'/' && next == Some(b'/')) || (hash_comments && c == b'#' && next != Some(b'[')) {
             let end = b[i..]
                 .iter()
                 .position(|&x| x == b'\n')
@@ -815,7 +816,7 @@ pub(crate) fn analyze_function(
         return fp;
     }
     let text = lines[start_line - 1..end_line].join("\n");
-    let (code, masked) = mask(&text);
+    let (code, masked) = mask(&text, language == "PHP");
     let mut parser = Parser {
         m: &masked,
         count: 0,
@@ -1370,6 +1371,23 @@ mod tests {
         assert_eq!((q.paths, q.unguarded), (1, 0));
         let py = analyze_function(&lines, 1, 7, "Python", "r.py", &BTreeMap::new(), &sinks);
         assert!(!py.supported && py.query(6, AUTH).is_none());
+    }
+
+    #[test]
+    fn typescript_private_members_are_code_not_comments() {
+        // Masking `#userId) { throw ... }` as a comment would break the parse and lose the
+        // ownership guard that protects the save.
+        let src = "async update(order) {\n  if (order.owner_id !== this.#userId) { throw new Error('forbidden') }\n  await this.#orders.save(order)\n}";
+        let lines: Vec<String> = src.lines().map(String::from).collect();
+        let sinks = BTreeSet::from([3]);
+        let fp = analyze_function(&lines, 1, 4, "TypeScript", "o.ts", &BTreeMap::new(), &sinks);
+        let q = fp.query(3, AUTH).unwrap();
+        assert_eq!((q.paths, q.unguarded), (1, 0));
+        assert!(q.dominating.contains("ownership_check"));
+        let (_, masked) = mask("this.#x; # php comment", false);
+        assert!(String::from_utf8(masked).unwrap().contains("this.#x"));
+        let (_, php) = mask("$a; # comment", true);
+        assert!(!String::from_utf8(php).unwrap().contains("comment"));
     }
 
     #[test]
