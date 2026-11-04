@@ -387,3 +387,78 @@ fn path_sensitive_verdicts_on_the_laravel_lab() {
         .contains(&v.status.as_str()));
     }
 }
+
+/// Reproducible timings on the real lab source (`--nocapture` prints one JSON line).
+#[test]
+#[ignore = "needs the prepared P2.5 Laravel lab (node scripts/p25-lab/prepare.mjs)"]
+fn p26_performance_measurements() {
+    use codetwin_core::security_trace::{SecurityTraceService, TraceOptions};
+    use codetwin_core::{Database, ProjectIndexService};
+    use std::sync::atomic::AtomicBool;
+    use std::time::Instant;
+    let lab = Lab::start_with_workers("perf", Variant::Vulnerable, 1);
+    let ms = |t: Instant| t.elapsed().as_secs_f64() * 1000.0;
+    let no = AtomicBool::new(false);
+
+    let db = Database::open_in_memory().unwrap();
+    let t = Instant::now();
+    let project = ProjectIndexService::new(&db)
+        .index_project(&lab.root)
+        .unwrap()
+        .project_id;
+    let index_initial = ms(t);
+    let t = Instant::now();
+    SecurityTraceService::new(&db)
+        .refresh(&project, &no)
+        .unwrap();
+    let refresh_initial = ms(t);
+    let traces = |label: &str| {
+        let t = Instant::now();
+        let all = SecurityTraceService::new(&db)
+            .traces(&project, None, TraceOptions::default(), &no)
+            .unwrap();
+        let verdicts: usize = all.traces.iter().map(|x| x.path_verdicts.len()).sum();
+        (label.to_string(), ms(t), all.traces.len(), verdicts)
+    };
+    let cold = traces("cold");
+    let warm = traces("warm");
+
+    // Incremental: one controller changes.
+    let file = lab.root.join("app/Http/Controllers/RefundController.php");
+    let mut src = std::fs::read_to_string(&file).unwrap();
+    src.push_str("\n// p26 incremental benchmark\n");
+    std::fs::write(&file, src).unwrap();
+    let t = Instant::now();
+    ProjectIndexService::new(&db)
+        .index_project(&lab.root)
+        .unwrap();
+    let index_incremental = ms(t);
+    let t = Instant::now();
+    SecurityTraceService::new(&db)
+        .refresh(&project, &no)
+        .unwrap();
+    let refresh_incremental = ms(t);
+    let after = traces("after_change");
+
+    let a = ownership_contract_for(&lab.origin());
+    let t = Instant::now();
+    let plan = prepare(&a, go()).unwrap();
+    let plan_ms = ms(t);
+
+    println!(
+        "P26_PERF {}",
+        serde_json::json!({
+            "index_initial_ms": index_initial,
+            "trace_refresh_initial_ms": refresh_initial,
+            "index_incremental_one_file_ms": index_incremental,
+            "trace_refresh_incremental_ms": refresh_incremental,
+            "route_traces_with_path_verdicts_cold_ms": cold.1,
+            "route_traces_with_path_verdicts_warm_ms": warm.1,
+            "route_traces_after_one_file_change_ms": after.1,
+            "routes": cold.2,
+            "path_verdicts": cold.3,
+            "plan_prepare_ms": plan_ms,
+            "planned_cases": plan.tests.len(),
+        })
+    );
+}
