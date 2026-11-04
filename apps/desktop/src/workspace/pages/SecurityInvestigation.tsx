@@ -11,6 +11,7 @@ import {
   type RouteTrace,
 } from "../investigationApi";
 import { DESKTOP_BACKEND } from "../WorkspaceContext";
+import { ACCESS_VIEW, AccessPolicyPanel } from "./AccessPolicyPanel";
 
 export const P24_VIEWS = [
   "Security trace",
@@ -113,7 +114,8 @@ export function PathVerdictsView({
                   )}
                   {v.unguarded_path.length > 0 && (
                     <div>
-                      Unguarded path: <code>{v.unguarded_path.join(" ∧ ")}</code>
+                      Unguarded path:{" "}
+                      <code>{v.unguarded_path.join(" ∧ ")}</code>
                     </div>
                   )}
                   {v.input_hints.length > 0 && (
@@ -653,7 +655,10 @@ export function AssurancePanel({ data }: { data: Assurance | null }) {
               <td>
                 <strong>{r.state.replaceAll("_", " ")}</strong>
                 {r.gap_class && (
-                  <span className="p2-tag"> {r.gap_class.replaceAll("_", " ")}</span>
+                  <span className="p2-tag">
+                    {" "}
+                    {r.gap_class.replaceAll("_", " ")}
+                  </span>
                 )}
                 {r.reason && (
                   <>
@@ -801,9 +806,9 @@ export function SecurityInvestigation({
   events: AdversarialEvent[];
   onPlan: (plan: RemediationPlan) => void;
 }) {
-  const [view, setView] = useState<P24ViewName | typeof ASSURANCE_VIEW>(
-    "Root causes",
-  );
+  const [view, setView] = useState<
+    P24ViewName | typeof ASSURANCE_VIEW | typeof ACCESS_VIEW
+  >("Root causes");
   const [data, setData] = useState<Investigation | null>(null);
   const [assurance, setAssurance] = useState<Assurance | null>(null);
   const [traceFile, setTraceFile] = useState("");
@@ -886,7 +891,7 @@ export function SecurityInvestigation({
       </button>
       {data && <p>Investigation generated {time(data.generated_ms)}.</p>}
       <nav className="p2-tabs" aria-label="Investigation views">
-        {[...P24_VIEWS, ASSURANCE_VIEW].map((v) => (
+        {[...P24_VIEWS, ASSURANCE_VIEW, ACCESS_VIEW].map((v) => (
           <button
             key={v}
             type="button"
@@ -898,7 +903,9 @@ export function SecurityInvestigation({
           </button>
         ))}
       </nav>
-      {view === ASSURANCE_VIEW ? (
+      {view === ACCESS_VIEW ? (
+        <AccessPolicyPanel session={session} contract={contract} />
+      ) : view === ASSURANCE_VIEW ? (
         <div>
           <label>
             Runtime trace in the project (optional, .jsonl){" "}

@@ -569,6 +569,115 @@ pub async fn p23_concurrency(
     .map_err(|e| e.to_string())?
 }
 
+/// Plans a session's P2.7 relationship policy: effective-permission matrix, graph,
+/// cases and lifecycle probes. Read-only; nothing is sent to the target.
+#[tauri::command]
+pub fn p27_access_plan(
+    id: String,
+    assessment: Assessment,
+    state: tauri::State<'_, AppState>,
+) -> Result<adversarial::AccessPlan, String> {
+    session_inputs(&state.database_path, &id, &assessment)?;
+    adversarial::access_plan(&assessment, adversarial::now_ms())
+}
+
+/// Executes an approved access plan for a prepared session and persists the plan, report
+/// and coverage (or the error) so the evidence survives restarts.
+#[tauri::command]
+pub async fn p27_access_run(
+    id: String,
+    assessment: Assessment,
+    plan: adversarial::AccessPlan,
+    approval: Approval,
+    state: tauri::State<'_, AppState>,
+) -> Result<Value, String> {
+    let path = state.database_path.clone();
+    session_inputs(&path, &id, &assessment)?;
+    let (registration, flag) = Registration::new(&id)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let _registration = registration;
+        let db = Database::open(&path).map_err(|e| e.to_string())?;
+        let store = AdversarialStore::new(&db);
+        let run_id = format!(
+            "ac-{}-{}",
+            adversarial::now_ms(),
+            SERIAL.fetch_add(1, Ordering::SeqCst)
+        );
+        let plan_value = serde_json::to_value(&plan).map_err(|e| e.to_string())?;
+        store.event(
+            &id,
+            "access",
+            &format!(
+                "{run_id}: {} policy cases, {} lifecycle changes",
+                plan.cases.len(),
+                plan.lifecycle.len()
+            ),
+            adversarial::now_ms(),
+        )?;
+        let mut done = 0usize;
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            adversarial::execute_access(&assessment, &plan, &approval, &id, flag, &mut |r, _| {
+                done += 1;
+                if r.status == "failed" || done.is_multiple_of(25) {
+                    store.event(
+                        &id,
+                        "access",
+                        &format!("{run_id}: {done} results; {} {} on {}", r.case_id, r.status, r.resource),
+                        adversarial::now_ms(),
+                    )?;
+                }
+                Ok(())
+            })
+        }));
+        let (status, report, error) = match outcome {
+            Ok(Ok(report)) => {
+                let coverage = adversarial::access_coverage(&assessment, &plan, Some(&report));
+                let mut value = serde_json::to_value(&report).map_err(|e| e.to_string())?;
+                value["coverage"] = serde_json::to_value(coverage).map_err(|e| e.to_string())?;
+                (report.status.clone(), Some(value), None)
+            }
+            Ok(Err(e)) => ("failed".to_string(), None, Some(e)),
+            Err(_) => (
+                "failed".to_string(),
+                None,
+                Some("access worker stopped unexpectedly; no automatic replay".to_string()),
+            ),
+        };
+        let findings = report
+            .as_ref()
+            .and_then(|r| r["findings"].as_array().map(Vec::len))
+            .unwrap_or(0);
+        let error = error.map(|e| e.chars().take(2048).collect::<String>());
+        store.save_access_run(
+            &run_id,
+            &id,
+            &status,
+            findings,
+            &plan_value,
+            report.as_ref(),
+            error.as_deref(),
+            adversarial::now_ms(),
+        )?;
+        store.event(
+            &id,
+            "access",
+            &format!("{run_id}: {status}, {findings} finding(s)"),
+            adversarial::now_ms(),
+        )?;
+        Ok(json!({"id": run_id, "status": status, "findings": findings, "plan": plan_value, "report": report, "error": error}))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub fn p27_access_runs(
+    id: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<Vec<Value>, String> {
+    with_database(&state, |d| AdversarialStore::new(d).access_runs(&id))
+}
+
 /// Authorization coverage for a session, optionally enriched with a P2.2 browser session's
 /// per-identity observations of the same origin.
 #[tauri::command]

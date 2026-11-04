@@ -171,6 +171,74 @@ impl<'a> AdversarialStore<'a> {
             .collect();
         rows
     }
+    /// Persists one P2.7 relationship-policy run: its plan, and its report or error.
+    #[allow(clippy::too_many_arguments)]
+    pub fn save_access_run(
+        &self,
+        run_id: &str,
+        session_id: &str,
+        status: &str,
+        findings: usize,
+        plan: &Value,
+        report: Option<&Value>,
+        error: Option<&str>,
+        now: u64,
+    ) -> Result<(), String> {
+        self.0
+            .connection()
+            .execute(
+                "INSERT INTO adversarial_access_runs(id,session_id,created_ms,status,findings,plan_json,report_json,error) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
+                params![
+                    run_id,
+                    session_id,
+                    now,
+                    status,
+                    findings as i64,
+                    plan.to_string(),
+                    report.map(Value::to_string),
+                    error
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+    /// Newest first: `{id, created_ms, status, findings, plan, report, error}`.
+    pub fn access_runs(&self, session_id: &str) -> Result<Vec<Value>, String> {
+        let mut q = self
+            .0
+            .connection()
+            .prepare("SELECT id,created_ms,status,findings,plan_json,report_json,error FROM adversarial_access_runs WHERE session_id=?1 ORDER BY created_ms DESC,id DESC LIMIT 20")
+            .map_err(|e| e.to_string())?;
+        let rows = q
+            .query_map([session_id], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, i64>(3)?,
+                    r.get::<_, String>(4)?,
+                    r.get::<_, Option<String>>(5)?,
+                    r.get::<_, Option<String>>(6)?,
+                ))
+            })
+            .map_err(|e| e.to_string())?
+            .map(|row| {
+                let (id, created_ms, status, findings, plan, report, error) =
+                    row.map_err(|e| e.to_string())?;
+                let parse = |s: &str| serde_json::from_str::<Value>(s).map_err(|e| e.to_string());
+                Ok(serde_json::json!({
+                    "id": id,
+                    "created_ms": created_ms,
+                    "status": status,
+                    "findings": findings,
+                    "plan": parse(&plan)?,
+                    "report": report.as_deref().map(parse).transpose()?,
+                    "error": error,
+                }))
+            })
+            .collect();
+        rows
+    }
     /// Records a previewed patch. Re-previewing the identical patch is a no-op.
     pub fn save_patch_preview(
         &self,
@@ -432,6 +500,54 @@ mod tests {
             .save_concurrency("cc-2", &second.id, "passed?", &serde_json::json!({}), 10)
             .is_err());
         assert_eq!(s.concurrency_runs(&second.id).unwrap().len(), 1);
+
+        // P2.7 access runs keep plan and report (with executed-based coverage); invalid
+        // statuses are refused.
+        let plan = serde_json::json!({"cases":[{"id":"access-1"}]});
+        let report = serde_json::json!({
+            "results":[{"case_id":"access-1","status":"passed"}],
+            "coverage":{
+                "dimensions":{"relation":{"co_owner":{"planned":1,"tested":1,"passed":1,"failed":0,"inconclusive":0,"skipped":0,"unsupported":0}}},
+                "reasons":{}
+            }
+        });
+        s.save_access_run(
+            "ac-1",
+            &second.id,
+            "completed",
+            0,
+            &plan,
+            Some(&report),
+            None,
+            10,
+        )
+        .unwrap();
+        s.save_access_run(
+            "ac-2",
+            &second.id,
+            "failed",
+            0,
+            &plan,
+            None,
+            Some("reset failed"),
+            11,
+        )
+        .unwrap();
+        assert!(s
+            .save_access_run("ac-3", &second.id, "passed", 0, &plan, None, None, 12)
+            .is_err());
+        let runs = s.access_runs(&second.id).unwrap();
+        assert_eq!(runs.len(), 2);
+        assert_eq!(
+            (runs[0]["id"].as_str(), runs[0]["error"].as_str()),
+            (Some("ac-2"), Some("reset failed"))
+        );
+        assert_eq!(runs[1]["report"]["results"][0]["status"], "passed");
+        // Coverage persists verbatim so the desktop shows the executed-based evidence.
+        assert_eq!(
+            runs[1]["report"]["coverage"]["dimensions"]["relation"]["co_owner"]["tested"],
+            1
+        );
 
         // Remediation: previewed -> applied (hash-bound) -> verified, never skipping a step.
         let sha = "a".repeat(64);
