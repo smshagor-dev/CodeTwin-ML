@@ -1,0 +1,3 @@
+# Patch and trace tests match exact LF source text on every platform.
+* text=auto eol=lf
+*.ico binary

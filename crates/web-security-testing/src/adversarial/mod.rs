@@ -49,6 +49,16 @@ pub struct RoutePolicy {
     /// Object-level owner: other non-admin identities must be denied even within the tenant.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub owner_identity: Option<String>,
+    /// Synthetic object the route acts on, created by the workflow's owning actor before
+    /// each identity's request, so authorization is judged on a real object (not a 404)
+    /// and forbidden requests are checked against the state oracle.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub setup: Option<PolicySetup>,
+}
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PolicySetup {
+    pub workflow: String,
+    pub steps: Vec<String>,
 }
 pub const SUPPORTED_ROLES: [&str; 6] = [
     "anonymous",
@@ -164,6 +174,9 @@ pub struct TestCase {
     pub setup: Vec<String>,
     pub repeat: usize,
     pub requires_mutation_approval: bool,
+    /// Authorization case whose `setup` steps come from this workflow (see `PolicySetup`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub setup_workflow_id: Option<String>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Plan {
@@ -380,6 +393,30 @@ fn validate(a: &Assessment) -> Result<ScopePolicy, String> {
         if r.read_only && !["GET", "HEAD", "OPTIONS"].contains(&r.method.as_str()) {
             return Err("read-only authorization contracts require safe HTTP methods".into());
         }
+        if let Some(s) = &r.setup {
+            let w = a
+                .workflows
+                .iter()
+                .find(|w| w.id == s.workflow)
+                .ok_or("authorization setup names an unknown workflow")?;
+            if s.steps.is_empty()
+                || s.steps.len() > 8
+                || s.steps
+                    .iter()
+                    .any(|step| !w.transitions.iter().any(|t| &t.id == step))
+            {
+                return Err(
+                    "authorization setup steps must be 1-8 transitions of its workflow".into(),
+                );
+            }
+            if !r.path.contains("{{case_id}}")
+                || (r.tenant_isolated && r.owner_tenant.as_ref() != Some(&w.owner_tenant))
+            {
+                return Err(
+                    "authorization setup must bind the case and its workflow's owner tenant".into(),
+                );
+            }
+        }
         assert_path(&policy, &r.path)?;
         if !["GET", "HEAD", "OPTIONS", "POST", "PUT", "PATCH", "DELETE"]
             .contains(&r.method.as_str())
@@ -430,6 +467,7 @@ mod discovery;
 mod executor;
 mod intelligence;
 mod investigate;
+mod ledger;
 mod planner;
 mod remediate;
 pub use concurrency::{run_concurrency, ConcurrencyResult, ConcurrencyRound, ConcurrencySpec};
@@ -441,12 +479,119 @@ pub use discovery::prepare;
 pub use executor::{execute, execute_selected, execute_with_progress};
 pub use intelligence::*;
 pub use investigate::{investigate, route_runtime, runtime_findings, Investigation};
+pub use ledger::{
+    coverage_ledger, CoverageLedger, LedgerInvariant, LedgerRoute, LedgerTransition,
+    LedgerWorkflow, Metric,
+};
 use planner::build_tests;
 pub use remediate::{
     apply_patch, preview_patch, revert_patch, run_project_tests, verify_remediation, AppliedFile,
     AppliedPatch, FileEdit, FilePreview, PatchApproval, PatchProposal, ProjectTestRun,
     RemediationOutcome,
 };
+
+#[cfg(test)]
+mod policy_setup_tests {
+    use super::*;
+
+    fn lab() -> Assessment {
+        serde_json::from_str(include_str!(
+            "../../../../fixtures/p25-laravel-lab/contract.json"
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn setup_cases_create_the_object_and_always_need_state_change_approval() {
+        let a = lab();
+        let tests = build_tests(&a).unwrap();
+        let read = tests
+            .iter()
+            .find(|t| t.path == "/api/orders/{{case_id}}" && t.identity_id == "peer")
+            .unwrap();
+        assert_eq!(read.setup, ["order"]);
+        assert_eq!(read.setup_workflow_id.as_deref(), Some("commerce"));
+        assert!(
+            read.requires_mutation_approval,
+            "creating the object is a state change"
+        );
+        let approve = tests
+            .iter()
+            .find(|t| t.path.contains("/approve") && t.identity_id == "admin")
+            .unwrap();
+        // Each step brings its prerequisites, in order and once.
+        assert_eq!(approve.setup, ["order", "pay", "request_refund"]);
+        assert!(approve.expected_allowed);
+        // Policies without a setup serialize exactly as before.
+        let plain = tests
+            .iter()
+            .find(|t| t.path == "/api/admin/reports/revenue")
+            .unwrap();
+        assert!(plain.setup.is_empty() && !plain.requires_mutation_approval);
+        assert!(!serde_json::to_string(plain)
+            .unwrap()
+            .contains("setup_workflow_id"));
+    }
+
+    #[test]
+    fn invalid_setups_are_rejected() {
+        let cases: [(&str, fn(&mut Assessment)); 5] = [
+            ("unknown workflow", |a| {
+                a.authorization[0].setup.as_mut().unwrap().workflow = "nope".into()
+            }),
+            ("unknown step", |a| {
+                a.authorization[0].setup.as_mut().unwrap().steps = vec!["teleport".into()]
+            }),
+            ("no steps", |a| {
+                a.authorization[0].setup.as_mut().unwrap().steps.clear()
+            }),
+            ("unbound case", |a| {
+                a.authorization[0].path = "/api/orders/fixed".into()
+            }),
+            ("foreign tenant", |a| {
+                a.authorization[0].owner_tenant = Some("tenant-b".into())
+            }),
+        ];
+        for (name, break_it) in cases {
+            let mut a = lab();
+            break_it(&mut a);
+            assert!(assessment_digest(&a).is_err(), "{name} must be rejected");
+        }
+        assert!(assessment_digest(&lab()).is_ok());
+    }
+
+    #[test]
+    fn unapproved_state_changes_skip_setup_cases_without_sending_anything() {
+        let a = lab();
+        let plan = prepare(&a, Arc::new(AtomicBool::new(false))).unwrap();
+        let mut only = BTreeSet::new();
+        only.insert(
+            plan.tests
+                .iter()
+                .find(|t| t.setup_workflow_id.is_some() && t.method == "GET")
+                .unwrap()
+                .id
+                .clone(),
+        );
+        let approval = Approval {
+            digest: plan.digest.clone(),
+            expires_ms: now_ms() + 60_000,
+            state_changes_approved: false,
+        };
+        // Nothing listens on the contract's port: a case that tried to send would not skip.
+        let r = execute_selected(
+            &a,
+            &plan,
+            &approval,
+            "p25-unapproved",
+            Arc::new(AtomicBool::new(false)),
+            &only,
+        )
+        .unwrap();
+        assert_eq!(r.results[0].status, "skipped");
+        assert_eq!(r.requests_used, 0);
+    }
+}
 
 #[cfg(test)]
 mod predicate_tests {

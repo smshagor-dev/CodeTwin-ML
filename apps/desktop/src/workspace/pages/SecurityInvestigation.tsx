@@ -2,6 +2,7 @@ import { useState } from "react";
 import type { AdversarialEvent, Contract, Session } from "../adversarialApi";
 import {
   investigationApi,
+  type Assurance,
   type Investigation,
   type RemediationPlan,
   type RootCause,
@@ -35,11 +36,34 @@ export function TraceView({ trace }: { trace: RouteTrace }) {
         <p>
           Middleware:{" "}
           {trace.middleware.map((m) => (
-            <span key={m.label + m.location}>
-              <code>{m.label}</code> ({m.kind}){" "}
+            <span key={m.label + m.location} title={m.location}>
+              <code>{m.label}</code>
+              {m.resolved && <> → {m.resolved}</>} ({m.kind}
+              {m.scope !== "route" && `, ${m.scope}`}){" "}
             </span>
           ))}
         </p>
+      )}
+      {trace.checks.length > 0 && (
+        <details>
+          <summary>Recognised guards ({trace.checks.length})</summary>
+          <ul aria-label="Guards">
+            {trace.checks.map((c) => (
+              <li key={c.kind + c.location}>
+                {c.kind.replaceAll("_", " ")} <code>{c.location}</code> ·{" "}
+                {c.control === "encloses"
+                  ? "governs only code inside its branch"
+                  : c.control.replaceAll("_", " ")}
+                {c.qualifier && (
+                  <>
+                    {" "}
+                    · applies only when <code>{c.qualifier}</code>
+                  </>
+                )}
+              </li>
+            ))}
+          </ul>
+        </details>
       )}
       <ol aria-label="Call path">
         {trace.nodes.map((n) => (
@@ -52,7 +76,8 @@ export function TraceView({ trace }: { trace: RouteTrace }) {
                 .filter((o) => o.function === n.label)
                 .map((o) => (
                   <li key={o.id}>
-                    {o.label} <code>{o.location}</code> · {o.provenance} · candidate ({pct(o.confidence)})
+                    {o.label} <code>{o.location}</code> · {o.provenance} ·
+                    candidate ({pct(o.confidence)})
                     {o.schema_location && (
                       <>
                         {" "}
@@ -72,8 +97,11 @@ export function TraceView({ trace }: { trace: RouteTrace }) {
           <ul>
             {unresolved.map((e) => (
               <li key={e.id}>
-                <code>{e.callee_label}</code> at <code>{`${e.path}:${e.line}`}</code> — {e.resolution}
-                {e.candidates.length > 0 && <> · possible targets: {e.candidates.join(", ")}</>}
+                <code>{e.callee_label}</code> at{" "}
+                <code>{`${e.path}:${e.line}`}</code> — {e.resolution}
+                {e.candidates.length > 0 && (
+                  <> · possible targets: {e.candidates.join(", ")}</>
+                )}
               </li>
             ))}
           </ul>
@@ -85,8 +113,9 @@ export function TraceView({ trace }: { trace: RouteTrace }) {
           <ul>
             {trace.hypotheses.map((h) => (
               <li key={h.id}>
-                <strong>{h.title}</strong> · {h.severity} · {pct(h.confidence)} · guard belongs in{" "}
-                <code>{h.decision_function}</code> at <code>{h.decision_point}</code>
+                <strong>{h.title}</strong> · {h.severity} · {pct(h.confidence)}{" "}
+                · guard belongs in <code>{h.decision_function}</code> at{" "}
+                <code>{h.decision_point}</code>
               </li>
             ))}
           </ul>
@@ -116,7 +145,8 @@ export function RootCauseView({
   return (
     <article aria-label={`Root cause for ${cause.rule}`}>
       <h4>
-        {cause.rule} <span className="p2-tag">runtime {cause.runtime_status}</span>{" "}
+        {cause.rule}{" "}
+        <span className="p2-tag">runtime {cause.runtime_status}</span>{" "}
         <span className="p2-tag">{cause.status.replaceAll("_", " ")}</span>
       </h4>
       <p>{cause.explanation}</p>
@@ -124,8 +154,8 @@ export function RootCauseView({
         <dl>
           <dt>Likely location</dt>
           <dd>
-            <code>{h.decision_function}</code> · <code>{h.decision_point}</code> (source confidence{" "}
-            {pct(h.confidence)}
+            <code>{h.decision_function}</code> · <code>{h.decision_point}</code>{" "}
+            (source confidence {pct(h.confidence)}
             {h.via_candidate && ", reached through a candidate implementation"})
           </dd>
           {h.sink && (
@@ -158,9 +188,15 @@ export function RootCauseView({
           <li key={v}>{v}</li>
         ))}
       </ul>
-      {cause.unresolved_calls.length > 0 && <p>Unresolved on this route: {cause.unresolved_calls.join("; ")}</p>}
+      {cause.unresolved_calls.length > 0 && (
+        <p>Unresolved on this route: {cause.unresolved_calls.join("; ")}</p>
+      )}
       {onPlan && h && (
-        <button className="ws-button" disabled={planning} onClick={() => onPlan(cause.finding_id)}>
+        <button
+          className="ws-button"
+          disabled={planning}
+          onClick={() => onPlan(cause.finding_id)}
+        >
           {planning ? "Planning…" : "Plan multi-file remediation"}
         </button>
       )}
@@ -189,9 +225,14 @@ export function InvestigationPanel({
         <p role="status">{busy ? `Running: ${busy}` : "Idle"}</p>
         {data?.run && (
           <p>
-            Last source refresh {data.run.status} · started {time(data.run.started_ms)}
-            {data.run.finished_ms !== null && <> · finished {time(data.run.finished_ms)}</>}
-            {data.run.diagnostics.length > 0 && <> · {data.run.diagnostics.length} diagnostic(s)</>}
+            Last source refresh {data.run.status} · started{" "}
+            {time(data.run.started_ms)}
+            {data.run.finished_ms !== null && (
+              <> · finished {time(data.run.finished_ms)}</>
+            )}
+            {data.run.diagnostics.length > 0 && (
+              <> · {data.run.diagnostics.length} diagnostic(s)</>
+            )}
           </p>
         )}
         {events.length === 0 ? (
@@ -208,7 +249,8 @@ export function InvestigationPanel({
       </div>
     );
   }
-  if (!data) return <p>Run the investigation to link runtime findings to source.</p>;
+  if (!data)
+    return <p>Run the investigation to link runtime findings to source.</p>;
   const limitations = data.limitations.length > 0 && (
     <ul className="p2-limitations" aria-label="Investigation limitations">
       {data.limitations.map((l) => (
@@ -221,8 +263,9 @@ export function InvestigationPanel({
       <div>
         {data.graph && (
           <p>
-            Call graph: {data.graph.functions} functions · {data.graph.resolved} resolved · {data.graph.candidate}{" "}
-            candidate · {data.graph.unresolved} unresolved edges
+            Call graph: {data.graph.functions} functions · {data.graph.resolved}{" "}
+            resolved · {data.graph.candidate} candidate ·{" "}
+            {data.graph.unresolved} unresolved edges
           </p>
         )}
         {limitations}
@@ -235,7 +278,8 @@ export function InvestigationPanel({
     );
   }
   if (view === "Authorization intelligence") {
-    if (data.authorization.length === 0) return <p>No traced routes to assess.</p>;
+    if (data.authorization.length === 0)
+      return <p>No traced routes to assess.</p>;
     return (
       <table className="p2-table">
         <thead>
@@ -267,13 +311,22 @@ export function InvestigationPanel({
                 <ul>
                   {r.requirements.map((q) => (
                     <li key={q.requirement}>
-                      <code>{q.requirement}</code> (proposed) — {q.basis.join("; ")} →{" "}
-                      {q.enforcement.length ? q.enforcement.join("; ") : <em>no enforcement found</em>}
+                      <code>{q.requirement}</code> (proposed) —{" "}
+                      {q.basis.join("; ")} →{" "}
+                      {q.enforcement.length ? (
+                        q.enforcement.join("; ")
+                      ) : (
+                        <em>no enforcement found</em>
+                      )}
                     </li>
                   ))}
                 </ul>
               </td>
-              <td>{r.data_effects.length ? r.data_effects.join("; ") : "none recognised"}</td>
+              <td>
+                {r.data_effects.length
+                  ? r.data_effects.join("; ")
+                  : "none recognised"}
+              </td>
             </tr>
           ))}
         </tbody>
@@ -285,7 +338,10 @@ export function InvestigationPanel({
     const financial = data.traces.flatMap((t) =>
       t.data_operations
         .filter((o) => o.financial)
-        .map((o) => ({ route: `${t.route.method} ${t.route.path_template}`, o })),
+        .map((o) => ({
+          route: `${t.route.method} ${t.route.path_template}`,
+          o,
+        })),
     );
     return (
       <div>
@@ -296,7 +352,8 @@ export function InvestigationPanel({
           <ul>
             {findings.map((f) => (
               <li key={f.id}>
-                <strong>{f.rule}</strong>: {f.impact} — expected {f.expected}, observed {f.actual}
+                <strong>{f.rule}</strong>: {f.impact} — expected {f.expected},
+                observed {f.actual}
               </li>
             ))}
           </ul>
@@ -308,7 +365,8 @@ export function InvestigationPanel({
           <ul>
             {financial.map(({ route, o }) => (
               <li key={route + o.id}>
-                {route}: {o.label} in <code>{o.function}</code> at <code>{o.location}</code>
+                {route}: {o.label} in <code>{o.function}</code> at{" "}
+                <code>{o.location}</code>
               </li>
             ))}
           </ul>
@@ -323,8 +381,186 @@ export function InvestigationPanel({
         <p>No confirmed runtime findings to explain.</p>
       ) : (
         data.root_causes.map((c) => (
-          <RootCauseView key={c.finding_id} cause={c} onPlan={onPlan} planning={busy === "plan"} />
+          <RootCauseView
+            key={c.finding_id}
+            cause={c}
+            onPlan={onPlan}
+            planning={busy === "plan"}
+          />
         ))
+      )}
+    </div>
+  );
+}
+
+export const ASSURANCE_VIEW = "Coverage & runtime evidence" as const;
+const EVIDENCE_LABEL: Record<string, string> = {
+  runtime_observed: "executed (runtime trace)",
+  statically_resolved: "statically resolved",
+  candidate: "candidate (not proven)",
+  ambiguous: "ambiguous",
+  unresolved: "unresolved",
+};
+
+/** What was actually tested, and which source relationships the runtime confirmed. */
+export function AssurancePanel({ data }: { data: Assurance | null }) {
+  if (!data)
+    return (
+      <p>Build the coverage ledger to see what this session actually tested.</p>
+    );
+  const { ledger, runtime } = data;
+  const metric = (k: string) => ledger.metrics[k];
+  const notes = [...data.limitations, ...data.runtime_diagnostics];
+  return (
+    <div>
+      {notes.length > 0 && (
+        <ul className="p2-limitations" aria-label="Assurance limitations">
+          {notes.map((l) => (
+            <li key={l}>{l}</li>
+          ))}
+        </ul>
+      )}
+      <table className="p2-table" aria-label="Coverage metrics">
+        <thead>
+          <tr>
+            <th>Measure</th>
+            <th>Covered</th>
+            <th>Basis</th>
+          </tr>
+        </thead>
+        <tbody>
+          {Object.keys(ledger.metrics)
+            .sort()
+            .map((k) => (
+              <tr key={k}>
+                <td>{k.replaceAll("_", " ")}</td>
+                <td>
+                  {metric(k).covered} / {metric(k).total}
+                </td>
+                <td>
+                  <small>{metric(k).basis}</small>
+                </td>
+              </tr>
+            ))}
+        </tbody>
+      </table>
+      <p>Not measured: {ledger.not_measured.join("; ")}.</p>
+      <h4>Routes</h4>
+      <table className="p2-table" aria-label="Route coverage">
+        <thead>
+          <tr>
+            <th>Route</th>
+            <th>State</th>
+            <th>Roles tested</th>
+            <th>Confirmed</th>
+            <th>Potential (source only)</th>
+          </tr>
+        </thead>
+        <tbody>
+          {ledger.routes.map((r) => (
+            <tr key={r.method + r.path}>
+              <td>
+                {r.method} <code>{r.path}</code>
+                <br />
+                <small>{r.sources.join(", ")}</small>
+              </td>
+              <td>
+                <strong>{r.state.replaceAll("_", " ")}</strong>
+                {r.reason && (
+                  <>
+                    <br />
+                    <small>{r.reason}</small>
+                  </>
+                )}
+              </td>
+              <td>{r.roles_tested.join(", ") || "—"}</td>
+              <td>{r.confirmed.join(", ") || "—"}</td>
+              <td>{r.potential.join(", ") || "—"}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      {ledger.gaps.length > 0 && (
+        <>
+          <h4>Coverage gaps</h4>
+          <ul aria-label="Coverage gaps">
+            {ledger.gaps.map((g) => (
+              <li key={g}>{g}</li>
+            ))}
+          </ul>
+        </>
+      )}
+      {ledger.recommendations.length > 0 && (
+        <>
+          <h4>Recommendations</h4>
+          <ul>
+            {ledger.recommendations.map((g) => (
+              <li key={g}>{g}</li>
+            ))}
+          </ul>
+        </>
+      )}
+      <h4>Runtime evidence</h4>
+      {!runtime ? (
+        <p>
+          No runtime trace was read; every source relationship below is static
+          only.
+        </p>
+      ) : (
+        <>
+          <p>
+            {runtime.records} recorded request(s) ·{" "}
+            {runtime.unmatched_requests.length} not explained by a traced route
+          </p>
+          {runtime.routes.map((r) => (
+            <article
+              key={r.method + r.path_template}
+              aria-label={`Runtime ${r.method} ${r.path_template}`}
+            >
+              <h5>
+                {r.method} {r.path_template} · {r.requests} request(s)
+                {r.handler_confirmed !== null &&
+                  (r.handler_confirmed
+                    ? " · handler confirmed"
+                    : " · handler differs")}
+              </h5>
+              <ul>
+                {r.edges.map((e) => (
+                  <li key={e.caller + e.callee + e.call_site}>
+                    {e.caller} → {e.callee} at <code>{e.call_site}</code> ·{" "}
+                    {e.status.replaceAll("_", " ")} (static: {e.static_status})
+                  </li>
+                ))}
+                {r.operations.map((o) => (
+                  <li key={o.operation + o.table + (o.site ?? "")}>
+                    {o.operation} {o.table} in{" "}
+                    {o.function ?? "unknown function"}
+                    {o.static_location ? (
+                      <>
+                        {" "}
+                        · matches static operation{" "}
+                        <code>{o.static_location}</code>
+                      </>
+                    ) : (
+                      <> · no matching static operation</>
+                    )}
+                  </li>
+                ))}
+              </ul>
+              <details>
+                <summary>Edge evidence</summary>
+                <ul>
+                  {r.edge_evidence.map((e) => (
+                    <li key={e.caller + e.callee + e.location}>
+                      {e.caller} → {e.callee} <code>{e.location}</code> ·{" "}
+                      {EVIDENCE_LABEL[e.class]}
+                    </li>
+                  ))}
+                </ul>
+              </details>
+            </article>
+          ))}
+        </>
       )}
     </div>
   );
@@ -341,8 +577,12 @@ export function SecurityInvestigation({
   events: AdversarialEvent[];
   onPlan: (plan: RemediationPlan) => void;
 }) {
-  const [view, setView] = useState<P24ViewName>("Root causes");
+  const [view, setView] = useState<P24ViewName | typeof ASSURANCE_VIEW>(
+    "Root causes",
+  );
   const [data, setData] = useState<Investigation | null>(null);
+  const [assurance, setAssurance] = useState<Assurance | null>(null);
+  const [traceFile, setTraceFile] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const projectId = contract?.project_id ?? null;
@@ -362,8 +602,9 @@ export function SecurityInvestigation({
     <section className="p2-card" aria-label="P2.4 security investigation">
       <h2>Deep security investigation · P2.4</h2>
       <p>
-        Links confirmed runtime findings to the route, call path and data operation most likely responsible. Source
-        results are candidates; only the runtime retest decides whether something is fixed.
+        Links confirmed runtime findings to the route, call path and data
+        operation most likely responsible. Source results are candidates; only
+        the runtime retest decides whether something is fixed.
       </p>
       {error && (
         <p className="p2-error" role="alert">
@@ -371,7 +612,10 @@ export function SecurityInvestigation({
         </p>
       )}
       {!projectId && (
-        <p role="status">No indexed project is linked to this contract; only runtime evidence is available.</p>
+        <p role="status">
+          No indexed project is linked to this contract; only runtime evidence
+          is available.
+        </p>
       )}
       <button
         className="ws-button"
@@ -379,14 +623,24 @@ export function SecurityInvestigation({
         onClick={() =>
           void act("source refresh", async () => {
             await investigationApi.refreshTrace(projectId as string);
-            setData(await investigationApi.investigate(session.id, contract as Contract));
+            setData(
+              await investigationApi.investigate(
+                session.id,
+                contract as Contract,
+              ),
+            );
           })
         }
       >
-        {busy === "source refresh" ? "Refreshing source facts…" : "Refresh source trace"}
+        {busy === "source refresh"
+          ? "Refreshing source facts…"
+          : "Refresh source trace"}
       </button>{" "}
       {busy === "source refresh" && projectId && (
-        <button className="ws-button" onClick={() => void investigationApi.cancelTrace(projectId)}>
+        <button
+          className="ws-button"
+          onClick={() => void investigationApi.cancelTrace(projectId)}
+        >
           Cancel
         </button>
       )}{" "}
@@ -395,7 +649,12 @@ export function SecurityInvestigation({
         disabled={!ready}
         onClick={() =>
           void act("investigation", async () => {
-            setData(await investigationApi.investigate(session.id, contract as Contract));
+            setData(
+              await investigationApi.investigate(
+                session.id,
+                contract as Contract,
+              ),
+            );
           })
         }
       >
@@ -403,24 +662,67 @@ export function SecurityInvestigation({
       </button>
       {data && <p>Investigation generated {time(data.generated_ms)}.</p>}
       <nav className="p2-tabs" aria-label="Investigation views">
-        {P24_VIEWS.map((v) => (
-          <button key={v} type="button" className="ws-button" aria-pressed={view === v} onClick={() => setView(v)}>
+        {[...P24_VIEWS, ASSURANCE_VIEW].map((v) => (
+          <button
+            key={v}
+            type="button"
+            className="ws-button"
+            aria-pressed={view === v}
+            onClick={() => setView(v)}
+          >
             {v}
           </button>
         ))}
       </nav>
-      <InvestigationPanel
-        view={view}
-        data={data}
-        session={session}
-        events={events}
-        busy={busy}
-        onPlan={(findingId) =>
-          void act("plan", async () => {
-            onPlan(await investigationApi.remediationPlan(session.id, contract as Contract, findingId));
-          })
-        }
-      />
+      {view === ASSURANCE_VIEW ? (
+        <div>
+          <label>
+            Runtime trace in the project (optional, .jsonl){" "}
+            <input
+              value={traceFile}
+              placeholder="storage/framework/codetwin-runtime-trace.jsonl"
+              onChange={(e) => setTraceFile(e.target.value)}
+            />
+          </label>{" "}
+          <button
+            className="ws-button"
+            disabled={!ready}
+            onClick={() =>
+              void act("coverage ledger", async () => {
+                setAssurance(
+                  await investigationApi.assurance(
+                    session.id,
+                    contract as Contract,
+                    traceFile.trim() || null,
+                  ),
+                );
+              })
+            }
+          >
+            {busy === "coverage ledger" ? "Building…" : "Build coverage ledger"}
+          </button>
+          <AssurancePanel data={assurance} />
+        </div>
+      ) : (
+        <InvestigationPanel
+          view={view}
+          data={data}
+          session={session}
+          events={events}
+          busy={busy}
+          onPlan={(findingId) =>
+            void act("plan", async () => {
+              onPlan(
+                await investigationApi.remediationPlan(
+                  session.id,
+                  contract as Contract,
+                  findingId,
+                ),
+              );
+            })
+          }
+        />
+      )}
     </section>
   );
 }

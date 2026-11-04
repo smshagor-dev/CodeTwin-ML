@@ -1,0 +1,21 @@
+{
+  "name": "codetwin-p25-lab-frontend",
+  "private": true,
+  "version": "0.0.0",
+  "description": "Next.js frontend of the isolated CodeTwin P2.5 lab. Synthetic data only; never deploy.",
+  "scripts": {
+    "build": "next build",
+    "start": "next start"
+  },
+  "dependencies": {
+    "next": "15.5.29",
+    "react": "19.2.0",
+    "react-dom": "19.2.0"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.5",
+    "@types/react": "19.2.2",
+    "@types/react-dom": "19.2.2",
+    "typescript": "5.9.3"
+  }
+}

@@ -87,10 +87,12 @@ fn suggested_commands(root: &Path, tests: &[RegressionTest]) -> Vec<Vec<String>>
             "-q".into(),
         ]);
     }
-    if has("artisan") {
+    // `artisan test` is provided by Collision; Composer's bin proxy is a PHP script, so it
+    // runs through `php` (no shell, and also on Windows).
+    if has("artisan") && has("vendor/nunomaduro/collision") {
         out.push(vec!["php".into(), "artisan".into(), "test".into()]);
     } else if has("phpunit.xml") || has("phpunit.xml.dist") {
-        out.push(vec!["vendor/bin/phpunit".into()]);
+        out.push(vec!["php".into(), "vendor/bin/phpunit".into()]);
     }
     if has("package.json") {
         out.push(vec!["npm".into(), "test".into()]);

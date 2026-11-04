@@ -1146,6 +1146,7 @@ fn main() {
             adversarial_commands::p24_trace_cancel,
             adversarial_commands::p24_traces,
             adversarial_commands::p24_investigate,
+            adversarial_commands::p25_assurance,
             adversarial_commands::p24_remediation_plan,
             prepare_network_assessment,
             approve_network_assessment,

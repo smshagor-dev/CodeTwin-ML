@@ -1,0 +1,52 @@
+name: P2.5 framework lab
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  laravel-nextjs:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
+      CARGO_BUILD_JOBS: "2"
+      NEXT_TELEMETRY_DISABLED: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: "22"
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        with:
+          php-version: "8.3"
+          extensions: pdo_sqlite, sqlite3, mbstring, fileinfo, opcache
+          tools: composer
+          coverage: none
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+      - run: npm ci --ignore-scripts
+      - run: npx playwright install --with-deps chromium
+      - name: Package the actual browser sidecar under test
+        run: node scripts/build-browser-sidecar.mjs --github-env
+      - name: Prepare the isolated Laravel/Next.js lab from its lockfiles
+        run: node scripts/p25-lab/prepare.mjs
+      - name: Laravel lab passes its own test suite
+        working-directory: fixtures/p25-laravel-lab/backend
+        run: php vendor/phpunit/phpunit/phpunit
+      - name: Real HTTP, real database state, source tracing, remediation and concurrency
+        shell: bash
+        run: cargo test -p web-security-testing --test p25_laravel_lab -- --ignored --nocapture --test-threads=2
+      - name: Real Chromium exploration of the Next.js frontend
+        shell: bash
+        run: cargo test -p web-security-testing --test p25_framework_browser -- --ignored --nocapture

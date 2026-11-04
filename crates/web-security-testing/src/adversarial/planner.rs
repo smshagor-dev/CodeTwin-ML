@@ -11,6 +11,21 @@ pub(super) fn expected_route_access(p: &RoutePolicy, i: &Identity) -> bool {
 pub(super) fn build_tests(a: &Assessment) -> Result<Vec<TestCase>, String> {
     let mut tests = Vec::new();
     for p in &a.authorization {
+        // Each setup step brings its own prerequisites, in order and without repeats.
+        let mut setup = Vec::new();
+        if let Some(s) = &p.setup {
+            let w = a
+                .workflows
+                .iter()
+                .find(|w| w.id == s.workflow)
+                .ok_or("authorization setup names an unknown workflow")?;
+            for step in &s.steps {
+                prerequisites(w, step, &mut BTreeSet::new(), &mut setup)?;
+                if !setup.contains(step) {
+                    setup.push(step.clone());
+                }
+            }
+        }
         for i in &a.identities {
             tests.push(TestCase {
                 id: String::new(),
@@ -21,9 +36,11 @@ pub(super) fn build_tests(a: &Assessment) -> Result<Vec<TestCase>, String> {
                 method: p.method.clone(),
                 path: p.path.clone(),
                 expected_allowed: expected_route_access(p, i),
-                setup: Vec::new(),
+                setup: setup.clone(),
                 repeat: 1,
-                requires_mutation_approval: !p.read_only,
+                // Creating the object is itself a state change, even for a read-only route.
+                requires_mutation_approval: !p.read_only || p.setup.is_some(),
+                setup_workflow_id: p.setup.as_ref().map(|s| s.workflow.clone()),
             });
         }
     }
@@ -51,6 +68,7 @@ pub(super) fn build_tests(a: &Assessment) -> Result<Vec<TestCase>, String> {
                     setup: steps,
                     repeat,
                     requires_mutation_approval: true,
+                    setup_workflow_id: None,
                 });
             }
             // With several mandatory steps, omit each one individually (e.g. approval) while
@@ -79,6 +97,7 @@ pub(super) fn build_tests(a: &Assessment) -> Result<Vec<TestCase>, String> {
                         setup: steps,
                         repeat: 1,
                         requires_mutation_approval: true,
+                        setup_workflow_id: None,
                     });
                 }
             }
@@ -103,6 +122,7 @@ pub(super) fn build_tests(a: &Assessment) -> Result<Vec<TestCase>, String> {
                         setup: steps,
                         repeat: 1,
                         requires_mutation_approval: true,
+                        setup_workflow_id: None,
                     });
                 }
             }
@@ -127,6 +147,7 @@ pub(super) fn build_tests(a: &Assessment) -> Result<Vec<TestCase>, String> {
                         },
                         repeat: 1,
                         requires_mutation_approval: true,
+                        setup_workflow_id: None,
                     });
                 }
             }

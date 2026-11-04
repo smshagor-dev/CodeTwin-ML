@@ -40,6 +40,16 @@ pub struct Middleware {
     /// authentication | authorization | other
     pub kind: String,
     pub location: String,
+    /// route (declared on or around the route) | group | global (framework configuration)
+    #[serde(default = "route_scope")]
+    pub scope: String,
+    /// Class an alias such as `role:admin` resolves to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved: Option<String>,
+}
+
+fn route_scope() -> String {
+    "route".into()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -93,6 +103,34 @@ pub struct SecurityCheck {
     pub location: String,
     pub evidence: String,
     pub seq: usize,
+    /// How the check governs later code: `early_exit` (its branch throws/returns),
+    /// `guard_call` (fails by exiting, e.g. `Gate::authorize`), `encloses` (code inside its
+    /// branch only), `predicate` (a query restriction on its own statement) or `unknown`.
+    #[serde(default = "unknown_control")]
+    pub control: String,
+    /// Last trace sequence number inside an `encloses` branch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope_end_seq: Option<usize>,
+    /// Conjuncts that limit when an exiting guard applies (`$format === 'pdf'`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub qualifier: Option<String>,
+}
+
+fn unknown_control() -> String {
+    "unknown".into()
+}
+
+impl SecurityCheck {
+    /// Whether this check plausibly governs an operation later on the traced path. A branch
+    /// that neither exits nor contains the operation (e.g. one that only logs) does not.
+    pub fn controls(&self, op_seq: usize, op_location: &str) -> bool {
+        self.seq < op_seq
+            && match self.control.as_str() {
+                "encloses" => self.scope_end_seq.is_some_and(|end| op_seq <= end),
+                "predicate" => self.location == op_location,
+                _ => true,
+            }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -138,7 +176,7 @@ pub(crate) struct TableInfo {
 pub(crate) struct TraceContext<'a> {
     pub graph: &'a CallGraph,
     /// Source lines by relative path; `None` when the file is unavailable or changed.
-    pub sources: &'a BTreeMap<String, Option<Vec<String>>>,
+    pub sources: &'a super::LazySources<'a>,
     pub tables: &'a BTreeMap<String, TableInfo>,
     pub options: TraceOptions,
     pub cancel: &'a AtomicBool,
@@ -313,14 +351,16 @@ pub(crate) fn checks_in(line: &str) -> Vec<&'static str> {
     if cond && cmp && l.contains("tenant") || predicates.contains("tenant") {
         out.push("tenant_check");
     }
+    // A resource-owner field must take part: comparing tenants through `$request->user()`
+    // is a tenant check, not an ownership check.
     const OWNER: &[&str] = &[
         "user_id",
         "owner_id",
         "owner",
-        "->user()",
-        "request.user",
-        "current_user",
+        "userid",
+        "ownerid",
         "account_id",
+        "created_by",
     ];
     if cond && cmp && any(&l, OWNER) || any(&predicates, OWNER) {
         out.push("ownership_check");
@@ -434,7 +474,11 @@ fn quoted_after<'a>(text: &'a str, marker: &str) -> Option<&'a str> {
 }
 
 fn builder_operation(lower: &str) -> &'static str {
-    let has = |m: &str| lower.contains(&format!("->{m}(")) || lower.contains(&format!(".{m}("));
+    let has = |m: &str| {
+        lower.contains(&format!("->{m}("))
+            || lower.contains(&format!(".{m}("))
+            || lower.contains(&format!("::{m}("))
+    };
     if [
         "increment",
         "decrement",
@@ -553,6 +597,186 @@ fn statement(lines: &[String], i: usize, end: usize) -> (String, usize) {
     (text, j)
 }
 
+fn exits(body: &str) -> bool {
+    let words = |w: &str| {
+        body.match_indices(w).any(|(k, _)| {
+            let before = body[..k].chars().next_back();
+            let after = body[k + w.len()..].chars().next();
+            !before.is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '$')
+                && !after.is_some_and(|c| c.is_alphanumeric() || c == '_')
+        })
+    };
+    [
+        "throw", "return", "raise", "continue", "break", "exit", "die",
+    ]
+    .iter()
+    .any(|w| words(w))
+        || any(body, &["abort(", "abort_if(", "abort_unless(", "panic!("])
+}
+
+/// The branch of an `if` starting on line `i` (0-based): its last line and whether every
+/// path through it leaves the function or loop. Braced and single-statement bodies in
+/// C-like languages, indentation in Python. `None` when the shape is not recognised.
+fn branch(lines: &[String], i: usize, end: usize, python: bool) -> Option<(usize, bool)> {
+    if python {
+        let indent = |s: &str| s.len() - s.trim_start().len();
+        let base = indent(&lines[i]);
+        let mut last = i;
+        let mut body = String::new();
+        for (k, l) in lines.iter().enumerate().take(end).skip(i + 1) {
+            if l.trim().is_empty() {
+                continue;
+            }
+            if indent(l) <= base {
+                break;
+            }
+            last = k;
+            body.push_str(l);
+            body.push('\n');
+        }
+        // `if x: raise ...` on one line.
+        if last == i {
+            let inline = lines[i].split_once(':').map(|(_, b)| b.to_string())?;
+            return (!inline.trim().is_empty()).then(|| (i, exits(&inline)));
+        }
+        return Some((last, exits(&body)));
+    }
+    // Skip to the condition's closing parenthesis, then read a braced or single body.
+    let start = lines[i].find("if")?;
+    let mut depth = 0i32;
+    let mut seen_paren = false;
+    let mut in_body = false;
+    let mut braces = 0i32;
+    let mut body = String::new();
+    for (k, l) in lines.iter().enumerate().take(end.min(i + 400)).skip(i) {
+        let text = if k == i { &l[start..] } else { l.as_str() };
+        for c in text.chars() {
+            if !in_body {
+                match c {
+                    '(' => {
+                        depth += 1;
+                        seen_paren = true;
+                    }
+                    ')' => depth -= 1,
+                    _ if seen_paren && depth == 0 && !c.is_whitespace() => {
+                        in_body = true;
+                        if c == '{' {
+                            braces = 1;
+                            continue;
+                        }
+                    }
+                    _ => {}
+                }
+                if !in_body {
+                    continue;
+                }
+            }
+            if braces == 0 {
+                // Single statement: ends at the first `;`.
+                body.push(c);
+                if c == ';' {
+                    return Some((k, exits(&body)));
+                }
+                continue;
+            }
+            match c {
+                '{' => braces += 1,
+                '}' => {
+                    braces -= 1;
+                    if braces == 0 {
+                        return Some((k, exits(&body)));
+                    }
+                }
+                _ => {}
+            }
+            body.push(c);
+        }
+        body.push('\n');
+    }
+    None
+}
+
+/// Literal comparisons joined by `&&` to an exiting guard narrow when it applies.
+fn qualifier(condition: &str) -> Option<String> {
+    let parts: Vec<&str> = condition
+        .split("&&")
+        .flat_map(|p| p.split(" and "))
+        .collect();
+    if parts.len() < 2 {
+        return None;
+    }
+    let limiting: Vec<String> = parts
+        .iter()
+        .map(|p| {
+            p.trim()
+                .trim_start_matches(['(', '!'])
+                .trim()
+                .trim_end_matches([')', '{', ':'])
+                .trim()
+                .to_string()
+        })
+        .filter(|p| {
+            let l = p.to_ascii_lowercase();
+            (l.contains("== '")
+                || l.contains("== \"")
+                || l.contains("=== '")
+                || l.contains("=== \""))
+                && !any(&l, STATE_WORDS)
+                && !any(
+                    &l,
+                    &[
+                        "tenant", "owner", "user_id", "role", "plan", "quota", "admin",
+                    ],
+                )
+        })
+        .collect();
+    (!limiting.is_empty()).then(|| limiting.join(" && "))
+}
+
+/// How a line holding a recognised check governs later code; see `SecurityCheck::control`.
+fn control_of(
+    lines: &[String],
+    i: usize,
+    end: usize,
+    python: bool,
+) -> (&'static str, Option<usize>, Option<String>) {
+    let l = lines[i].trim_start().to_ascii_lowercase();
+    let is_if = l.starts_with("if ")
+        || l.starts_with("if(")
+        || l.starts_with("elif ")
+        || l.starts_with("} else if")
+        || l.starts_with("else if")
+        || l.starts_with("} elseif")
+        || l.starts_with("elseif");
+    if is_if {
+        return match branch(lines, i, end, python) {
+            Some((_, true)) => ("early_exit", None, qualifier(&lines[i])),
+            Some((last, false)) => ("encloses", Some(last), None),
+            None => ("unknown", None, None),
+        };
+    }
+    if any(
+        &l,
+        &[
+            "abort_unless(",
+            "abort_if(",
+            "throw_if(",
+            "throw_unless(",
+            "gate::authorize(",
+            "authorize(",
+            "assert",
+            "require(",
+            "->firstorfail(",
+        ],
+    ) {
+        return ("guard_call", None, None);
+    }
+    if !where_predicates(&l).is_empty() {
+        return ("predicate", None, None);
+    }
+    ("unknown", None, None)
+}
+
 const MONEY: &[&str] = &[
     "wallet", "balance", "credit", "cashback", "reward", "refund", "payout", "ledger", "payment",
     "points", "coupon",
@@ -625,29 +849,46 @@ impl Walk<'_, '_> {
             .unwrap_or_default();
         out.sort_by_key(|e| (e.line, e.column));
         self.edges.extend(out.iter().cloned());
-        let lines = match self.ctx.sources.get(&node.path) {
-            Some(Some(lines)) => lines,
-            _ => {
-                self.limitations.insert(format!("Source for {} is unavailable or changed since indexing; its body was not scanned.", node.path));
-                return;
-            }
+        let Some(source) = self.ctx.sources.get(&node.path) else {
+            self.limitations.insert(format!(
+                "Source for {} is unavailable or changed since indexing; its body was not scanned.",
+                node.path
+            ));
+            return;
         };
+        let lines: &[String] = &source;
         let end = node.end_line.min(lines.len());
+        let python = node.language == "Python";
         let mut covered = 0usize;
+        // Checks whose non-exiting branch is still open: (check indices, last line).
+        let mut open: Vec<(Vec<usize>, usize)> = Vec::new();
         let mut i = node.start_line.saturating_sub(1);
         while i < end {
+            self.close_branches(&mut open, Some(i));
             let line = &lines[i];
             let location = format!("{}:{}", node.path, i + 1);
-            for kind in checks_in(line) {
-                self.seq += 1;
-                self.checks.push(SecurityCheck {
-                    kind: kind.into(),
-                    function: node.label.clone(),
-                    symbol_id: node.symbol_id.clone(),
-                    location: location.clone(),
-                    evidence: line.trim().chars().take(200).collect(),
-                    seq: self.seq,
-                });
+            let kinds = checks_in(line);
+            if !kinds.is_empty() {
+                let (control, last, qualifier) = control_of(lines, i, end, python);
+                let mut opened = Vec::new();
+                for kind in kinds {
+                    self.seq += 1;
+                    opened.push(self.checks.len());
+                    self.checks.push(SecurityCheck {
+                        kind: kind.into(),
+                        function: node.label.clone(),
+                        symbol_id: node.symbol_id.clone(),
+                        location: location.clone(),
+                        evidence: line.trim().chars().take(200).collect(),
+                        seq: self.seq,
+                        control: control.into(),
+                        scope_end_seq: None,
+                        qualifier: qualifier.clone(),
+                    });
+                }
+                if let Some(last) = last {
+                    open.push((opened, last));
+                }
             }
             if i >= covered {
                 let (text, last) = statement(lines, i, end);
@@ -734,10 +975,25 @@ impl Walk<'_, '_> {
             }
             i += 1;
         }
+        self.close_branches(&mut open, None);
+    }
+
+    /// Ends `encloses` scopes whose branch finished before line `at` (all when `None`).
+    fn close_branches(&mut self, open: &mut Vec<(Vec<usize>, usize)>, at: Option<usize>) {
+        let seq = self.seq;
+        open.retain(|(checks, last)| {
+            let done = at.is_none_or(|i| *last < i);
+            if done {
+                for c in checks {
+                    self.checks[*c].scope_end_seq = Some(seq);
+                }
+            }
+            !done
+        });
     }
 }
 
-fn middleware_kind(token: &str) -> &'static str {
+pub(crate) fn middleware_kind(token: &str) -> &'static str {
     let t = token.to_ascii_lowercase();
     if any(
         &t,
@@ -806,6 +1062,8 @@ pub(crate) fn route_middleware(
                 kind: middleware_kind(&label).into(),
                 label,
                 location: format!("{path}:{line}"),
+                scope: route_scope(),
+                resolved: None,
             });
         }
     };
@@ -896,6 +1154,8 @@ pub(crate) fn route_middleware(
                             label: format!("Depends({name})"),
                             kind: kind.into(),
                             location: format!("{}:{}", h.path, n + 1),
+                            scope: route_scope(),
+                            resolved: None,
                         });
                     }
                 }
@@ -1034,6 +1294,25 @@ fn hypotheses(
             .filter(|c| c.seq < seq && kinds.contains(&c.kind.as_str()))
             .collect()
     };
+    // Checks of these kinds that govern `op`: earlier on the path and either exiting on
+    // failure or containing the operation in their branch.
+    let guarding = |kinds: &[&str], op: &DataOperation| -> Vec<&SecurityCheck> {
+        checks
+            .iter()
+            .filter(|c| kinds.contains(&c.kind.as_str()) && c.controls(op.seq, &op.location))
+            .collect()
+    };
+    // Earlier checks of these kinds that do not govern `op`, cited so a reviewer can see why
+    // a look-alike guard was not credited.
+    let bypassed = |kinds: &[&str], op: &DataOperation| -> Vec<String> {
+        checks
+            .iter()
+            .filter(|c| {
+                kinds.contains(&c.kind.as_str()) && c.seq < op.seq && !c.controls(op.seq, &op.location)
+            })
+            .map(|c| format!("{} ({}) does not control this operation: its branch neither exits nor contains it", c.location, c.evidence))
+            .collect()
+    };
     let node_of = |label: &str| nodes.iter().find(|n| n.label == label);
     // The call line in the decision function that leads toward the sink.
     let edge_line = |caller: &str, callee: &str| -> Option<String> {
@@ -1076,22 +1355,26 @@ fn hypotheses(
         });
     };
     for op in ops.iter().filter(|o| o.financial) {
-        let state = before(&["state_check"], op.seq);
+        let state = guarding(&["state_check"], op);
         if state.is_empty() {
+            let mut evidence = vec![format!("{}: {}", op.location, op.evidence)];
+            evidence.extend(bypassed(&["state_check"], op));
             push(
                 "financial_mutation_without_state_guard",
                 "high",
                 format!("{} runs without a prior business-state check", op.label),
-                format!("On {} {}, the path {} reaches {} at {} with no status/phase comparison earlier on the traced path. A prerequisite such as a settled payment may not be enforced.", route.method, route.path_template, op.call_path.join(" → "), op.label, op.location),
+                format!("On {} {}, the path {} reaches {} at {} with no status/phase check that controls it earlier on the traced path. A prerequisite such as a settled payment may not be enforced.", route.method, route.path_template, op.call_path.join(" → "), op.label, op.location),
                 Some(op),
                 op.call_path.clone(),
-                vec![format!("{}: {}", op.location, op.evidence)],
+                evidence,
                 vec!["business-state validation (e.g. settled payment) before the mutation".into()],
                 0.8,
             );
         }
         let lower = op.evidence.to_ascii_lowercase();
-        if arithmetic(&lower) && before(&["idempotency_check", "transaction"], op.seq).is_empty() {
+        // A wallet credit insert is replayable just like an arithmetic balance update.
+        let replayable = arithmetic(&lower) || op.operation == "INSERT";
+        if replayable && guarding(&["idempotency_check", "transaction"], op).is_empty() {
             push(
                 "duplicate_processing_unguarded",
                 "high",
@@ -1144,7 +1427,42 @@ fn hypotheses(
             .as_ref()
             .and_then(|t| tables.get(&t.to_ascii_lowercase()))
             .is_some_and(|t| t.tenant_column);
-        if tenant_table && !op.tenant_predicate && before(&["tenant_check"], op.seq).is_empty() {
+        // A read may be authorized after loading (`findOrFail()` then `Gate::authorize`):
+        // nothing is returned before an exiting guard later on the path.
+        let later_guard = |kinds: &[&str]| {
+            !op.mutating
+                && checks.iter().any(|c| {
+                    c.seq > op.seq
+                        && kinds.contains(&c.kind.as_str())
+                        && matches!(c.control.as_str(), "early_exit" | "guard_call" | "unknown")
+                })
+        };
+        // An exiting ownership guard pins the resource to the caller, and so to its tenant.
+        let tenant_guarded = op.tenant_predicate
+            || !guarding(&["tenant_check", "ownership_check", "authorization"], op).is_empty()
+            || later_guard(&["tenant_check", "ownership_check", "authorization"]);
+        let owner_guarded = op.owner_predicate
+            || !guarding(&["ownership_check", "authorization"], op).is_empty()
+            || later_guard(&["ownership_check", "authorization"]);
+        if tenant_table
+            && tenant_guarded
+            && !owner_guarded
+            && op.mutating
+            && has_path_param(&route.path_template)
+            && !admin_like(route, handler.map(|h| h.path.as_str()))
+        {
+            push(
+                "ownership_check_missing",
+                "high",
+                format!("{} restricted to the tenant but not to the resource owner", op.label),
+                format!("{} {} takes a resource id from the path and reaches {} at {} after a tenant restriction only; another identity in the same tenant can act on this resource.", route.method, route.path_template, op.label, op.location),
+                Some(op),
+                op.call_path.clone(),
+                vec![format!("{}: {}", op.location, op.evidence)].into_iter().chain(guarding(&["tenant_check"], op).iter().map(|c| format!("tenant-only guard {}: {}", c.location, c.evidence))).collect(),
+                vec!["object ownership check against the authenticated user".into()],
+                0.65,
+            );
+        } else if tenant_table && !tenant_guarded && before(&["tenant_check"], op.seq).is_empty() {
             push(
                 "tenant_predicate_missing",
                 if op.mutating { "high" } else { "medium" },

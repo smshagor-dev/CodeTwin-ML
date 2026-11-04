@@ -310,6 +310,7 @@ fn authorization_graph(a: &Assessment, plan: &Plan, report: Option<&Report>) -> 
                     read_only: false,
                     owner_tenant: Some(w.owner_tenant.clone()),
                     owner_identity: None,
+                    setup: None,
                 })
             });
         let Some(policy) = policy else { continue };

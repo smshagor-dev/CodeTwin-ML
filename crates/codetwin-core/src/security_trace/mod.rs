@@ -3,8 +3,10 @@
 //! cached by content hash. Static results are leads (`candidate`/`potential`); runtime P2
 //! evidence is what confirms behaviour.
 mod analysis;
+mod framework;
 mod graph;
 mod plan;
+mod runtime;
 
 pub use analysis::{
     authorization_matrix, recommendation, root_causes, AuthorizationRow, DataOperation, Middleware,
@@ -13,6 +15,22 @@ pub use analysis::{
 };
 pub use graph::{CallEdge, CallGraph, FnNode, GraphStats};
 pub use plan::{PlanFile, RegressionTest, RemediationPlan};
+pub use runtime::{
+    correlate, parse_runtime_records, EdgeEvidence, ObservedEdge, ObservedOperation,
+    RuntimeCorrelation, RuntimeFrame, RuntimeQuery, RuntimeRecord, RuntimeSite,
+};
+
+/// Runtime requests joined to a project's route traces.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct RuntimeReport {
+    pub project_id: String,
+    pub records: usize,
+    /// Routes that served at least one recorded request.
+    pub routes: Vec<RuntimeCorrelation>,
+    /// `METHOD path` of recorded requests no traced route explains (at most 50).
+    pub unmatched_requests: Vec<String>,
+    pub diagnostics: Vec<String>,
+}
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Component, Path, PathBuf};
@@ -73,6 +91,60 @@ fn sha256_hex(bytes: &[u8]) -> String {
 }
 
 /// A project file, confined to the root and bounded in size.
+/// Source lines verified against the indexed content hash, read on first use so a trace
+/// reads only the files it visits. The total-bytes budget covers everything read.
+pub(crate) struct LazySources<'a> {
+    root: &'a Path,
+    hashes: HashMap<&'a str, &'a str>,
+    loaded: std::cell::RefCell<HashMap<String, Option<std::rc::Rc<Vec<String>>>>>,
+    total: std::cell::Cell<u64>,
+}
+
+impl<'a> LazySources<'a> {
+    fn new(root: &'a Path, files: &'a [ActiveFile]) -> Self {
+        Self {
+            root,
+            hashes: files
+                .iter()
+                .map(|f| (f.path.as_str(), f.hash.as_str()))
+                .collect(),
+            loaded: Default::default(),
+            total: Default::default(),
+        }
+    }
+
+    /// `None` when the file is not indexed, escapes the root, changed since indexing, is not
+    /// UTF-8 or would exceed the budget.
+    pub(crate) fn get(&self, path: &str) -> Option<std::rc::Rc<Vec<String>>> {
+        if let Some(hit) = self.loaded.borrow().get(path) {
+            return hit.clone();
+        }
+        let lines = self.hashes.get(path).and_then(|hash| {
+            let bytes = std::fs::read(confined(self.root, path)?).ok()?;
+            self.total.set(self.total.get() + bytes.len() as u64);
+            if self.total.get() > MAX_TOTAL_SOURCE_BYTES || sha256_hex(&bytes) != *hash {
+                return None;
+            }
+            let text = String::from_utf8(bytes).ok()?;
+            Some(std::rc::Rc::new(text.lines().map(str::to_string).collect()))
+        });
+        self.loaded
+            .borrow_mut()
+            .insert(path.to_string(), lines.clone());
+        lines
+    }
+}
+
+type CachedGraph = std::sync::Arc<(CallGraph, Vec<String>)>;
+const GRAPH_CACHE_PROJECTS: usize = 8;
+
+/// Built graphs by (project, fingerprint); a few projects at most.
+fn graph_cache() -> &'static std::sync::Mutex<Vec<(String, String, CachedGraph)>> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<Vec<(String, String, CachedGraph)>>> =
+        std::sync::OnceLock::new();
+    CACHE.get_or_init(Default::default)
+}
+
 fn confined(root: &Path, rel: &str) -> Option<PathBuf> {
     let p = Path::new(rel);
     if p.is_absolute() || p.components().any(|c| !matches!(c, Component::Normal(_))) {
@@ -355,7 +427,66 @@ impl<'a> SecurityTraceService<'a> {
 
     /// Builds the call graph from cached facts. Files whose facts are missing or stale are
     /// reported, never silently treated as call-free.
+    /// The project's call graph. Building it parses every file's cached facts, so the result
+    /// is memoised per project under a fingerprint of everything it is built from (active
+    /// files and hashes, facts versions, symbols, routes and resolved imports); any change
+    /// rebuilds it.
     pub fn graph(&self, project_id: &str) -> Result<(CallGraph, Vec<String>), String> {
+        let key = self.graph_fingerprint(project_id)?;
+        let hit = graph_cache().lock().ok().and_then(|c| {
+            c.iter()
+                .find(|(p, k, _)| p == project_id && *k == key)
+                .map(|e| e.2.clone())
+        });
+        if let Some(hit) = hit {
+            return Ok((hit.0.clone(), hit.1.clone()));
+        }
+        let (graph, limitations) = self.build_graph(project_id)?;
+        if let Ok(mut c) = graph_cache().lock() {
+            c.retain(|(p, _, _)| p != project_id);
+            if c.len() >= GRAPH_CACHE_PROJECTS {
+                c.remove(0);
+            }
+            c.push((
+                project_id.to_string(),
+                key,
+                std::sync::Arc::new((graph.clone(), limitations.clone())),
+            ));
+        }
+        Ok((graph, limitations))
+    }
+
+    fn graph_fingerprint(&self, project_id: &str) -> Result<String, String> {
+        const INPUTS: [(&str, usize); 5] = [
+            ("SELECT id, content_hash, language FROM files WHERE project_id=?1 AND is_active=1 ORDER BY id", 3),
+            ("SELECT file_id, content_hash, analyzer_version FROM security_source_facts WHERE project_id=?1 ORDER BY file_id", 3),
+            ("SELECT s.id, s.file_id, s.kind, s.name, s.start_line, s.end_line FROM symbols s JOIN files f ON f.id = s.file_id \
+              WHERE f.project_id=?1 AND f.is_active=1 AND s.is_active=1 ORDER BY s.id", 6),
+            ("SELECT id, file_id, http_method, path_template, start_line, end_line, coalesce(handler_symbol_id, ''), coalesce(handler_name, '') \
+              FROM source_routes WHERE project_id=?1 AND is_active=1 ORDER BY id", 8),
+            ("SELECT source_file_id, raw_specifier, resolved_target_file_id FROM import_references \
+              WHERE project_id=?1 AND resolution_state='resolved_local' AND resolved_target_file_id IS NOT NULL \
+              ORDER BY source_file_id, raw_specifier", 3),
+        ];
+        let c = self.db.connection();
+        let mut h = Sha256::new();
+        h.update(FACTS_VERSION.as_bytes());
+        for (sql, columns) in INPUTS {
+            let mut s = c.prepare(sql).map_err(|e| e.to_string())?;
+            let mut rows = s.query([project_id]).map_err(|e| e.to_string())?;
+            while let Some(r) = rows.next().map_err(|e| e.to_string())? {
+                for i in 0..columns {
+                    let v: rusqlite::types::Value = r.get(i).map_err(|e| e.to_string())?;
+                    h.update(format!("{v:?}\u{1f}").as_bytes());
+                }
+                h.update(b"\x1e");
+            }
+            h.update(b"\x1d");
+        }
+        Ok(format!("{:x}", h.finalize()))
+    }
+
+    fn build_graph(&self, project_id: &str) -> Result<(CallGraph, Vec<String>), String> {
         let files = self.active_files(project_id)?;
         let c = self.db.connection();
         let mut cache: HashMap<String, (String, String, String)> = {
@@ -546,7 +677,16 @@ impl<'a> SecurityTraceService<'a> {
         let root = self.root(project_id)?;
         let files = self.active_files(project_id)?;
         let (graph, mut limitations) = self.graph(project_id)?;
-        let routes = self.routes(project_id)?;
+        // Framework configuration decides runtime paths and middleware outside route files.
+        let config_files: Vec<&ActiveFile> = files
+            .iter()
+            .filter(|f| framework::CONFIG_FILES.contains(&f.path.as_str()))
+            .collect();
+        let config = framework::FrameworkConfig::read(&self.sources(&root, &config_files));
+        let mut routes = self.routes(project_id)?;
+        for r in &mut routes {
+            r.path_template = config.path_for(&r.framework, &r.file, &r.path_template);
+        }
         let routes: Vec<_> = routes
             .into_iter()
             .filter(|r| {
@@ -556,14 +696,8 @@ impl<'a> SecurityTraceService<'a> {
             })
             .take(MAX_ROUTES)
             .collect();
-        let needed: Vec<&ActiveFile> = files
-            .iter()
-            .filter(|f| {
-                graph.nodes.values().any(|n| n.file_id == f.id)
-                    || routes.iter().any(|r| r.file == f.path)
-            })
-            .collect();
-        let sources = self.sources(&root, &needed);
+        // Only the files a trace visits are read (and hash-verified).
+        let sources = LazySources::new(&root, &files);
         let tables = self.tables(&root, project_id, &files);
         let ctx = TraceContext {
             graph: &graph,
@@ -580,23 +714,29 @@ impl<'a> SecurityTraceService<'a> {
             }
             let handler = self.handler_for(&graph, &r);
             let mut route_limits = Vec::new();
-            let route_lines = sources.get(&r.file).cloned().flatten();
-            let middleware = match &route_lines {
+            let route_lines = sources.get(&r.file);
+            let handler_lines = handler.and_then(|h| sources.get(&h.path));
+            let mut middleware = match &route_lines {
                 Some(lines) => analysis::route_middleware(
                     lines,
                     r.start_line,
                     r.end_line,
                     &r.file,
                     handler,
-                    handler
-                        .and_then(|h| sources.get(&h.path))
-                        .and_then(|x| x.as_ref()),
+                    handler_lines.as_deref(),
                 ),
                 None => {
                     route_limits.push("Route source is unavailable or changed since indexing; middleware was not read.".into());
                     Vec::new()
                 }
             };
+            config.middleware_for(
+                &r.framework,
+                &r.file,
+                &r.path_template,
+                &mut middleware,
+                analysis::middleware_kind,
+            );
             traces.push(trace_route(
                 &ctx,
                 RouteRef {
@@ -687,6 +827,97 @@ impl<'a> SecurityTraceService<'a> {
         rows.collect::<Result<_, _>>().map_err(|e| e.to_string())
     }
 
+    /// Reads an owned application's runtime trace (adapter JSON lines) from inside the
+    /// indexed project root. Absolute paths, `..`, links that leave the root, other file
+    /// types and files over 32 MiB are refused.
+    pub fn read_runtime_trace(
+        &self,
+        project_id: &str,
+        relative_path: &str,
+    ) -> Result<(Vec<RuntimeRecord>, Vec<String>), String> {
+        let root = self.root(project_id)?;
+        let p = Path::new(relative_path);
+        if relative_path.is_empty()
+            || relative_path.len() > 512
+            || p.is_absolute()
+            || p.components().any(|c| !matches!(c, Component::Normal(_)))
+        {
+            return Err("the runtime trace must be a relative path inside the project".into());
+        }
+        if p.extension().and_then(|e| e.to_str()) != Some("jsonl") {
+            return Err("runtime traces are JSON lines (.jsonl)".into());
+        }
+        let full = root
+            .join(p)
+            .canonicalize()
+            .map_err(|_| "runtime trace not found".to_string())?;
+        if !full.starts_with(&root) || !full.is_file() {
+            return Err("the runtime trace escapes the project root".into());
+        }
+        if full.metadata().map_err(|e| e.to_string())?.len() > 32 * 1024 * 1024 {
+            return Err("the runtime trace exceeds 32 MiB".into());
+        }
+        let text = String::from_utf8(std::fs::read(&full).map_err(|e| e.to_string())?)
+            .map_err(|_| "the runtime trace is not UTF-8".to_string())?;
+        Ok(runtime::parse_runtime_records(&text))
+    }
+
+    /// Joins recorded runtime requests to the route traces. Each correlation carries the
+    /// indexed hash of every source file on its trace, binding the evidence to that code.
+    pub fn correlate_runtime(
+        &self,
+        project_id: &str,
+        records: &[RuntimeRecord],
+        cancel: &AtomicBool,
+    ) -> Result<RuntimeReport, String> {
+        let t = self.traces(project_id, None, TraceOptions::default(), cancel)?;
+        let files = self.active_files(project_id)?;
+        let mut routes = Vec::new();
+        let mut matched = vec![false; records.len()];
+        for trace in &t.traces {
+            let mut hashes = BTreeMap::new();
+            let paths = trace
+                .nodes
+                .iter()
+                .map(|n| n.location.as_str())
+                .chain([trace.route.location.as_str()]);
+            for path in paths {
+                let path = path.split(':').next().unwrap_or_default();
+                if let Some(f) = files.iter().find(|f| f.path == path) {
+                    hashes.insert(f.path.clone(), f.hash.clone());
+                }
+            }
+            let c = runtime::correlate(trace, records, hashes);
+            if c.requests == 0 {
+                continue;
+            }
+            for (i, r) in records.iter().enumerate() {
+                if r.method.eq_ignore_ascii_case(&trace.route.method)
+                    && r.route_uri.as_deref().map_or_else(
+                        || template_matches(&trace.route.path_template, &r.path),
+                        |u| runtime_template_eq(u, &trace.route.path_template),
+                    )
+                {
+                    matched[i] = true;
+                }
+            }
+            routes.push(c);
+        }
+        Ok(RuntimeReport {
+            project_id: project_id.into(),
+            records: records.len(),
+            routes,
+            unmatched_requests: records
+                .iter()
+                .zip(&matched)
+                .filter(|(_, m)| !**m)
+                .map(|(r, _)| format!("{} {}", r.method, r.path))
+                .take(50)
+                .collect(),
+            diagnostics: t.limitations,
+        })
+    }
+
     /// Traces the route that served one observed request (`url` may be absolute or a path).
     pub fn trace_request(
         &self,
@@ -710,6 +941,16 @@ impl<'a> SecurityTraceService<'a> {
             Some(t.traces.remove(0))
         })
     }
+}
+
+fn runtime_template_eq(a: &str, b: &str) -> bool {
+    let n = |t: &str| {
+        t.split('/')
+            .map(|s| if s.starts_with('{') { "{}" } else { s })
+            .collect::<Vec<_>>()
+            .join("/")
+    };
+    n(a) == n(b)
 }
 
 struct RouteRow {
