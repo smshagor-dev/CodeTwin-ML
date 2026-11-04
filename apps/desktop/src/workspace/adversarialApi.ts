@@ -268,8 +268,41 @@ export type ConcurrencyRun = {
     reason: string | null;
     state_before_sha256: string | null;
     state_after_sha256: string | null;
+    parallelism: Parallelism | null;
   }[];
 };
+export const PARALLELISM = ["verified", "serialized", "unverified"] as const;
+/** What actually ran in parallel in one round (P2.6), not the requested worker count. */
+export type Parallelism = {
+  status: (typeof PARALLELISM)[number];
+  client_max_in_flight: number;
+  server_max_overlap: number | null;
+  server_workers: number;
+  attested_requests: number;
+  spread_ms: number;
+};
+function parallelism(v: unknown, at: string): Parallelism | null {
+  if (v === undefined || v === null) return null;
+  const p = obj(v, at);
+  const status = str(p.status, `${at}.status`);
+  if (!(PARALLELISM as readonly string[]).includes(status))
+    throw new Error(`${at}.status: unknown parallelism '${status}'`);
+  const overlap =
+    p.server_max_overlap === null || p.server_max_overlap === undefined
+      ? null
+      : num(p.server_max_overlap, `${at}.server_max_overlap`);
+  // "verified" must rest on at least two overlapping attested executions.
+  if (status === "verified" && (overlap ?? 0) < 2)
+    throw new Error(`${at}: verified parallelism without overlapping executions`);
+  return {
+    status: status as Parallelism["status"],
+    client_max_in_flight: num(p.client_max_in_flight, `${at}.client_max_in_flight`, 0),
+    server_max_overlap: overlap,
+    server_workers: num(p.server_workers, `${at}.server_workers`, 0),
+    attested_requests: num(p.attested_requests, `${at}.attested_requests`, 0),
+    spread_ms: num(p.spread_ms, `${at}.spread_ms`, 0),
+  };
+}
 export type P23View = {
   intelligence: Intelligence | null;
   verification: Report | null;
@@ -587,6 +620,7 @@ export function normalizeConcurrencyRun(raw: unknown, where = "concurrency"): Co
           reason: optStr(r.reason, `${at}.reason`),
           state_before_sha256: optStr(r.state_before_sha256, `${at}.state_before_sha256`),
           state_after_sha256: optStr(r.state_after_sha256, `${at}.state_after_sha256`),
+          parallelism: parallelism(r.parallelism, `${at}.parallelism`),
         };
       },
       true,
@@ -1119,6 +1153,8 @@ export const adversarialApi = {
       transition_id: string;
       workers: number;
       rounds: number;
+      /** Response header attesting each request's execution window (start;end;worker). */
+      timing_header?: string | null;
     },
   ) =>
     invoke<unknown>("p23_concurrency", {

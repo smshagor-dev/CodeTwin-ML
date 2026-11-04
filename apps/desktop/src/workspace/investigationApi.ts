@@ -172,6 +172,33 @@ export type RouteTrace = {
   hypotheses: Hypothesis[];
   limitations: string[];
   truncated: boolean;
+  path_verdicts: PathVerdict[];
+};
+/** Static path-sensitive classes; "runtime verified" is only ever derived in the UI from a
+ * correlated runtime finding, never accepted from source analysis. */
+export const PATH_STATUSES = [
+  "statically_protected",
+  "potentially_unprotected",
+  "ambiguous",
+  "unsupported",
+] as const;
+export type PathVerdict = {
+  route_operation: string;
+  requirement: string;
+  status: (typeof PATH_STATUSES)[number];
+  sink: string;
+  sink_location: string;
+  decided_in: string | null;
+  call_chain: string[];
+  paths: number;
+  unguarded_paths: number;
+  pruned_paths: number;
+  dominating_guards: string[];
+  guard_sites: string[];
+  unguarded_path: string[];
+  input_hints: string[];
+  non_controlling: string[];
+  reason: string;
 };
 export type RootCause = {
   finding_id: string;
@@ -385,7 +412,44 @@ export function normalizeTrace(v: unknown, at = "trace"): RouteTrace {
     hypotheses: list(t.hypotheses, `${at}.hypotheses`, hypothesis),
     limitations: strings(t.limitations, `${at}.limitations`),
     truncated: bool(t.truncated, `${at}.truncated`),
+    // Traces from before P2.6 have no path verdicts.
+    path_verdicts:
+      t.path_verdicts === undefined || t.path_verdicts === null
+        ? []
+        : list(t.path_verdicts, `${at}.path_verdicts`, pathVerdict),
   };
+}
+
+function pathVerdict(x: unknown, at: string): PathVerdict {
+  const v = obj(x, at);
+  const verdict: PathVerdict = {
+    route_operation: str(v.route_operation, `${at}.route_operation`),
+    requirement: str(v.requirement, `${at}.requirement`),
+    status: oneOf(v.status, `${at}.status`, PATH_STATUSES),
+    sink: str(v.sink, `${at}.sink`),
+    sink_location: str(v.sink_location, `${at}.sink_location`),
+    decided_in: optStr(v.decided_in, `${at}.decided_in`),
+    call_chain: strings(v.call_chain, `${at}.call_chain`),
+    paths: num(v.paths, `${at}.paths`),
+    unguarded_paths: num(v.unguarded_paths, `${at}.unguarded_paths`),
+    pruned_paths: num(v.pruned_paths, `${at}.pruned_paths`),
+    dominating_guards: strings(v.dominating_guards, `${at}.dominating_guards`),
+    guard_sites: strings(v.guard_sites, `${at}.guard_sites`),
+    unguarded_path: strings(v.unguarded_path, `${at}.unguarded_path`),
+    input_hints: strings(v.input_hints, `${at}.input_hints`),
+    non_controlling: strings(v.non_controlling, `${at}.non_controlling`),
+    reason: str(v.reason, `${at}.reason`),
+  };
+  if (verdict.unguarded_paths > verdict.paths)
+    throw new P24ShapeError(at, "more unguarded paths than paths");
+  // "Protected" must not hide an unguarded path the analysis itself reported.
+  if (
+    verdict.status === "statically_protected" &&
+    verdict.unguarded_paths > 0 &&
+    verdict.decided_in !== "route middleware"
+  )
+    throw new P24ShapeError(`${at}.status`, "protected with unguarded paths");
+  return verdict;
 }
 
 function run(v: unknown, at: string): TraceRun | null {
@@ -574,6 +638,55 @@ export type LedgerRoute = {
   potential: string[];
   runtime_requests: number;
   inconclusive_reasons: string[];
+  gap_class: (typeof GAP_CLASSES)[number] | null;
+  authorization: LedgerAuthzCell[];
+  path_verdicts: Record<string, number>;
+};
+export const GAP_CLASSES = [
+  "out_of_scope",
+  "test_instrumentation",
+  "insufficient_evidence",
+  "unsafe_state_change_not_approved",
+  "planned_not_executed",
+  "missing_expected_policy",
+  "skipped",
+] as const;
+export const RELATIONS = [
+  "owner",
+  "delegate",
+  "same_tenant_non_owner",
+  "other_tenant",
+  "tenant_admin",
+  "global_admin",
+  "anonymous",
+  "expired_session",
+] as const;
+export const CELL_STATUSES = [
+  "passed",
+  "failed",
+  "inconclusive",
+  "skipped",
+  "planned",
+] as const;
+export type LedgerAuthzCell = {
+  test_id: string;
+  kind: string;
+  identity: string;
+  role: string;
+  relation: (typeof RELATIONS)[number] | null;
+  resource: string | null;
+  owner: string | null;
+  transition: string | null;
+  expected: "allow" | "deny";
+  status: (typeof CELL_STATUSES)[number];
+  response_status: number | null;
+  object_prepared: boolean;
+};
+export type LedgerRelation = {
+  relation: (typeof RELATIONS)[number];
+  cases: number;
+  definitive: number;
+  failed: number;
 };
 export type LedgerMetric = { covered: number; total: number; basis: string };
 export type LedgerWorkflow = {
@@ -624,6 +737,7 @@ export type Assurance = {
     not_measured: string[];
     gaps: string[];
     recommendations: string[];
+    relations: LedgerRelation[];
   };
   runtime: {
     records: number;
@@ -667,7 +781,18 @@ function ledgerRoute(x: unknown, at: string): LedgerRoute {
       r.inconclusive_reasons,
       `${at}.inconclusive_reasons`,
     ),
+    gap_class:
+      r.gap_class === undefined || r.gap_class === null
+        ? null
+        : oneOf(r.gap_class, `${at}.gap_class`, GAP_CLASSES),
+    authorization:
+      r.authorization === undefined || r.authorization === null
+        ? []
+        : list(r.authorization, `${at}.authorization`, authzCell),
+    path_verdicts: record(r.path_verdicts, `${at}.path_verdicts`, num),
   };
+  if (route.state === "tested" && route.gap_class !== null)
+    throw new P24ShapeError(`${at}.gap_class`, "a tested route has no gap");
   // "Tested" must rest on executed cases with definitive results.
   if (
     route.state === "tested" &&
@@ -678,6 +803,30 @@ function ledgerRoute(x: unknown, at: string): LedgerRoute {
       "tested without a passed or failed case",
     );
   return route;
+}
+
+function authzCell(x: unknown, at: string): LedgerAuthzCell {
+  const c = obj(x, at);
+  return {
+    test_id: str(c.test_id, `${at}.test_id`),
+    kind: str(c.kind, `${at}.kind`),
+    identity: str(c.identity, `${at}.identity`),
+    role: str(c.role, `${at}.role`),
+    relation:
+      c.relation === undefined || c.relation === null
+        ? null
+        : oneOf(c.relation, `${at}.relation`, RELATIONS),
+    resource: optStr(c.resource, `${at}.resource`),
+    owner: optStr(c.owner, `${at}.owner`),
+    transition: optStr(c.transition, `${at}.transition`),
+    expected: oneOf(c.expected, `${at}.expected`, ["allow", "deny"] as const),
+    status: oneOf(c.status, `${at}.status`, CELL_STATUSES),
+    response_status:
+      c.response_status === undefined || c.response_status === null
+        ? null
+        : num(c.response_status, `${at}.response_status`),
+    object_prepared: bool(c.object_prepared, `${at}.object_prepared`),
+  };
 }
 
 function runtimeRoute(x: unknown, at: string): RuntimeRoute {
@@ -780,6 +929,24 @@ export function normalizeAssurance(raw: unknown): Assurance {
       not_measured: strings(l.not_measured, "ledger.not_measured"),
       gaps: strings(l.gaps, "ledger.gaps"),
       recommendations: strings(l.recommendations, "ledger.recommendations"),
+      relations:
+        l.relations === undefined || l.relations === null
+          ? []
+          : list(l.relations, "ledger.relations", (x, at) => {
+              const r = obj(x, at);
+              const relation: LedgerRelation = {
+                relation: oneOf(r.relation, `${at}.relation`, RELATIONS),
+                cases: num(r.cases, `${at}.cases`),
+                definitive: num(r.definitive, `${at}.definitive`),
+                failed: num(r.failed, `${at}.failed`),
+              };
+              if (
+                relation.failed > relation.definitive ||
+                relation.definitive > relation.cases
+              )
+                throw new P24ShapeError(at, "inconsistent relation counts");
+              return relation;
+            }),
     },
     runtime: rt && {
       records: num(rt.records, "runtime.records"),

@@ -54,7 +54,7 @@ class OrderController extends Controller
     public function cancel(Request $request, string $reference)
     {
         $order = $this->orders->findByReference($reference);
-        $this->authorize('update', $order);
+        Gate::authorize('update', $order);
         $this->orders->cancel($order);
 
         return ['ok' => true];

@@ -138,6 +138,63 @@ fn link_vendor(root: &Path) {
     std::os::unix::fs::symlink(&target, &link).unwrap();
 }
 
+/// Loopback round-robin TCP balancer: each accepted connection is piped to the next PHP
+/// worker. Test infrastructure only; it never leaves 127.0.0.1.
+pub struct Balancer {
+    pub port: u16,
+    stop: Arc<std::sync::atomic::AtomicBool>,
+    accept: Option<std::thread::JoinHandle<()>>,
+}
+impl Balancer {
+    fn start(backends: Vec<u16>) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        listener.set_nonblocking(true).unwrap();
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = stop.clone();
+        let accept = std::thread::spawn(move || {
+            let mut next = 0usize;
+            while !flag.load(std::sync::atomic::Ordering::SeqCst) {
+                let Ok((client, _)) = listener.accept() else {
+                    std::thread::sleep(Duration::from_millis(2));
+                    continue;
+                };
+                let backend = backends[next % backends.len()];
+                next += 1;
+                std::thread::spawn(move || {
+                    let _ = client.set_nonblocking(false);
+                    let Ok(server) = TcpStream::connect(("127.0.0.1", backend)) else {
+                        return;
+                    };
+                    let _ = (client.set_nodelay(true), server.set_nodelay(true));
+                    let (Ok(mut c2), Ok(mut s2)) = (client.try_clone(), server.try_clone()) else {
+                        return;
+                    };
+                    let (mut c, mut s) = (client, server);
+                    let up = std::thread::spawn(move || {
+                        let _ = std::io::copy(&mut c2, &mut s2);
+                        let _ = s2.shutdown(std::net::Shutdown::Write);
+                    });
+                    let _ = std::io::copy(&mut s, &mut c);
+                    let _ = c.shutdown(std::net::Shutdown::Both);
+                    let _ = up.join();
+                });
+            }
+        });
+        Self {
+            port,
+            stop,
+            accept: Some(accept),
+        }
+    }
+    fn stop(&mut self) {
+        self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        if let Some(h) = self.accept.take() {
+            let _ = h.join();
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Variant {
     Vulnerable,
@@ -150,10 +207,24 @@ pub struct Lab {
     pub port: u16,
     pub db: Database,
     pub project: String,
-    server: Child,
+    /// PHP worker processes serving this copy.
+    pub workers: usize,
+    servers: Vec<Child>,
+    balancer: Balancer,
+}
+/// Default PHP worker processes per lab (`CODETWIN_LAB_WORKERS` overrides it).
+pub fn default_workers() -> usize {
+    std::env::var("CODETWIN_LAB_WORKERS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .filter(|n| (1..=8).contains(n))
+        .unwrap_or(4)
 }
 impl Lab {
     pub fn start(tag: &str, variant: Variant) -> Self {
+        Self::start_with_workers(tag, variant, default_workers())
+    }
+    pub fn start_with_workers(tag: &str, variant: Variant, workers: usize) -> Self {
         require_prepared();
         let root = std::env::temp_dir().join(format!(
             "codetwin-p25-{}-{tag}-{}",
@@ -186,28 +257,35 @@ impl Lab {
             String::from_utf8_lossy(&migrate.stdout),
             String::from_utf8_lossy(&migrate.stderr)
         );
-        let port = free_port();
-        let mut cmd = Command::new(php());
-        cmd.args(opcache_flags())
-            .args([
-                "-S",
-                &format!("127.0.0.1:{port}"),
-                "-t",
-                "public",
-                "public/index.php",
-            ])
-            .current_dir(&root)
-            .envs(env.iter().cloned())
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        // Linux runs several PHP workers so bounded concurrency reaches the database in
-        // parallel; the Windows built-in server is single-process and serializes requests.
-        if cfg!(unix) {
-            cmd.env("PHP_CLI_SERVER_WORKERS", "4");
+        // Several single-process `php -S` workers behind a loopback round-robin balancer:
+        // the built-in server serializes requests (always on Windows), so parallel request
+        // processing needs separate processes on every OS.
+        let mut servers = Vec::new();
+        let mut backends = Vec::new();
+        for _ in 0..workers.max(1) {
+            let port = free_port();
+            let mut server = Command::new(php())
+                .args(opcache_flags())
+                .args([
+                    "-S",
+                    &format!("127.0.0.1:{port}"),
+                    "-t",
+                    "public",
+                    "public/index.php",
+                ])
+                .current_dir(&root)
+                .envs(env.iter().cloned())
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .expect("php -S could not start");
+            wait_ready(port, "/up", &mut server, "Laravel lab worker");
+            servers.push(server);
+            backends.push(port);
         }
-        let mut server = cmd.spawn().expect("php -S could not start");
-        wait_ready(port, "/up", &mut server, "Laravel lab");
+        let balancer = Balancer::start(backends);
+        let port = balancer.port;
         let db = Database::open_in_memory().unwrap();
         let project = ProjectIndexService::new(&db)
             .index_project(&root)
@@ -221,7 +299,9 @@ impl Lab {
             port,
             db,
             project,
-            server,
+            workers: servers.len(),
+            servers,
+            balancer,
         }
     }
 
@@ -278,8 +358,11 @@ impl Lab {
 }
 impl Drop for Lab {
     fn drop(&mut self) {
-        let _ = self.server.kill();
-        let _ = self.server.wait();
+        self.balancer.stop();
+        for server in &mut self.servers {
+            let _ = server.kill();
+            let _ = server.wait();
+        }
         // Remove the link itself first so cleanup can never reach the shared vendor tree.
         let link = self.root.join("vendor");
         #[cfg(windows)]
@@ -293,7 +376,17 @@ impl Drop for Lab {
 }
 
 pub fn contract_for(origin: &str) -> Assessment {
-    let raw = std::fs::read_to_string(lab_dir().join("contract.json"))
+    contract_file(origin, "contract.json")
+}
+
+/// The P2.6 contract: the P2.5 contract plus object models, a delegate, a foreign
+/// administrator and the express-refund path.
+pub fn ownership_contract_for(origin: &str) -> Assessment {
+    contract_file(origin, "contract-ownership.json")
+}
+
+fn contract_file(origin: &str, name: &str) -> Assessment {
+    let raw = std::fs::read_to_string(lab_dir().join(name))
         .unwrap()
         .replace("http://127.0.0.1:9095", origin);
     serde_json::from_str(&raw).unwrap()

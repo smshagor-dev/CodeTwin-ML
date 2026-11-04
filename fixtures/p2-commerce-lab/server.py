@@ -2,6 +2,7 @@
 import argparse
 import json
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
@@ -152,7 +153,13 @@ def serve(port=9087, fixed=False, admin_vulnerable=False, start=True, p23_vulns=
             self.handle_request()
 
         def do_POST(self):
+            # Realistic service time, so simultaneous requests overlap on the server.
+            time.sleep(0.03)
             self.handle_request()
+
+        def parse_request(self):
+            self.ct_started = time.time()
+            return super().parse_request()
 
         def handle_request(self):
             try:
@@ -256,6 +263,9 @@ def serve(port=9087, fixed=False, admin_vulnerable=False, start=True, p23_vulns=
             self.send_response(status)
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(data)))
+            # Test-only execution window: proves parallel processing to CodeTwin.
+            started = getattr(self, "ct_started", time.time())
+            self.send_header("X-Lab-Execution", "%d;%d;%d" % (started * 1e6, time.time() * 1e6, threading.get_ident()))
             self.end_headers()
             self.wfile.write(data)
             return True

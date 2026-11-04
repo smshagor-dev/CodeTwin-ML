@@ -149,6 +149,7 @@ fn saas_entitlement_and_quota_defects_are_confirmed_and_fixed_variant_passes() {
         transition_id: "add-seat".into(),
         workers: 3,
         rounds: 2,
+        timing_header: Some("X-Lab-Execution".into()),
     };
     let race = run_concurrency(&a, &plan, &approval, "lab-saas-race", &spec, go()).unwrap();
     assert_eq!(race.verdict, Verdict::Passed, "{race:#?}");

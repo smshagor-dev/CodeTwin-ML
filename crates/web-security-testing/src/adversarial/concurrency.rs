@@ -13,6 +13,94 @@ pub struct ConcurrencySpec {
     pub transition_id: String,
     pub workers: usize,
     pub rounds: usize,
+    /// Response header in which the isolated target attests each request's execution
+    /// window as `start_us;end_us;worker` (wall-clock microseconds). Without it a passing
+    /// round cannot show that requests ran in parallel and stays inconclusive.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timing_header: Option<String>,
+}
+
+/// What actually ran in parallel in one round, not just how many workers were requested.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+pub struct ParallelismObservation {
+    /// verified | serialized | unverified
+    pub status: String,
+    /// Most requests simultaneously in flight on the client side.
+    pub client_max_in_flight: usize,
+    /// Most attested server executions overlapping at one instant.
+    pub server_max_overlap: Option<usize>,
+    /// Distinct server workers that attested a window.
+    pub server_workers: usize,
+    pub attested_requests: usize,
+    /// Client time from the synchronized release to the last response.
+    pub spread_ms: u64,
+    /// Attested windows longer than the client's own wait for that request (discarded).
+    #[serde(default)]
+    pub inconsistent_windows: usize,
+}
+
+/// Largest number of half-open intervals overlapping at one instant.
+fn max_overlap(intervals: &[(u64, u64)]) -> usize {
+    let mut events: Vec<(u64, i32)> = intervals
+        .iter()
+        .flat_map(|&(a, b)| [(a, 1), (b.max(a + 1), -1)])
+        .collect();
+    // Ends sort before starts at the same instant: touching windows do not overlap.
+    events.sort();
+    let (mut now, mut best) = (0i32, 0i32);
+    for (_, d) in events {
+        now += d;
+        best = best.max(now);
+    }
+    best.max(0) as usize
+}
+
+fn parse_window(v: &str) -> Option<(u64, u64, String)> {
+    let mut it = v.trim().split(';');
+    let start: u64 = it.next()?.trim().parse().ok()?;
+    let end: u64 = it.next()?.trim().parse().ok()?;
+    let worker = it.next()?.trim();
+    (end >= start
+        && end - start < 600_000_000
+        && !worker.is_empty()
+        && worker.len() <= 64
+        && it.next().is_none())
+    .then(|| (start, end, worker.to_string()))
+}
+
+/// Slack for clock granularity when comparing an attested window with the client's view.
+const WINDOW_SLACK_US: u64 = 25_000;
+
+/// The server cannot have executed a request for longer than the client waited for it; an
+/// attested window that claims so is not evidence (misconfigured or untruthful target).
+fn consistent(window: &(u64, u64, String), client_elapsed_us: u64) -> bool {
+    window.1 - window.0 <= client_elapsed_us + WINDOW_SLACK_US
+}
+
+fn observe(
+    client: &[(u64, u64)],
+    attested: &[(u64, u64, String)],
+    inconsistent: usize,
+    spread_ms: u64,
+) -> ParallelismObservation {
+    let windows: Vec<(u64, u64)> = attested.iter().map(|(a, b, _)| (*a, *b)).collect();
+    let workers: BTreeSet<&String> = attested.iter().map(|(_, _, w)| w).collect();
+    let server = (!windows.is_empty()).then(|| max_overlap(&windows));
+    ParallelismObservation {
+        status: match server {
+            _ if inconsistent > 0 => "unverified",
+            Some(n) if n >= 2 => "verified",
+            Some(_) if attested.len() >= 2 => "serialized",
+            _ => "unverified",
+        }
+        .into(),
+        inconsistent_windows: inconsistent,
+        client_max_in_flight: max_overlap(client),
+        server_max_overlap: server,
+        server_workers: workers.len(),
+        attested_requests: attested.len(),
+        spread_ms,
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -27,6 +115,8 @@ pub struct ConcurrencyRound {
     pub violations: Vec<String>,
     pub status: String,
     pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parallelism: Option<ParallelismObservation>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -85,6 +175,11 @@ pub fn run_concurrency(
     }
     if spec.rounds == 0 || spec.rounds > MAX_ROUNDS {
         return Err(format!("rounds must be between 1 and {MAX_ROUNDS}"));
+    }
+    if spec.timing_header.as_ref().is_some_and(|h| {
+        h.is_empty() || h.len() > 64 || !h.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    }) {
+        return Err("timing header must be a bounded HTTP header name".into());
     }
     let w = a
         .workflows
@@ -150,6 +245,7 @@ pub fn run_concurrency(
             violations: Vec::new(),
             status: "inconclusive".into(),
             reason: None,
+            parallelism: None,
         };
         if cancelled.load(Ordering::SeqCst) || approval.expires_ms < now_ms() {
             rec.status = "skipped".into();
@@ -200,25 +296,57 @@ pub fn run_concurrency(
         let handles: Vec<_> = (0..spec.workers)
             .map(|_| {
                 let (r, u, b, m) = (requester.clone(), url.clone(), body.clone(), method.clone());
+                let header = spec.timing_header.clone();
                 std::thread::spawn(move || {
-                    r.send_at(
+                    let resp = r.send_at(
                         m,
                         &u,
                         Some(&b),
                         &[("Content-Type", "application/json")],
                         start_at,
-                    )
-                    .map(|resp| resp.status)
+                    )?;
+                    let received = Instant::now();
+                    let window = header.and_then(|h| {
+                        resp.headers
+                            .iter()
+                            .find(|(k, _)| k.eq_ignore_ascii_case(&h))
+                            .and_then(|(_, v)| parse_window(v))
+                    });
+                    Ok::<_, crate::RequestError>((resp.status, received, window))
                 })
             })
             .collect();
+        let (mut client, mut attested, mut last) = (Vec::new(), Vec::new(), start_at);
+        let mut inconsistent = 0;
         for h in handles {
             match h.join() {
-                Ok(Ok(s)) if (200..300).contains(&s) => rec.accepted += 1,
-                Ok(Ok(_)) => rec.rejected += 1,
+                Ok(Ok((s, received, window))) => {
+                    if (200..300).contains(&s) {
+                        rec.accepted += 1;
+                    } else {
+                        rec.rejected += 1;
+                    }
+                    let us = received.saturating_duration_since(start_at).as_micros() as u64;
+                    client.push((0, us));
+                    last = last.max(received);
+                    match window {
+                        Some(w) if consistent(&w, us) => attested.push(w),
+                        Some(_) => inconsistent += 1,
+                        None => {}
+                    }
+                }
                 _ => rec.errors += 1,
             }
         }
+        let observed = observe(
+            &client,
+            &attested,
+            inconsistent,
+            last.saturating_duration_since(start_at).as_millis() as u64,
+        );
+        let parallel = observed.status == "verified";
+        let parallel_status = observed.status.clone();
+        rec.parallelism = Some(observed);
         match read_state(&case_id).and_then(|after| {
             rec.state_after_sha256 = Some(hash(after.to_string()));
             violated(&after)
@@ -228,7 +356,14 @@ pub fn run_concurrency(
                 rec.violations = v;
                 rec.status = "failed".into();
             }
-            Ok(_) if rec.errors == 0 => rec.status = "passed".into(),
+            Ok(_) if rec.errors == 0 && parallel => rec.status = "passed".into(),
+            // No violation, but no evidence that the requests ran in parallel either: a
+            // serialized round tests nothing about the race.
+            Ok(_) if rec.errors == 0 => {
+                rec.reason = Some(format!(
+                    "parallel execution was not demonstrated ({parallel_status}); no violation is not a pass"
+                ))
+            }
             Ok(_) => rec.reason = Some("some concurrent requests did not complete".into()),
         }
         rounds.push(rec);
@@ -285,6 +420,68 @@ pub fn run_concurrency(
         requests_used: budget.used(),
         limitations: vec![
             "Race windows are timing dependent; a pass shows no violation in the bounded rounds, not absence of races.".into(),
+            "A round passes only when the target attested overlapping execution windows; without them a clean round stays inconclusive.".into(),
         ],
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn overlap_counts_simultaneous_windows_only() {
+        assert_eq!(max_overlap(&[(0, 10), (5, 15), (20, 30)]), 2);
+        // Back-to-back windows are serialized execution.
+        assert_eq!(max_overlap(&[(0, 10), (10, 20), (20, 30)]), 1);
+        assert_eq!(max_overlap(&[]), 0);
+    }
+
+    #[test]
+    fn parallelism_is_verified_only_by_overlapping_attested_windows() {
+        let client = [(0, 50), (0, 90), (0, 120)];
+        let w = |a, b, id: &str| (a, b, id.to_string());
+        let parallel = observe(
+            &client,
+            &[w(0, 40, "1"), w(10, 50, "2"), w(20, 60, "3")],
+            0,
+            120,
+        );
+        assert_eq!(parallel.status, "verified");
+        assert_eq!(
+            (parallel.server_max_overlap, parallel.server_workers),
+            (Some(3), 3)
+        );
+        assert_eq!(parallel.client_max_in_flight, 3);
+        // In flight together on the client, executed one after another on the server.
+        let serial = observe(
+            &client,
+            &[w(0, 30, "1"), w(30, 60, "1"), w(60, 90, "1")],
+            0,
+            120,
+        );
+        assert_eq!(serial.status, "serialized");
+        assert_eq!(serial.client_max_in_flight, 3);
+        assert_eq!(observe(&client, &[], 0, 120).status, "unverified");
+    }
+
+    #[test]
+    fn windows_longer_than_the_client_wait_are_not_evidence() {
+        let w = (0, 900_000, "1".to_string());
+        // A 0.9 s server execution inside a 0.1 s round trip cannot be real.
+        assert!(!consistent(&w, 100_000));
+        assert!(consistent(&(0, 90_000, "1".into()), 100_000));
+        let client = [(0, 100_000), (0, 100_000)];
+        let forged = observe(&client, &[(0, 60_000, "1".into())], 1, 100);
+        assert_eq!(forged.status, "unverified");
+        assert_eq!(forged.inconsistent_windows, 1);
+    }
+
+    #[test]
+    fn malformed_windows_are_ignored() {
+        assert_eq!(parse_window("10;20;4242"), Some((10, 20, "4242".into())));
+        for bad in ["", "20;10;1", "a;b;c", "1;2", "1;2;3;4", "1;2;"] {
+            assert_eq!(parse_window(bad), None, "{bad}");
+        }
+    }
 }

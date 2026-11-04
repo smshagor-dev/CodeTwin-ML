@@ -299,7 +299,17 @@ fn run(
                 // Business-rule refusals: invalid request/state, payment or plan required
                 // (402), or quota/rate exhausted (429). State readback still decides findings.
                 let rule_refusal = [400, 402, 409, 422, 429].contains(&response.status);
+                // A 404 hides an object only if its owner prepared it and the oracle attests
+                // that it exists; otherwise it is a missing fixture, never a denial.
+                let object_exists = test.object_bound
+                    && !test.setup.is_empty()
+                    && workflow
+                        .and_then(|w| w.object.as_ref())
+                        .and_then(|o| o.exists_pointer.as_deref())
+                        .zip(before.as_ref())
+                        .is_some_and(|(p, v)| v.pointer(p) == Some(&Value::Bool(true)));
                 let denied = [401, 403].contains(&response.status)
+                    || (response.status == 404 && object_exists)
                     || ([
                         "skip_prerequisites",
                         "skip_single_prerequisite",
@@ -420,6 +430,15 @@ fn run(
                             }
                         }
                     }
+                }
+                if result.status == "inconclusive"
+                    && result.reason.is_none()
+                    && test.expected_allowed
+                    && [401, 403].contains(&response.status)
+                    && test.relation == Some(Relation::SameTenantNonOwner)
+                    && !test.object_bound
+                {
+                    result.reason = Some("a same-tenant non-owner was refused, but the contract declares no object ownership for this workflow; declare an object model to judge ownership".into());
                 }
                 if result.status == "inconclusive" && result.reason.is_none() {
                     result.reason =

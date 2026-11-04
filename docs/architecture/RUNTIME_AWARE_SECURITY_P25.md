@@ -160,7 +160,10 @@ Real lab runs are bounded by the scanner's deliberate request rate limiter:
 - **Analysis depth.** Conditional analysis is lexical and per function, with no path feasibility or symbolic execution. Dataflow is limited to typed bindings and declared return types.
 - **Coverage gaps by design.** Policy auto-discovery is a candidate (an explicit `Gate::policy` could override it). Contextual bindings, `when()->needs()`, service-provider `boot()` logic and facades over project classes are not modelled.
 - **No source rules for some defects.** Entitlement and quota defects (the lab's CSV export and legacy usage route) have no source hypothesis rule. Runtime testing finds them.
-- **Planner model.** The planner's cross-route cases model tenants, not object owners, so same-tenant peers refused by an owner policy are reported as inconclusive rather than passed. Cases on nonexistent synthetic objects (404) are inconclusive too.
+- **Planner model.** In P2.5 the cross-route cases modelled tenants, not object owners. P2.6 adds object models; workflows without one still report same-tenant refusals as inconclusive.
 - **Runtime adapter scope.** The adapter observes call stacks only where SQL runs, so functions that issue no queries are not observable. The adapter must be added to the owned application; CodeTwin never injects code into third-party applications.
 - **Browser redirects.** The browser does not follow redirects (a deliberate scoped-transport control). Middleware redirects are recorded, not followed.
 - **Single framework stack.** Only Laravel and Next.js were validated in P2.5. Other frameworks keep their P2.4 coverage.
+
+P2.6 extends this with object-level authorization, path-sensitive verdicts, line-ending-safe
+remediation and attested concurrency: see [OBJECT_AUTHORIZATION_P26.md](OBJECT_AUTHORIZATION_P26.md).

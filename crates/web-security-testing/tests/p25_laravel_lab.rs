@@ -224,12 +224,13 @@ fn vulnerable_laravel_lab_findings_trace_to_source_and_runtime() {
         mw,
         [
             ("RecordRuntimeTrace", "global"),
+            ("RecordExecutionWindow", "global"),
             ("AuthenticateFromToken", "group"),
             ("auth.token", "route")
         ]
     );
     assert_eq!(
-        ct.middleware[2].resolved.as_deref(),
+        ct.middleware[3].resolved.as_deref(),
         Some("RequireAuthentication")
     );
     let pay = SecurityTraceService::new(&lab.db)
@@ -757,6 +758,7 @@ fn bounded_concurrency_breaks_vulnerable_idempotency_but_not_the_fixed_lab() {
                 transition_id: transition.into(),
                 workers: 4,
                 rounds: 2,
+                timing_header: Some("X-Lab-Execution".into()),
             };
             let r = run_concurrency(
                 &a,

@@ -327,6 +327,16 @@ export function P23Panel({
                       ? ` · violated ${r.violations.join(", ")}`
                       : ""}
                     {r.reason ? ` · ${r.reason}` : ""}
+                    <br />
+                    <small aria-label={`Round ${r.round} parallelism`}>
+                      {r.parallelism
+                        ? r.parallelism.status === "verified"
+                          ? `Parallel execution verified: ${r.parallelism.server_max_overlap} overlapping server executions on ${r.parallelism.server_workers} worker(s), ${r.parallelism.attested_requests} attested`
+                          : r.parallelism.status === "serialized"
+                            ? `Serialized: the target executed the ${r.parallelism.attested_requests} attested requests one at a time`
+                            : `Parallelism unverified: no execution window was attested (${r.parallelism.client_max_in_flight} in flight on the client)`
+                        : "No parallelism evidence recorded"}
+                    </small>
                   </li>
                 ))}
               </ul>
@@ -1131,6 +1141,8 @@ export function AdversarialIntelligence({
     transition_id: "",
     workers: 2,
     rounds: 3,
+    // Without a target-attested execution window, a clean round stays inconclusive.
+    timing_header: "",
   });
   const lastEvent = useRef(0);
   const sessionId = session.id;
@@ -1253,6 +1265,17 @@ export function AdversarialIntelligence({
           }
         />
       </label>{" "}
+      <label title="Response header in which the isolated target reports each request's execution window as start_us;end_us;worker">
+        Timing header{" "}
+        <input
+          placeholder="e.g. X-Lab-Execution"
+          maxLength={64}
+          value={concurrent.timing_header}
+          onChange={(e) =>
+            setConcurrent({ ...concurrent, timing_header: e.target.value.trim() })
+          }
+        />
+      </label>{" "}
       <button
         className="ws-button"
         disabled={
@@ -1265,7 +1288,10 @@ export function AdversarialIntelligence({
                 session.id,
                 contract as Contract,
                 session.plan_digest,
-                concurrent,
+                {
+                  ...concurrent,
+                  timing_header: concurrent.timing_header || null,
+                },
               ),
             "concurrency",
           )

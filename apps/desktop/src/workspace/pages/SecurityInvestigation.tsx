@@ -4,6 +4,8 @@ import {
   investigationApi,
   type Assurance,
   type Investigation,
+  type LedgerRoute,
+  type PathVerdict,
   type RemediationPlan,
   type RootCause,
   type RouteTrace,
@@ -22,7 +24,126 @@ export type P24ViewName = (typeof P24_VIEWS)[number];
 const pct = (x: number) => `${Math.round(x * 100)}%`;
 const time = (ms: number) => new Date(ms).toLocaleString();
 
-export function TraceView({ trace }: { trace: RouteTrace }) {
+/** Sinks whose path hypothesis a confirmed runtime finding was traced to. Only these may be
+ * shown as runtime verified; every other verdict stays a static classification. */
+export function runtimeVerifiedSinks(data: Investigation): Set<string> {
+  const out = new Set<string>();
+  for (const c of data.root_causes) {
+    const h = c.hypothesis;
+    if (
+      c.runtime_status === "confirmed" &&
+      c.status === "candidate_root_cause" &&
+      h?.kind === "unguarded_alternative_path" &&
+      h.sink
+    )
+      out.add(`${c.route ?? ""}|${h.sink}`);
+  }
+  return out;
+}
+
+const PATH_LABEL: Record<PathVerdict["status"], string> = {
+  statically_protected: "statically protected",
+  potentially_unprotected: "potentially unprotected",
+  ambiguous: "ambiguous",
+  unsupported: "unsupported",
+};
+
+export function PathVerdictsView({
+  verdicts,
+  route,
+  runtimeVerified,
+}: {
+  verdicts: PathVerdict[];
+  route: string;
+  runtimeVerified: Set<string>;
+}) {
+  if (verdicts.length === 0) return null;
+  return (
+    <details open={verdicts.some((v) => v.status !== "statically_protected")}>
+      <summary>Path-sensitive verdicts ({verdicts.length})</summary>
+      <table className="p2-table" aria-label="Path-sensitive verdicts">
+        <thead>
+          <tr>
+            <th>Operation</th>
+            <th>Requirement</th>
+            <th>Verdict</th>
+            <th>Paths</th>
+            <th>Evidence</th>
+          </tr>
+        </thead>
+        <tbody>
+          {verdicts.map((v) => {
+            const verified =
+              v.status === "potentially_unprotected" &&
+              runtimeVerified.has(`${route}|${v.sink}`);
+            return (
+              <tr key={v.requirement + v.sink_location}>
+                <td>
+                  {v.sink}
+                  <br />
+                  <code>{v.sink_location}</code>
+                </td>
+                <td>{v.requirement.replaceAll("_", " ")}</td>
+                <td>
+                  <strong>
+                    {verified ? "runtime verified" : PATH_LABEL[v.status]}
+                  </strong>
+                  {v.decided_in && (
+                    <>
+                      <br />
+                      <small>decided in {v.decided_in}</small>
+                    </>
+                  )}
+                </td>
+                <td>
+                  {v.unguarded_paths} of {v.paths} unguarded
+                  {v.pruned_paths > 0 && (
+                    <>
+                      <br />
+                      <small>{v.pruned_paths} infeasible pruned</small>
+                    </>
+                  )}
+                </td>
+                <td>
+                  <small>{v.reason}</small>
+                  {v.dominating_guards.length > 0 && (
+                    <div>
+                      Guards on every path: {v.dominating_guards.join(", ")}
+                    </div>
+                  )}
+                  {v.unguarded_path.length > 0 && (
+                    <div>
+                      Unguarded path: <code>{v.unguarded_path.join(" ∧ ")}</code>
+                    </div>
+                  )}
+                  {v.input_hints.length > 0 && (
+                    <div>
+                      Runtime test hypothesis: send as a non-owner with{" "}
+                      <code>{v.input_hints.join(", ")}</code> set
+                    </div>
+                  )}
+                  {v.non_controlling.map((n) => (
+                    <div key={n}>
+                      <em>Not a guard:</em> <code>{n}</code>
+                    </div>
+                  ))}
+                </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </details>
+  );
+}
+
+export function TraceView({
+  trace,
+  runtimeVerified = new Set(),
+}: {
+  trace: RouteTrace;
+  runtimeVerified?: Set<string>;
+}) {
   const unresolved = trace.edges.filter((e) => e.status === "unresolved");
   return (
     <article aria-label={`${trace.route.method} ${trace.route.path_template}`}>
@@ -65,6 +186,11 @@ export function TraceView({ trace }: { trace: RouteTrace }) {
           </ul>
         </details>
       )}
+      <PathVerdictsView
+        verdicts={trace.path_verdicts}
+        route={`${trace.route.method} ${trace.route.path_template}`}
+        runtimeVerified={runtimeVerified}
+      />
       <ol aria-label="Call path">
         {trace.nodes.map((n) => (
           <li key={n.symbol_id} style={{ marginLeft: `${n.depth * 1.25}rem` }}>
@@ -272,7 +398,13 @@ export function InvestigationPanel({
         {data.traces.length === 0 ? (
           <p>No source route was traced.</p>
         ) : (
-          data.traces.map((t) => <TraceView key={t.route.id} trace={t} />)
+          data.traces.map((t) => (
+            <TraceView
+              key={t.route.id}
+              trace={t}
+              runtimeVerified={runtimeVerifiedSinks(data)}
+            />
+          ))
         )}
       </div>
     );
@@ -403,6 +535,60 @@ const EVIDENCE_LABEL: Record<string, string> = {
 };
 
 /** What was actually tested, and which source relationships the runtime confirmed. */
+/** Which identity, in which relation to whose object, was tested on one route, and how. */
+export function IdentityMatrix({ route }: { route: LedgerRoute }) {
+  return (
+    <details>
+      <summary>
+        {route.method} <code>{route.path}</code> · {route.authorization.length}{" "}
+        identity case(s)
+      </summary>
+      <table
+        className="p2-table"
+        aria-label={`Identity matrix ${route.method} ${route.path}`}
+      >
+        <thead>
+          <tr>
+            <th>Identity</th>
+            <th>Relation</th>
+            <th>Object</th>
+            <th>Expected</th>
+            <th>Result</th>
+          </tr>
+        </thead>
+        <tbody>
+          {route.authorization.map((c) => (
+            <tr key={c.test_id}>
+              <td>
+                {c.identity} <small>({c.role})</small>
+                {c.transition && (
+                  <>
+                    <br />
+                    <small>transition {c.transition}</small>
+                  </>
+                )}
+              </td>
+              <td>{c.relation ? c.relation.replaceAll("_", " ") : "—"}</td>
+              <td>
+                {c.resource ?? "—"}
+                {c.owner && <small> · owner {c.owner}</small>}
+                {c.object_prepared && <small> · prepared</small>}
+              </td>
+              <td>{c.expected}</td>
+              <td>
+                <strong>{c.status}</strong>
+                {c.response_status !== null && (
+                  <small> · HTTP {c.response_status}</small>
+                )}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </details>
+  );
+}
+
 export function AssurancePanel({ data }: { data: Assurance | null }) {
   if (!data)
     return (
@@ -466,6 +652,9 @@ export function AssurancePanel({ data }: { data: Assurance | null }) {
               </td>
               <td>
                 <strong>{r.state.replaceAll("_", " ")}</strong>
+                {r.gap_class && (
+                  <span className="p2-tag"> {r.gap_class.replaceAll("_", " ")}</span>
+                )}
                 {r.reason && (
                   <>
                     <br />
@@ -480,6 +669,41 @@ export function AssurancePanel({ data }: { data: Assurance | null }) {
           ))}
         </tbody>
       </table>
+      {ledger.relations.length > 0 && (
+        <>
+          <h4>Identity-to-object relations</h4>
+          <table className="p2-table" aria-label="Relation coverage">
+            <thead>
+              <tr>
+                <th>Relation</th>
+                <th>Cases</th>
+                <th>Definitive</th>
+                <th>Violations</th>
+              </tr>
+            </thead>
+            <tbody>
+              {ledger.relations.map((r) => (
+                <tr key={r.relation}>
+                  <td>{r.relation.replaceAll("_", " ")}</td>
+                  <td>{r.cases}</td>
+                  <td>{r.definitive}</td>
+                  <td>{r.failed}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </>
+      )}
+      {ledger.routes.some((r) => r.authorization.length > 0) && (
+        <>
+          <h4>Identity &amp; resource matrix</h4>
+          {ledger.routes
+            .filter((r) => r.authorization.length > 0)
+            .map((r) => (
+              <IdentityMatrix key={r.method + r.path} route={r} />
+            ))}
+        </>
+      )}
       {ledger.gaps.length > 0 && (
         <>
           <h4>Coverage gaps</h4>
