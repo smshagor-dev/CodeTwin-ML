@@ -190,6 +190,60 @@
       ],
       "tenant_isolated": false,
       "read_only": true
+    },
+    {
+      "method": "GET",
+      "path": "/api/me",
+      "allowed_roles": [
+        "user",
+        "admin"
+      ],
+      "tenant_isolated": false,
+      "read_only": true
+    },
+    {
+      "method": "GET",
+      "path": "/api/orders",
+      "allowed_roles": [
+        "user",
+        "admin"
+      ],
+      "tenant_isolated": false,
+      "read_only": true
+    },
+    {
+      "method": "GET",
+      "path": "/api/workspaces/{{case_id}}",
+      "allowed_roles": [
+        "user"
+      ],
+      "tenant_isolated": true,
+      "owner_tenant": "tenant-a",
+      "owner_identity": "regular",
+      "read_only": true,
+      "setup": {
+        "workflow": "subscription",
+        "steps": [
+          "create"
+        ]
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/api/orders/{{case_id}}/cancel",
+      "allowed_roles": [
+        "user"
+      ],
+      "tenant_isolated": true,
+      "owner_tenant": "tenant-a",
+      "owner_identity": "regular",
+      "read_only": false,
+      "setup": {
+        "workflow": "commerce",
+        "steps": [
+          "order"
+        ]
+      }
     }
   ],
   "workflows": [

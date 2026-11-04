@@ -67,16 +67,31 @@ struct Outcome {
     inconclusive: Vec<String>,
     /// relation -> (cases, passed)
     by_relation: BTreeMap<String, (usize, usize)>,
+    ledger: CoverageLedger,
+    elapsed_ms: u128,
 }
 
 fn assess(variant: Variant, tag: &str) -> (Plan, Report, Outcome) {
     let lab = Lab::start(tag, variant);
     let a = ownership_contract_for(&lab.origin());
+    let started = std::time::Instant::now();
     let (plan, report) = run(&a, &format!("p26-{tag}"));
+    let elapsed_ms = started.elapsed().as_millis();
+    let traces = codetwin_core::security_trace::SecurityTraceService::new(&lab.db)
+        .traces(
+            &lab.project,
+            None,
+            codetwin_core::security_trace::TraceOptions::default(),
+            &std::sync::atomic::AtomicBool::new(false),
+        )
+        .unwrap();
+    let ledger = coverage_ledger(&a, &plan, Some(&report), &traces.traces, &[], None);
     let mut out = Outcome {
         failed: BTreeSet::new(),
         inconclusive: Vec::new(),
         by_relation: BTreeMap::new(),
+        ledger,
+        elapsed_ms,
     };
     for r in &report.results {
         let t = plan.tests.iter().find(|t| t.id == r.test_id).unwrap();
@@ -173,6 +188,59 @@ fn object_level_authorization_matches_ground_truth_on_vulnerable_and_fixed_labs(
         fixed.failed
     );
 
+    // The ledger shows, per route, which identity in which relation to which object was
+    // tested, and classifies every untested route instead of counting it.
+    for o in [&vulnerable, &fixed] {
+        let l = &o.ledger;
+        for r in &l.routes {
+            assert!(
+                (r.state == "tested") == r.gap_class.is_none(),
+                "{} {}: {} without a matching gap class",
+                r.method,
+                r.path,
+                r.state
+            );
+        }
+        let m = &l.metrics["object_authorization_coverage"];
+        assert!(m.total > 0 && m.covered == m.total, "{m:?}");
+        assert!(
+            l.relations.iter().all(|r| r.definitive == r.cases),
+            "{:?}",
+            l.relations
+        );
+        let note = l
+            .routes
+            .iter()
+            .find(|r| r.method == "PATCH" && r.path.ends_with("/note"))
+            .unwrap();
+        assert!(note.authorization.iter().any(|c| c.relation.as_deref()
+            == Some("same_tenant_non_owner")
+            && c.resource.as_deref() == Some("order")
+            && c.owner.as_deref() == Some("regular")
+            && c.object_prepared
+            && c.expected == "deny"));
+        // A state oracle is evidence, not an untested target.
+        assert!(l
+            .routes
+            .iter()
+            .filter(|r| r.path.starts_with("/api/lab/state"))
+            .all(|r| r.gap_class.as_deref() == Some("test_instrumentation")));
+    }
+    let l = &vulnerable.ledger;
+    let untested: Vec<String> = l
+        .routes
+        .iter()
+        .filter(|r| r.state != "tested")
+        .map(|r| {
+            format!(
+                "{} {} [{}]",
+                r.method,
+                r.path,
+                r.gap_class.clone().unwrap_or_default()
+            )
+        })
+        .collect();
+
     let total: usize = vulnerable.by_relation.values().map(|v| v.0).sum();
     println!(
         "P26_OWNERSHIP_METRICS {}",
@@ -187,6 +255,10 @@ fn object_level_authorization_matches_ground_truth_on_vulnerable_and_fixed_labs(
             "vulnerable_by_relation": vulnerable.by_relation,
             "fixed_by_relation": fixed.by_relation,
             "requests_vulnerable": report.requests_used,
+            "assessment_ms_vulnerable": vulnerable.elapsed_ms,
+            "assessment_ms_fixed": fixed.elapsed_ms,
+            "ledger_metrics": l.metrics,
+            "untested_routes": untested,
         })
     );
 }

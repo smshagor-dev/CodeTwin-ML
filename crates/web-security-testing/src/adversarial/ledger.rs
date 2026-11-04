@@ -22,6 +22,44 @@ pub struct LedgerRoute {
     pub potential: Vec<String>,
     pub runtime_requests: usize,
     pub inconclusive_reasons: Vec<String>,
+    /// Why an untested route is untested: out_of_scope | test_instrumentation |
+    /// insufficient_evidence | unsafe_state_change_not_approved | planned_not_executed |
+    /// missing_expected_policy | skipped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gap_class: Option<String>,
+    /// Exactly which identity, in which relation to which object, was tested and how.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub authorization: Vec<LedgerAuthzCell>,
+    /// Static path-sensitive verdicts on this route: status -> count.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub path_verdicts: BTreeMap<String, usize>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct LedgerAuthzCell {
+    pub test_id: String,
+    pub kind: String,
+    pub identity: String,
+    pub role: String,
+    pub relation: Option<String>,
+    /// Synthetic object kind (from the owner's object model), when the case acts on one.
+    pub resource: Option<String>,
+    pub owner: Option<String>,
+    pub transition: Option<String>,
+    /// allow | deny, from the owner contract.
+    pub expected: String,
+    pub status: String,
+    pub response_status: Option<u16>,
+    pub object_prepared: bool,
+}
+
+/// Authorization evidence for one identity-to-object relation across the plan.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct LedgerRelation {
+    pub relation: String,
+    pub cases: usize,
+    pub definitive: usize,
+    pub failed: usize,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
@@ -64,6 +102,8 @@ pub struct CoverageLedger {
     pub not_measured: Vec<String>,
     pub gaps: Vec<String>,
     pub recommendations: Vec<String>,
+    #[serde(default)]
+    pub relations: Vec<LedgerRelation>,
 }
 
 const ORDER: [&str; 5] = ["failed", "inconclusive", "skipped", "planned", "passed"];
@@ -101,6 +141,9 @@ fn row<'r>(routes: &'r mut Vec<LedgerRoute>, method: &str, path: &str) -> &'r mu
         potential: Vec::new(),
         runtime_requests: 0,
         inconclusive_reasons: Vec::new(),
+        gap_class: None,
+        authorization: Vec::new(),
+        path_verdicts: BTreeMap::new(),
     });
     routes.last_mut().expect("just pushed")
 }
@@ -120,6 +163,8 @@ pub fn coverage_ledger(
     runtime: Option<&RuntimeReport>,
 ) -> CoverageLedger {
     let mut routes: Vec<LedgerRoute> = Vec::new();
+    // Routes whose cases were skipped only because state changes were not approved.
+    let mut unapproved: BTreeSet<(String, String)> = BTreeSet::new();
     // Rows are keyed by the source template when one matches, so contract paths
     // (`{{case_id}}`), browser URLs and source routes land on the same row.
     let template_for = |method: &str, path: &str| -> String {
@@ -140,6 +185,9 @@ pub fn coverage_ledger(
         for h in &t.hypotheses {
             add_unique(&mut r.potential, &h.kind);
         }
+        for v in &t.path_verdicts {
+            *r.path_verdicts.entry(v.status.clone()).or_default() += 1;
+        }
     }
     let results: BTreeMap<&str, &TestResult> = report
         .map(|r| r.results.iter().map(|x| (x.test_id.as_str(), x)).collect())
@@ -151,6 +199,13 @@ pub fn coverage_ledger(
         add_unique(&mut r.sources, "contract");
         let result = results.get(t.id.as_str());
         let status = result.map_or("planned", |x| x.status.as_str());
+        if status == "skipped"
+            && result
+                .and_then(|x| x.reason.as_deref())
+                .is_some_and(|m| m.starts_with("state-changing tests require"))
+        {
+            unapproved.insert((t.method.clone(), path.clone()));
+        }
         *r.cases.entry(status.to_string()).or_default() += 1;
         if definite(status) {
             add_unique(&mut r.identities_tested, &t.identity_id);
@@ -168,6 +223,42 @@ pub fn coverage_ledger(
         }
         for f in findings.iter().filter(|f| f.test_id == t.id) {
             add_unique(&mut r.confirmed, &f.rule);
+        }
+        if ["authorization_matrix", "cross_route_access"].contains(&t.kind.as_str())
+            && r.authorization.len() < 64
+        {
+            let workflow = t
+                .workflow_id
+                .as_ref()
+                .or(t.setup_workflow_id.as_ref())
+                .and_then(|id| a.workflows.iter().find(|w| &w.id == id));
+            let owner = a
+                .authorization
+                .iter()
+                .find(|p| p.method == t.method && p.path == t.path)
+                .and_then(|p| p.owner_identity.clone())
+                .or_else(|| workflow.map(|w| w.actor_id.clone()));
+            r.authorization.push(LedgerAuthzCell {
+                test_id: t.id.clone(),
+                kind: t.kind.clone(),
+                identity: t.identity_id.clone(),
+                role: a
+                    .identities
+                    .iter()
+                    .find(|i| i.id == t.identity_id)
+                    .map(|i| i.role.clone())
+                    .unwrap_or_default(),
+                relation: t.relation.map(|x| x.as_str().to_string()),
+                resource: workflow
+                    .and_then(|w| w.object.as_ref())
+                    .map(|o| o.resource.clone()),
+                owner: owner.filter(|_| t.relation.is_some()),
+                transition: t.transition_id.clone(),
+                expected: if t.expected_allowed { "allow" } else { "deny" }.into(),
+                status: status.to_string(),
+                response_status: result.and_then(|x| x.response_status),
+                object_prepared: t.object_bound && !t.setup.is_empty(),
+            });
         }
     }
     let target = url::Url::parse(&a.scope.target_url).ok();
@@ -231,6 +322,28 @@ pub fn coverage_ledger(
                 "discovered_only",
                 Some("no owner contract policy or workflow exercises this route"),
             )
+        };
+        let oracle = a
+            .workflows
+            .iter()
+            .any(|w| route_matches(&r.path, &w.state_path.replace("{{case_id}}", "case")));
+        r.gap_class = match state {
+            "tested" => None,
+            "inconclusive" => Some("insufficient_evidence"),
+            "skipped" if unapproved.contains(&(r.method.clone(), r.path.clone())) => {
+                Some("unsafe_state_change_not_approved")
+            }
+            "skipped" => Some("skipped"),
+            "out_of_scope" => Some("out_of_scope"),
+            _ if oracle => Some("test_instrumentation"),
+            _ if r.sources.iter().any(|s| s == "contract") => Some("planned_not_executed"),
+            _ => Some("missing_expected_policy"),
+        }
+        .map(str::to_string);
+        let reason = if oracle && state == "discovered_only" {
+            Some("the synthetic state oracle: read as evidence by every workflow case, never a target")
+        } else {
+            reason
         };
         r.state = state.into();
         r.reason = reason.map(str::to_string);
@@ -328,6 +441,73 @@ pub fn coverage_ledger(
             "route x identity authorization cases with definitive evidence",
         ),
     );
+    let object_cases: Vec<&TestCase> = plan.tests.iter().filter(|t| t.object_bound).collect();
+    metrics.insert(
+        "object_authorization_coverage".into(),
+        metric(
+            object_cases
+                .iter()
+                .filter(|t| {
+                    results
+                        .get(t.id.as_str())
+                        .is_some_and(|r| definite(&r.status))
+                })
+                .count(),
+            object_cases.len(),
+            "identity x owner-prepared object cases with definitive evidence",
+        ),
+    );
+    let mut relations: BTreeMap<String, LedgerRelation> = BTreeMap::new();
+    for t in &plan.tests {
+        let Some(rel) = t.relation else { continue };
+        if !["authorization_matrix", "cross_route_access"].contains(&t.kind.as_str()) {
+            continue;
+        }
+        let e = relations
+            .entry(rel.as_str().to_string())
+            .or_insert_with(|| LedgerRelation {
+                relation: rel.as_str().into(),
+                cases: 0,
+                definitive: 0,
+                failed: 0,
+            });
+        e.cases += 1;
+        match results.get(t.id.as_str()).map(|r| r.status.as_str()) {
+            Some("passed") => e.definitive += 1,
+            Some("failed") => {
+                e.definitive += 1;
+                e.failed += 1;
+            }
+            _ => {}
+        }
+    }
+    let relations: Vec<LedgerRelation> = relations.into_values().collect();
+    metrics.insert(
+        "relation_coverage".into(),
+        metric(
+            relations.iter().filter(|r| r.definitive > 0).count(),
+            relations.len(),
+            "identity-to-object relations with at least one definitive authorization case",
+        ),
+    );
+    let verdicts: Vec<&codetwin_core::security_trace::paths::PathVerdict> =
+        source.iter().flat_map(|t| &t.path_verdicts).collect();
+    if !verdicts.is_empty() {
+        metrics.insert(
+            "path_verdicts_resolved".into(),
+            metric(
+                verdicts
+                    .iter()
+                    .filter(|v| {
+                        ["statically_protected", "potentially_unprotected"]
+                            .contains(&v.status.as_str())
+                    })
+                    .count(),
+                verdicts.len(),
+                "static path verdicts that are protected or potentially unprotected (not ambiguous or unsupported)",
+            ),
+        );
+    }
     let transitions: Vec<&LedgerTransition> =
         workflows.iter().flat_map(|w| &w.transitions).collect();
     metrics.insert(
@@ -422,7 +602,7 @@ pub fn coverage_ledger(
         }
     }
     CoverageLedger {
-        version: "p25-ledger-1".into(),
+        version: "p26-ledger-1".into(),
         generated_ms: now_ms(),
         routes,
         workflows,
@@ -430,5 +610,6 @@ pub fn coverage_ledger(
         not_measured,
         gaps,
         recommendations,
+        relations,
     }
 }

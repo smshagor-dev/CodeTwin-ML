@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Models\Order;
 use App\Repositories\OrderRepository;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Gate;
 
 class OrderController extends Controller
 {
@@ -56,7 +57,7 @@ class OrderController extends Controller
     public function cancel(Request $request, string $reference)
     {
         $order = $this->orders->findByReference($reference);
-        $this->authorize('update', $order);
+        Gate::authorize('update', $order);
         $this->orders->cancel($order);
 
         return ['ok' => true];
