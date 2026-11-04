@@ -190,3 +190,128 @@ fn object_level_authorization_matches_ground_truth_on_vulnerable_and_fixed_labs(
         })
     );
 }
+
+fn path_verdicts(
+    lab: &Lab,
+    method: &str,
+    url: &str,
+) -> Vec<codetwin_core::security_trace::paths::PathVerdict> {
+    let t = codetwin_core::security_trace::SecurityTraceService::new(&lab.db)
+        .trace_request(
+            &lab.project,
+            method,
+            url,
+            &std::sync::atomic::AtomicBool::new(false),
+        )
+        .unwrap()
+        .unwrap_or_else(|| panic!("{method} {url} is not traced"));
+    t.path_verdicts
+}
+
+/// Path-sensitive verdicts on the real Laravel source, vulnerable and fixed.
+#[test]
+#[ignore = "needs the prepared P2.5 Laravel lab (node scripts/p25-lab/prepare.mjs)"]
+fn path_sensitive_verdicts_on_the_laravel_lab() {
+    let vulnerable = Lab::start("paths-vuln", Variant::Vulnerable);
+    let fixed = Lab::start("paths-fixed", Variant::Fixed);
+    let find = |vs: &[codetwin_core::security_trace::paths::PathVerdict], req: &str, sink: &str| {
+        vs.iter()
+            .find(|v| v.requirement == req && v.sink.contains(sink))
+            .unwrap_or_else(|| panic!("no {req} verdict for {sink}: {vs:#?}"))
+            .clone()
+    };
+
+    // Alternative execution path: the express branch skips Gate::authorize.
+    let refund = path_verdicts(&vulnerable, "POST", "/api/orders/x/refunds");
+    let v = refund
+        .iter()
+        .find(|v| {
+            v.requirement == "authorization"
+                && v.status == "potentially_unprotected"
+                && v.sink.starts_with("INSERT")
+        })
+        .unwrap_or_else(|| panic!("{refund:#?}"));
+    assert!(
+        v.unguarded_paths >= 1 && v.unguarded_paths < v.paths,
+        "{v:#?}"
+    );
+    assert_eq!(v.input_hints, ["express"]);
+    assert_eq!(v.decided_in.as_deref(), Some("RefundController.store"));
+    let fixed_refund = path_verdicts(&fixed, "POST", "/api/orders/x/refunds");
+    assert!(
+        fixed_refund
+            .iter()
+            .filter(|v| v.requirement == "authorization")
+            .all(|v| v.status == "statically_protected"),
+        "{fixed_refund:#?}"
+    );
+
+    // A log-only `if (paid)` is not a state guard; the fixed transactional guard is.
+    let cashback = path_verdicts(&vulnerable, "POST", "/api/orders/x/cashback");
+    let state = cashback
+        .iter()
+        .find(|v| v.requirement == "business_state")
+        .unwrap_or_else(|| panic!("{cashback:#?}"));
+    assert_eq!(state.status, "potentially_unprotected", "{state:#?}");
+    assert!(
+        state.non_controlling.iter().any(|t| t.contains("paid")),
+        "{state:#?}"
+    );
+    // Ownership is checked inside the service, so authorization is protected even there.
+    assert!(cashback
+        .iter()
+        .filter(|v| v.requirement == "authorization")
+        .all(|v| v.status == "statically_protected"));
+    let fixed_cashback = path_verdicts(&fixed, "POST", "/api/orders/x/cashback");
+    assert!(
+        fixed_cashback
+            .iter()
+            .filter(|v| v.requirement == "business_state")
+            .all(|v| v.status == "statically_protected"),
+        "{fixed_cashback:#?}"
+    );
+
+    // Tenant membership alone does not protect the note write; the policy does.
+    let note = find(
+        &path_verdicts(&vulnerable, "PATCH", "/api/orders/x/note"),
+        "authorization",
+        "UPDATE",
+    );
+    assert_eq!(note.status, "potentially_unprotected");
+    assert!(
+        note.dominating_guards.contains(&"tenant_check".to_string()),
+        "{note:#?}"
+    );
+    let fixed_note = path_verdicts(&fixed, "PATCH", "/api/orders/x/note");
+    assert!(
+        fixed_note
+            .iter()
+            .all(|v| v.status == "statically_protected"),
+        "{fixed_note:#?}"
+    );
+
+    // Load-then-authorize reads are protected; the unchecked read is not.
+    let show = path_verdicts(&vulnerable, "GET", "/api/orders/x");
+    assert!(
+        show.iter().any(|v| v.status == "potentially_unprotected"),
+        "{show:#?}"
+    );
+    let fixed_show = path_verdicts(&fixed, "GET", "/api/orders/x");
+    assert!(
+        fixed_show
+            .iter()
+            .all(|v| v.status == "statically_protected"),
+        "{fixed_show:#?}"
+    );
+
+    // Every verdict is one of the four static classes; none claims runtime confirmation.
+    for v in refund.iter().chain(&cashback).chain(&show) {
+        assert!([
+            "statically_protected",
+            "potentially_unprotected",
+            "ambiguous",
+            "unsupported"
+        ]
+        .contains(&v.status.as_str()));
+    }
+}

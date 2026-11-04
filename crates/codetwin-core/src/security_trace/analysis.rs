@@ -165,6 +165,9 @@ pub struct RouteTrace {
     pub hypotheses: Vec<SourceHypothesis>,
     pub limitations: Vec<String>,
     pub truncated: bool,
+    /// P2.6 path-sensitive verdicts for the route's sensitive operations.
+    #[serde(default)]
+    pub path_verdicts: Vec<super::paths::PathVerdict>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -1227,7 +1230,7 @@ pub(crate) fn trace_route(
         limitations.push("No data operation was recognised on the traced path.".into());
     }
     limitations.extend(w.limitations.iter().cloned());
-    let hypotheses = hypotheses(
+    let mut hypotheses = hypotheses(
         &route,
         handler,
         &middleware,
@@ -1237,6 +1240,18 @@ pub(crate) fn trace_route(
         &w.checks,
         ctx.tables,
     );
+    let path_verdicts = super::paths::route_verdicts(&super::paths::RouteInput {
+        graph: ctx.graph,
+        sources: ctx.sources,
+        nodes: &w.nodes,
+        edges: &w.edges,
+        ops: &w.ops,
+        route_label: format!("{} {}", route.method, route.path_template),
+        middleware_authorizes: middleware.iter().any(|m| m.kind == "authorization"),
+        object_route: has_path_param(&route.path_template),
+        cancel: ctx.cancel,
+    });
+    hypotheses.extend(path_hypotheses(&route, &path_verdicts, &w.nodes));
     RouteTrace {
         route,
         middleware,
@@ -1247,7 +1262,74 @@ pub(crate) fn trace_route(
         hypotheses,
         limitations,
         truncated: w.truncated,
+        path_verdicts,
     }
+}
+
+/// A guard that protects some paths but not an alternative one is a P2.6 hypothesis of its
+/// own: the unguarded path's conditions name the request input a runtime test must set.
+fn path_hypotheses(
+    route: &RouteRef,
+    verdicts: &[super::paths::PathVerdict],
+    nodes: &[TraceNode],
+) -> Vec<SourceHypothesis> {
+    verdicts
+        .iter()
+        .filter(|v| {
+            v.requirement == "authorization"
+                && v.status == "potentially_unprotected"
+                && v.unguarded_paths < v.paths
+        })
+        .map(|v| {
+            let decided = v.decided_in.clone().unwrap_or_default();
+            let location = nodes
+                .iter()
+                .find(|n| n.label == decided)
+                .map(|n| n.location.clone())
+                .unwrap_or_default();
+            let mut evidence = vec![v.reason.clone()];
+            evidence.extend(
+                v.guard_sites
+                    .iter()
+                    .map(|g| format!("guard on other paths: {g}")),
+            );
+            evidence.extend(
+                v.unguarded_path
+                    .iter()
+                    .map(|c| format!("unguarded path: {c}")),
+            );
+            SourceHypothesis {
+                id: deterministic_id(
+                    "p26-path",
+                    &[&route.method, &route.path_template, &v.sink_location],
+                ),
+                kind: "unguarded_alternative_path".into(),
+                severity: "high".into(),
+                status: "potential".into(),
+                title: format!(
+                    "{} reaches {} on a path that skips its authorization guard",
+                    decided, v.sink
+                ),
+                explanation: format!(
+                    "{} Runtime test: send the request as a non-owner{}.",
+                    v.reason,
+                    if v.input_hints.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" with {} set", v.input_hints.join(", "))
+                    }
+                ),
+                decision_point: location,
+                decision_function: decided,
+                sink: Some(v.sink.clone()),
+                call_path: v.call_chain.clone(),
+                evidence,
+                missing: vec!["authorization guard on every path to the operation".into()],
+                confidence: 0.7,
+                via_candidate: false,
+            }
+        })
+        .collect()
 }
 
 /// The business-layer function on `path` where a missing guard belongs: the deepest node
@@ -1723,6 +1805,7 @@ fn preferred_kinds(f: &RuntimeFinding) -> Vec<&'static str> {
         || rule.contains("access")
     {
         vec![
+            "unguarded_alternative_path",
             "privileged_route_without_authorization",
             "tenant_predicate_missing",
             "ownership_check_missing",
@@ -1753,6 +1836,7 @@ pub fn recommendation(h: &SourceHypothesis) -> String {
         "privileged_route_without_authorization" => format!("Enforce the required role or policy in {} or in the route middleware before any privileged effect ({sink}).", h.decision_function),
         "tenant_predicate_missing" => format!("Add a tenant predicate derived from the authenticated identity to the query at {sink}."),
         "ownership_check_missing" => format!("Compare the resource owner with the authenticated user in {} before {sink}.", h.decision_function),
+        "unguarded_alternative_path" => format!("Move the authorization check in {} ahead of the branch so every path to {sink} passes it.", h.decision_function),
         "untrusted_input_in_query_construction" => "Replace string-built SQL with parameter binding.".into(),
         "client_supplied_authorization_value" => "Derive identity, tenant, role and amounts from the authenticated session or server state, not the request body.".into(),
         _ => "Review the operation and add the missing guard.".into(),

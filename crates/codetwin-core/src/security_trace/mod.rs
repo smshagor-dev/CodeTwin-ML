@@ -5,6 +5,7 @@
 mod analysis;
 mod framework;
 mod graph;
+pub mod paths;
 mod plan;
 mod runtime;
 
