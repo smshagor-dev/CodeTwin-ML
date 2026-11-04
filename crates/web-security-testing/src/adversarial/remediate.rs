@@ -138,6 +138,52 @@ fn simple_diff(path: &str, before: &str, after: &str) -> String {
     out
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LineEndings {
+    /// No line break at all.
+    None,
+    Lf,
+    Crlf,
+    Mixed,
+}
+
+fn line_endings(text: &str) -> LineEndings {
+    let crlf = text.matches("\r\n").count();
+    let lf = text.matches('\n').count() - crlf;
+    match (lf, crlf) {
+        (0, 0) => LineEndings::None,
+        (_, 0) => LineEndings::Lf,
+        (0, _) => LineEndings::Crlf,
+        _ => LineEndings::Mixed,
+    }
+}
+
+/// An edit's search and replacement in the file's own line-ending convention, so a patch
+/// written with LF applies to a CRLF checkout (and back) without changing the file's
+/// formatting. Only uniform files are converted; the result must still match exactly once,
+/// and the preview digest binds the exact original and resulting bytes either way.
+fn in_file_convention(e: &FileEdit, file: LineEndings) -> Result<(String, String), String> {
+    let lf = |s: &str| s.replace("\r\n", "\n");
+    let mixed = |s: &str| line_endings(s) == LineEndings::Mixed;
+    let convert = matches!(file, LineEndings::Crlf | LineEndings::Lf);
+    if convert && (mixed(&e.find) || mixed(&e.replace)) {
+        return Err(format!(
+            "the edit for '{}' mixes line endings; use one convention",
+            e.path
+        ));
+    }
+    Ok(match file {
+        LineEndings::Crlf => (
+            lf(&e.find).replace('\n', "\r\n"),
+            lf(&e.replace).replace('\n', "\r\n"),
+        ),
+        LineEndings::Lf => (lf(&e.find), lf(&e.replace)),
+        // A file without line breaks matches only single-line text; a mixed file is never
+        // converted, so only its exact bytes can match.
+        LineEndings::None | LineEndings::Mixed => (e.find.clone(), e.replace.clone()),
+    })
+}
+
 /// Computes the resulting files without writing anything. Each `find` must occur exactly
 /// once in its file, so a preview can never silently match a different location.
 fn compute(root: &Path, edits: &[FileEdit]) -> Result<Vec<(PathBuf, FilePreview, String)>, String> {
@@ -155,14 +201,22 @@ fn compute(root: &Path, edits: &[FileEdit]) -> Result<Vec<(PathBuf, FilePreview,
             files.insert(e.path.clone(), (full, text.clone(), text));
         }
         let entry = files.get_mut(&e.path).ok_or("patch file missing")?;
-        let hits = entry.2.matches(&e.find).count();
+        let style = line_endings(&entry.1);
+        let (find, replace) = in_file_convention(e, style)?;
+        let hits = entry.2.matches(&find).count();
+        if hits == 0 && style == LineEndings::Mixed && find.contains('\n') {
+            return Err(format!(
+                "'{}' has mixed line endings; a multi-line search must match its exact bytes",
+                e.path
+            ));
+        }
         if hits != 1 {
             return Err(format!(
                 "search text must occur exactly once in '{}' (found {hits})",
                 e.path
             ));
         }
-        entry.2 = entry.2.replacen(&e.find, &e.replace, 1);
+        entry.2 = entry.2.replacen(&find, &replace, 1);
     }
     if files.len() > MAX_FILES {
         return Err(format!("a patch may touch at most {MAX_FILES} files"));
@@ -233,6 +287,15 @@ pub fn apply_patch(
     if approval.patch_id != proposal.id || approval.preview_sha256 != proposal.preview_sha256 {
         return Err("approval does not match this patch preview".into());
     }
+    // Exact bytes first: any change since the preview, line endings included, voids it.
+    for f in &proposal.files {
+        let current = std::fs::read(confined(root, &f.path)?).map_err(|e| e.to_string())?;
+        if hash(&current) != f.before_sha256 {
+            return Err(
+                "project files changed since the preview; re-preview and re-approve".into(),
+            );
+        }
+    }
     let computed = compute(root, &proposal.edits)?;
     let files: Vec<FilePreview> = computed.iter().map(|(_, f, _)| f.clone()).collect();
     if digest(&proposal.test_ids, &proposal.rules, &files)? != proposal.preview_sha256 {
@@ -246,23 +309,23 @@ pub fn apply_patch(
         ));
     }
     // All-or-nothing: any failed write or post-write hash mismatch restores every file.
-    let rollback = |written: usize| {
-        for (path, original) in backups.iter().take(written) {
-            let _ = std::fs::write(path, original);
+    let rollback = |written: usize| -> String {
+        match restore(backups.iter().take(written)) {
+            Ok(()) => "was rolled back".into(),
+            Err(e) => format!("could not be fully rolled back ({e})"),
         }
     };
     let mut files = Vec::new();
     for (i, (full, preview, after)) in computed.iter().enumerate() {
-        if let Err(e) = std::fs::write(full, after) {
-            rollback(i + 1);
-            return Err(format!("patch write failed and was rolled back: {e}"));
+        if let Err(e) = atomic_write(full, after.as_bytes()) {
+            return Err(format!("patch write failed and {}: {e}", rollback(i)));
         }
         let on_disk = std::fs::read(full).map(hash).unwrap_or_default();
         if on_disk != preview.after_sha256 {
-            rollback(i + 1);
             return Err(format!(
-                "'{}' did not match the reviewed content after writing; the patch was rolled back",
-                preview.path
+                "'{}' did not match the reviewed content after writing; the patch {}",
+                preview.path,
+                rollback(i + 1)
             ));
         }
         files.push(AppliedFile {
@@ -282,10 +345,63 @@ pub fn apply_patch(
 
 /// Restores the exact pre-patch bytes.
 pub fn revert_patch(applied: &AppliedPatch) -> Result<(), String> {
-    for (path, original) in &applied.backups {
-        std::fs::write(path, original).map_err(|e| e.to_string())?;
+    restore(applied.backups.iter())
+}
+
+/// Writes every original back and verifies the exact bytes; reports, never hides, a failure.
+fn restore<'a>(backups: impl Iterator<Item = &'a (PathBuf, Vec<u8>)>) -> Result<(), String> {
+    let mut failed = Vec::new();
+    for (path, original) in backups {
+        let ok = atomic_write(path, original).is_ok()
+            && std::fs::read(path).is_ok_and(|b| &b == original);
+        if !ok {
+            failed.push(path.display().to_string());
+        }
     }
-    Ok(())
+    if failed.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "original bytes not restored for {}",
+            failed.join(", ")
+        ))
+    }
+}
+
+/// Replaces a file by writing a sibling temporary file and renaming it over the target, so
+/// a crash or full disk never leaves a half-written source file. Permissions are kept.
+fn atomic_write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write as _;
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let dir = path.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
+    let name = path
+        .file_name()
+        .ok_or(std::io::ErrorKind::InvalidInput)?
+        .to_string_lossy();
+    let tmp = dir.join(format!(
+        ".{name}.codetwin-{}-{}.tmp",
+        std::process::id(),
+        SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    let result = (|| {
+        let permissions = std::fs::metadata(path)?.permissions();
+        if permissions.readonly() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "target is read-only",
+            ));
+        }
+        let mut f = std::fs::File::create_new(&tmp)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        drop(f);
+        std::fs::set_permissions(&tmp, permissions)?;
+        std::fs::rename(&tmp, path)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result
 }
 
 /// Runs the project's own test command (no shell) inside the root, bounded in time and output.
@@ -416,4 +532,162 @@ pub fn verify_remediation(
         reasons,
         verified_ms: now_ms(),
     })
+}
+
+#[cfg(test)]
+mod line_ending_tests {
+    use super::*;
+
+    fn project(files: &[(&str, &[u8])]) -> PathBuf {
+        static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let root = std::env::temp_dir().join(format!(
+            "codetwin-p26-eol-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        for (name, bytes) in files {
+            std::fs::write(root.join(name), bytes).unwrap();
+        }
+        root
+    }
+    fn edit(path: &str, find: &str, replace: &str) -> FileEdit {
+        FileEdit {
+            path: path.into(),
+            find: find.into(),
+            replace: replace.into(),
+        }
+    }
+    fn approve(p: &PatchProposal) -> PatchApproval {
+        PatchApproval {
+            patch_id: p.id.clone(),
+            preview_sha256: p.preview_sha256.clone(),
+            approved_by: "synthetic-reviewer".into(),
+            approved_ms: now_ms(),
+        }
+    }
+    fn preview(root: &Path, edits: Vec<FileEdit>) -> Result<PatchProposal, String> {
+        preview_patch(root, vec!["case-1".into()], vec!["rule".into()], edits)
+    }
+    const GUARD_LF: &str = "def claim(order):\n    credit(order)\n";
+    const FIX_LF: &str =
+        "def claim(order):\n    if not order.paid:\n        raise Rejected()\n    credit(order)\n";
+
+    #[test]
+    fn lf_patches_apply_to_lf_files() {
+        let root = project(&[("a.py", GUARD_LF.as_bytes())]);
+        let p = preview(&root, vec![edit("a.py", GUARD_LF, FIX_LF)]).unwrap();
+        apply_patch(&root, &p, &approve(&p)).unwrap();
+        assert_eq!(std::fs::read_to_string(root.join("a.py")).unwrap(), FIX_LF);
+    }
+
+    #[test]
+    fn lf_patches_apply_to_crlf_files_and_keep_crlf() {
+        let crlf = GUARD_LF.replace('\n', "\r\n");
+        let root = project(&[("a.py", crlf.as_bytes())]);
+        let p = preview(&root, vec![edit("a.py", GUARD_LF, FIX_LF)]).unwrap();
+        // The digest binds the exact CRLF bytes before and after.
+        assert_eq!(p.files[0].before_sha256, hash(crlf.as_bytes()));
+        let applied = apply_patch(&root, &p, &approve(&p)).unwrap();
+        let after = std::fs::read_to_string(root.join("a.py")).unwrap();
+        assert_eq!(after, FIX_LF.replace('\n', "\r\n"));
+        assert_eq!(line_endings(&after), LineEndings::Crlf);
+        assert_eq!(applied.files[0].after_sha256, hash(after.as_bytes()));
+        // CRLF edits apply to LF files too.
+        let root = project(&[("b.py", GUARD_LF.as_bytes())]);
+        let p = preview(
+            &root,
+            vec![edit("b.py", &crlf, &FIX_LF.replace('\n', "\r\n"))],
+        )
+        .unwrap();
+        apply_patch(&root, &p, &approve(&p)).unwrap();
+        assert_eq!(std::fs::read_to_string(root.join("b.py")).unwrap(), FIX_LF);
+    }
+
+    #[test]
+    fn mixed_files_need_exact_bytes_and_mixed_edits_are_refused() {
+        let mixed = "def claim(order):\r\n    credit(order)\n";
+        let root = project(&[("m.py", mixed.as_bytes())]);
+        let e = preview(&root, vec![edit("m.py", GUARD_LF, FIX_LF)]).unwrap_err();
+        assert!(e.contains("mixed line endings"), "{e}");
+        // The exact bytes still match.
+        let p = preview(&root, vec![edit("m.py", mixed, "pass\n")]).unwrap();
+        apply_patch(&root, &p, &approve(&p)).unwrap();
+        let root = project(&[("n.py", GUARD_LF.as_bytes())]);
+        let e = preview(&root, vec![edit("n.py", "a\r\nb\nc", "x")]).unwrap_err();
+        assert!(e.contains("mixes line endings"), "{e}");
+    }
+
+    #[test]
+    fn changed_line_endings_after_approval_invalidate_it() {
+        let root = project(&[("a.py", GUARD_LF.as_bytes())]);
+        let p = preview(&root, vec![edit("a.py", GUARD_LF, FIX_LF)]).unwrap();
+        // A re-checkout with CRLF still matches the edit, but not the approved bytes.
+        std::fs::write(root.join("a.py"), GUARD_LF.replace('\n', "\r\n")).unwrap();
+        let e = apply_patch(&root, &p, &approve(&p)).unwrap_err();
+        assert!(e.contains("changed since the preview"), "{e}");
+        assert_eq!(
+            std::fs::read(root.join("a.py")).unwrap(),
+            GUARD_LF.replace('\n', "\r\n").as_bytes()
+        );
+    }
+
+    #[test]
+    fn stale_and_ambiguous_searches_fail_safely() {
+        let twice = format!("{GUARD_LF}{GUARD_LF}");
+        let root = project(&[("a.py", twice.as_bytes())]);
+        let e = preview(&root, vec![edit("a.py", "credit(order)", "x")]).unwrap_err();
+        assert!(e.contains("found 2"), "{e}");
+        let root = project(&[("b.py", GUARD_LF.as_bytes())]);
+        let p = preview(
+            &root,
+            vec![edit("b.py", "credit(order)", "credit(order, once=True)")],
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("b.py"),
+            "def claim(order):\n    credit(order)  # edited\n",
+        )
+        .unwrap();
+        assert!(apply_patch(&root, &p, &approve(&p))
+            .unwrap_err()
+            .contains("changed since the preview"));
+    }
+
+    #[test]
+    fn failed_multi_file_patch_and_revert_restore_exact_bytes() {
+        let crlf = GUARD_LF.replace('\n', "\r\n");
+        let root = project(&[("a.py", crlf.as_bytes()), ("b.py", GUARD_LF.as_bytes())]);
+        let edits = vec![
+            edit("a.py", GUARD_LF, FIX_LF),
+            edit("b.py", GUARD_LF, FIX_LF),
+        ];
+        let p = preview(&root, edits.clone()).unwrap();
+        // The second write fails: the first file must be restored byte for byte.
+        let mut perm = std::fs::metadata(root.join("b.py")).unwrap().permissions();
+        perm.set_readonly(true);
+        std::fs::set_permissions(root.join("b.py"), perm.clone()).unwrap();
+        let e = apply_patch(&root, &p, &approve(&p)).unwrap_err();
+        assert!(e.contains("was rolled back"), "{e}");
+        assert_eq!(std::fs::read(root.join("a.py")).unwrap(), crlf.as_bytes());
+        #[allow(clippy::permissions_set_readonly_false)]
+        perm.set_readonly(false);
+        std::fs::set_permissions(root.join("b.py"), perm).unwrap();
+        // A successful patch reverts to the exact original bytes, CRLF included.
+        let applied = apply_patch(&root, &p, &approve(&p)).unwrap();
+        assert_eq!(applied.files.len(), 2);
+        revert_patch(&applied).unwrap();
+        assert_eq!(std::fs::read(root.join("a.py")).unwrap(), crlf.as_bytes());
+        assert_eq!(
+            std::fs::read(root.join("b.py")).unwrap(),
+            GUARD_LF.as_bytes()
+        );
+        // No temporary files are left behind.
+        assert!(std::fs::read_dir(&root).unwrap().all(|e| !e
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .ends_with(".tmp")));
+        let _ = std::fs::remove_dir_all(&root);
+    }
 }
