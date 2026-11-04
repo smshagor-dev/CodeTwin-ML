@@ -501,9 +501,16 @@ mod tests {
             .is_err());
         assert_eq!(s.concurrency_runs(&second.id).unwrap().len(), 1);
 
-        // P2.7 access runs keep plan and report; invalid statuses are refused.
+        // P2.7 access runs keep plan and report (with executed-based coverage); invalid
+        // statuses are refused.
         let plan = serde_json::json!({"cases":[{"id":"access-1"}]});
-        let report = serde_json::json!({"results":[{"case_id":"access-1","status":"passed"}]});
+        let report = serde_json::json!({
+            "results":[{"case_id":"access-1","status":"passed"}],
+            "coverage":{
+                "dimensions":{"relation":{"co_owner":{"planned":1,"tested":1,"passed":1,"failed":0,"inconclusive":0,"skipped":0,"unsupported":0}}},
+                "reasons":{}
+            }
+        });
         s.save_access_run(
             "ac-1",
             &second.id,
@@ -536,6 +543,11 @@ mod tests {
             (Some("ac-2"), Some("reset failed"))
         );
         assert_eq!(runs[1]["report"]["results"][0]["status"], "passed");
+        // Coverage persists verbatim so the desktop shows the executed-based evidence.
+        assert_eq!(
+            runs[1]["report"]["coverage"]["dimensions"]["relation"]["co_owner"]["tested"],
+            1
+        );
 
         // Remediation: previewed -> applied (hash-bound) -> verified, never skipping a step.
         let sha = "a".repeat(64);
