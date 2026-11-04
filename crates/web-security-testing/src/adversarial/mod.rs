@@ -223,6 +223,10 @@ pub struct Assessment {
     pub workflows: Vec<Workflow>,
     pub sandbox_origin: String,
     pub synthetic_data_confirmed: bool,
+    /// P2.7 relationship policy: memberships, shared and inherited resources, grants,
+    /// denies and lifecycle changes (see `access`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub access: Option<RelationshipPolicy>,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct InventoryRoute {
@@ -530,6 +534,7 @@ fn validate(a: &Assessment) -> Result<ScopePolicy, String> {
             return Err("invalid authorization method".into());
         }
     }
+    access::validate_access(a, &policy)?;
     Ok(policy)
 }
 fn assert_path(policy: &ScopePolicy, path: &str) -> Result<url::Url, String> {
@@ -567,6 +572,7 @@ fn prerequisites(
     Ok(())
 }
 
+mod access;
 mod concurrency;
 mod coverage;
 mod discovery;
@@ -576,6 +582,13 @@ mod investigate;
 mod ledger;
 mod planner;
 mod remediate;
+pub use access::{
+    access_coverage, access_plan, decision_str, execute_access, AccessCase, AccessCoverage,
+    AccessCoverageCell, AccessEdge, AccessGraph, AccessNode, AccessPlan, AccessReport,
+    AccessResult, Attest, Decision, Deny, Effect, Grant, HttpStep, LifecycleProbe,
+    LifecycleScenario, Membership, Operation, Organization, Permission, PolicyChange,
+    RelationshipPolicy, ResourceAttestation, ResourceDecl, Visibility,
+};
 pub use concurrency::{run_concurrency, ConcurrencyResult, ConcurrencyRound, ConcurrencySpec};
 pub use coverage::{
     adopt_proposals, coverage, CoverageCell, CoverageReport, PermissionCoverage, ProposedPolicy,
