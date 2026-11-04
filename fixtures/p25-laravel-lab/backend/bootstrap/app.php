@@ -2,6 +2,7 @@
 
 use App\Http\Middleware\AuthenticateFromToken;
 use App\Http\Middleware\EnsureRole;
+use App\Http\Middleware\RecordExecutionWindow;
 use App\Http\Middleware\RecordRuntimeTrace;
 use App\Http\Middleware\RequireAuthentication;
 use Illuminate\Auth\Access\AuthorizationException;
@@ -21,6 +22,8 @@ return Application::configure(basePath: dirname(__DIR__))
     ->withMiddleware(function (Middleware $middleware): void {
         // Global: the owned lab's explicit, test-only runtime tracing adapter.
         $middleware->append(RecordRuntimeTrace::class);
+        // Test-only execution windows that let CodeTwin verify parallel execution.
+        $middleware->append(RecordExecutionWindow::class);
         // Every API request resolves an identity; routes decide whether one is required.
         $middleware->api(append: [AuthenticateFromToken::class]);
         $middleware->alias([

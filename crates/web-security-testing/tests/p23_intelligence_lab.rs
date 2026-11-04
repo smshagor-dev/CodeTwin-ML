@@ -99,7 +99,15 @@ impl Drop for Lab {
     }
 }
 
+fn micros() -> u128 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_micros()
+}
+
 fn handle(mut stream: TcpStream, f: &Flags, states: &States) {
+    let started = micros();
     stream.set_nonblocking(false).unwrap();
     stream
         .set_read_timeout(Some(Duration::from_secs(3)))
@@ -137,6 +145,10 @@ fn handle(mut stream: TcpStream, f: &Flags, states: &States) {
     let mut first = header.lines().next().unwrap_or("").split_whitespace();
     let method = first.next().unwrap_or("").to_string();
     let path = first.next().unwrap_or("").to_string();
+    if method == "POST" {
+        // Realistic service time, so simultaneous requests overlap on the server.
+        thread::sleep(Duration::from_millis(30));
+    }
     let token = header
         .lines()
         .find_map(|l| {
@@ -181,10 +193,13 @@ fn handle(mut stream: TcpStream, f: &Flags, states: &States) {
         }
         _ => workflow(&method, &path, &body, role, tenant, authenticated, f, states),
     };
+    // Test-only execution window: proves parallel processing to CodeTwin.
     let _ = write!(
         stream,
-        "HTTP/1.1 {code} Result\r\nContent-Type: {content}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}",
-        response.len()
+        "HTTP/1.1 {code} Result\r\nContent-Type: {content}\r\nContent-Length: {}\r\nX-Lab-Execution: {started};{};{:?}\r\nConnection: close\r\n\r\n{response}",
+        response.len(),
+        micros(),
+        thread::current().id()
     );
 }
 
@@ -601,6 +616,7 @@ fn p23_bounded_concurrency_confirms_race_then_passes_after_fix() {
         transition_id: "cashback".into(),
         workers: 4,
         rounds: 3,
+        timing_header: Some("X-Lab-Execution".into()),
     };
     lab.flags.race.store(true, Ordering::SeqCst);
     // Sequential replay alone does not reveal this defect.
