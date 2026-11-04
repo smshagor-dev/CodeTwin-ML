@@ -41,18 +41,17 @@ use benchmark_commands::{
     run_dataset_benchmark,
 };
 use codetwin_core::{
-    AuthorizedWebSecurityStore, CodeQualityService, CodeSecurityService, Database,
-    FindingEvidenceRecord, GraphNeighborhood, GraphSummary, GuidedSecurityStore,
-    ImpactAnalysisService, ImpactReport, ImportReferenceRecord, IndexRunRecord, IndexSummary,
-    LanguageServerConfig, LanguageServerConfigService, LanguageServerKind, ProjectIndexService,
-    ProjectQueryService, QualityFindingRecord, QualityRuleRecord, QualityRunRecord,
-    QualityRunSummary, ReferenceRefreshSummary, RepairApplicationService, SecurityFindingRecord,
-    SecurityRuleRecord, SecurityRunRecord, SecurityRunSummary, SemanticEnrichmentRequest,
-    SemanticEnrichmentService, SemanticImportResolutionRecord, SemanticQueryService,
-    SemanticReferenceRecord, SemanticRelationDirection, SemanticRelationRecord,
-    SemanticResolutionSummary, SemanticRunRecord, SemanticRunSummary, SemanticSymbolResolver,
-    SemanticSymbolStateRecord, SourceFileRecord, SymbolRecord, SymbolReferenceObservationRecord,
-    SymbolReferenceService, SymbolSearchQuery, WorkspaceService,
+    CodeQualityService, CodeSecurityService, Database, FindingEvidenceRecord, GraphNeighborhood,
+    GraphSummary, ImpactAnalysisService, ImpactReport, ImportReferenceRecord, IndexRunRecord,
+    IndexSummary, LanguageServerConfig, LanguageServerConfigService, LanguageServerKind,
+    ProjectIndexService, ProjectQueryService, QualityFindingRecord, QualityRuleRecord,
+    QualityRunRecord, QualityRunSummary, ReferenceRefreshSummary, RepairApplicationService,
+    SecurityFindingRecord, SecurityRuleRecord, SecurityRunRecord, SecurityRunSummary,
+    SemanticEnrichmentRequest, SemanticEnrichmentService, SemanticImportResolutionRecord,
+    SemanticQueryService, SemanticReferenceRecord, SemanticRelationDirection,
+    SemanticRelationRecord, SemanticResolutionSummary, SemanticRunRecord, SemanticRunSummary,
+    SemanticSymbolResolver, SemanticSymbolStateRecord, SourceFileRecord, SymbolRecord,
+    SymbolReferenceObservationRecord, SymbolReferenceService, SymbolSearchQuery, WorkspaceService,
 };
 use database_commands::{
     database_history, list_database_artifacts, list_database_evidence, list_database_findings,
@@ -1061,48 +1060,27 @@ fn main() {
             std::fs::create_dir_all(&app_data_dir)?;
             let database_path = app_data_dir.join("codetwin.sqlite3");
             let database = Database::open(&database_path)?;
-            codetwin_core::assessment_jobs::AssessmentJobs::new(&database)
-                .recover_interrupted()
-                .map_err(std::io::Error::other)?;
-            codetwin_core::native_agents::NativeAgents::new(&database)
-                .recover_interrupted()
-                .map_err(std::io::Error::other)?;
-            codetwin_core::native_flow_queue::NativeFlowQueue::new(&database)
-                .recover_interrupted()
-                .map_err(std::io::Error::other)?;
-            codetwin_core::network_assessment::NetworkAssessment::new(&database)
-                .recover_interrupted()
-                .map_err(std::io::Error::other)?;
-            codetwin_core::native_worker_audit::WorkerAudit::new(&database)
-                .recover_interrupted()
-                .map_err(std::io::Error::other)?;
+            // Reconcile every durable database-backed store left mid-run by a
+            // previous process in one audited place. `recover_all` is the single
+            // authority for which stores are recovered at startup, so a newly
+            // added store cannot silently miss recovery (see
+            // codetwin_core::startup_recovery). Recoveries needing non-database
+            // inputs stay explicit below.
+            codetwin_core::startup_recovery::recover_all(
+                &database,
+                web_security_testing::adversarial::now_ms(),
+            )
+            .map_err(std::io::Error::other)?;
             let repair_backup_root = app_data_dir.join("repair-backups");
             RepairApplicationService::new(&database)
                 .recover_interrupted_applications(&repair_backup_root)
                 .map_err(|error| std::io::Error::other(error.to_string()))?;
-            AuthorizedWebSecurityStore::new(&database)
-                .recover_interrupted_scans()
-                .map_err(|error| std::io::Error::other(error.to_string()))?;
-            GuidedSecurityStore::new(&database)
-                .recover_interrupted_sessions()
-                .map_err(|error| std::io::Error::other(error.to_string()))?;
-            // Index jobs cut off by a shutdown are marked interrupted; the
-            // indexing itself is incremental, so a re-run resumes.
-            codetwin_core::knowledge_memory::KnowledgeMemory::new(&database)
-                .recover_interrupted_jobs()
-                .map_err(std::io::Error::other)?;
             // Reconcile interrupted workflow runs: stale leases are released,
             // uncertain side effects blocked and running runs paused.
             workflow_commands::recover_workflows(&database_path).map_err(std::io::Error::other)?;
             // Endpoint security: built-in rules, monitor tasks, stale agents and
             // responses interrupted mid-execution.
             soc_commands::bootstrap(database.connection()).map_err(std::io::Error::other)?;
-            codetwin_core::autonomous_store::AutonomousStore(&database)
-                .recover(web_security_testing::adversarial::now_ms())
-                .map_err(std::io::Error::other)?;
-            codetwin_core::adversarial_store::AdversarialStore::new(&database)
-                .recover(web_security_testing::adversarial::now_ms())
-                .map_err(std::io::Error::other)?;
             app.manage(AppState {
                 database: Mutex::new(database),
                 database_path,
