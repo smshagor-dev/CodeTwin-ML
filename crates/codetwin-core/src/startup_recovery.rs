@@ -128,4 +128,89 @@ mod tests {
         // Idempotent: a second pass finds nothing still running.
         assert_eq!(recover_all(&db, 2).unwrap().network_inspections, 0);
     }
+
+    // Insert a session row in an arbitrary lifecycle state, bypassing the store
+    // APIs, so recovery of the autonomous/adversarial engines can be exercised
+    // directly. These two stores report no reconciled-row count, so the test
+    // asserts the persisted status instead of a tally.
+    fn seed_autonomous(db: &Database, id: &str, status: &str) {
+        db.connection()
+            .execute(
+                "INSERT INTO autonomous_sessions(id,target_origin,status,created_ms,updated_ms) \
+                 VALUES(?1,'http://localhost',?2,1,1)",
+                rusqlite::params![id, status],
+            )
+            .unwrap();
+    }
+    fn seed_adversarial(db: &Database, id: &str, status: &str) {
+        db.connection()
+            .execute(
+                "INSERT INTO adversarial_sessions\
+                 (id,target_origin,plan_digest,status,created_ms,updated_ms,plan_json) \
+                 VALUES(?1,'http://localhost','digest',?2,1,1,'{}')",
+                rusqlite::params![id, status],
+            )
+            .unwrap();
+    }
+    fn status_of(db: &Database, table: &str, id: &str) -> String {
+        db.connection()
+            .query_row(
+                &format!("SELECT status FROM {table} WHERE id=?1"),
+                [id],
+                |r| r.get(0),
+            )
+            .unwrap()
+    }
+
+    #[test]
+    fn recover_all_reconciles_unit_returning_session_stores() {
+        // The autonomous and adversarial engines return no count, so their
+        // registration in recover_all is proved by the reconciled status.
+        let db = Database::open_in_memory().unwrap();
+        seed_autonomous(&db, "auto-run", "running");
+        seed_adversarial(&db, "adv-run", "running");
+
+        recover_all(&db, 7).unwrap();
+
+        assert_eq!(
+            status_of(&db, "autonomous_sessions", "auto-run"),
+            "interrupted"
+        );
+        assert_eq!(
+            status_of(&db, "adversarial_sessions", "adv-run"),
+            "interrupted"
+        );
+    }
+
+    #[test]
+    fn recover_all_leaves_completed_work_untouched() {
+        // A previously completed job must never be reopened or relabelled by
+        // startup recovery.
+        let db = Database::open_in_memory().unwrap();
+        seed_autonomous(&db, "auto-done", "completed");
+        seed_adversarial(&db, "adv-done", "completed");
+
+        let report = recover_all(&db, 9).unwrap();
+        assert_eq!(report, StartupRecovery::default());
+
+        assert_eq!(
+            status_of(&db, "autonomous_sessions", "auto-done"),
+            "completed"
+        );
+        assert_eq!(
+            status_of(&db, "adversarial_sessions", "adv-done"),
+            "completed"
+        );
+    }
+
+    #[test]
+    fn recover_all_reports_a_subsystem_failure_instead_of_swallowing_it() {
+        // If a store's recovery cannot run, recover_all surfaces the error so
+        // startup fails loudly rather than booting with unreconciled state.
+        let db = Database::open_in_memory().unwrap();
+        db.connection()
+            .execute("DROP TABLE network_inspection_runs", [])
+            .unwrap();
+        assert!(recover_all(&db, 1).is_err());
+    }
 }
