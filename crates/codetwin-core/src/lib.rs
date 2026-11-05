@@ -7,6 +7,7 @@ pub use git_commit::{
 };
 pub mod agent_tools;
 pub mod assessment_jobs;
+pub mod assessment_report;
 pub mod assessment_stream;
 pub mod automation_api;
 pub mod cloud_settings;

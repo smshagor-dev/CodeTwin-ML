@@ -326,7 +326,7 @@ export function AssessmentWorkspace() {
       <div className="aw-body">
         <section className="aw-stream-col" aria-label="Live execution stream">
           {meta ? (
-            <LiveStream items={items} filter={filter} setFilter={setFilter} meta={meta} projectId={source === "local" ? (projectId ?? "") : (webSession?.project_id ?? "")} target={target}
+            <LiveStream items={items} filter={filter} setFilter={setFilter} meta={meta} canExportReport={source === "local"} projectId={source === "local" ? (projectId ?? "") : (webSession?.project_id ?? "")} target={target}
               onChanged={() => { if (source === "local" && runId) { cursor.current = 0; void refresh(runId); } else if (webSessionId) void refreshWeb(webSessionId); }} onError={onError}/>
           ) : (
             <div className="aw-placeholder">{source === "local" ? <>No assessment selected. Press <strong>Scan now</strong> to start the full read-only scan.</> : <>No web scan selected. Pick a target and press <strong>Scan now</strong>, or <strong>+ Add website</strong> first.</>}</div>
@@ -427,9 +427,9 @@ const REPLAY_SPEEDS = [0.5, 1, 2, 4, 8];
 // appears about every quarter second so it reads like live `ping` output.
 const REPLAY_BASE_MS = 260;
 
-function LiveStream({ items, filter, setFilter, meta, projectId, target, onChanged, onError }: {
+function LiveStream({ items, filter, setFilter, meta, canExportReport, projectId, target, onChanged, onError }: {
   items: StreamItem[]; filter: StreamFilter; setFilter: (f: StreamFilter) => void; meta: StreamMeta | null;
-  projectId: string; target: string; onChanged: () => void; onError: (e: unknown) => void;
+  canExportReport: boolean; projectId: string; target: string; onChanged: () => void; onError: (e: unknown) => void;
 }) {
   const scroller = useRef<HTMLDivElement>(null);
   const [follow, setFollow] = useState(true);
@@ -501,6 +501,10 @@ function LiveStream({ items, filter, setFilter, meta, projectId, target, onChang
             <button type="button" onClick={() => void navigator.clipboard.writeText(filtered.map(toLogLine).join("\n"))}>Copy visible lines</button>
             <button type="button" onClick={() => download(`assessment-${meta?.id ?? "log"}.log`, source.map(toLogLine).join("\n"), "text/plain")}>Download .log</button>
             <button type="button" onClick={() => download(`assessment-${meta?.id ?? "log"}.json`, JSON.stringify(source, null, 2), "application/json")}>Download JSON</button>
+            {canExportReport && meta && <>
+              <button type="button" onClick={() => void assessmentApi.exportReport(meta.id, "sarif").then((t) => download(`assessment-${meta.id}.sarif.json`, t, "application/sarif+json")).catch(onError)}>Download SARIF report</button>
+              <button type="button" onClick={() => void assessmentApi.exportReport(meta.id, "html").then((t) => download(`assessment-${meta.id}.html`, t, "text/html")).catch(onError)}>Download HTML report</button>
+            </>}
           </div>
         </details>
       </div>

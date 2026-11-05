@@ -134,6 +134,17 @@ pub struct AssessmentSummary {
     pub checks_total: usize,
 }
 
+/// Run-level header facts for a report (not findings).
+#[derive(Debug, Clone, Serialize)]
+pub struct RunHeader {
+    pub run_id: String,
+    /// Project / target display name.
+    pub project: String,
+    pub goal: String,
+    pub run_state: String,
+    pub outcome: Option<String>,
+}
+
 pub fn normalize_severity(raw: &str) -> &'static str {
     match raw.trim().to_ascii_lowercase().as_str() {
         "critical" => "critical",
@@ -746,6 +757,43 @@ impl<'a> AssessmentStream<'a> {
             }
         }
         Ok(summary)
+    }
+
+    /// Run-level header facts (goal, target, state, outcome) for a report.
+    pub fn run_header(&self, run_id: &str) -> Result<RunHeader, String> {
+        let (run, ctx) = self.context(run_id)?;
+        Ok(RunHeader {
+            run_id: run.id,
+            project: ctx.target,
+            goal: run.goal,
+            run_state: run.state.as_str().into(),
+            outcome: run.outcome.map(|o| o.as_str().into()),
+        })
+    }
+
+    /// All deduplicated finding cards for the whole run (not a single page),
+    /// ordered deterministically by task id then finding id. Reuses the same
+    /// card builder as the live stream, so a report shows exactly what the
+    /// terminal shows — nothing is synthesised.
+    pub fn findings(&self, run_id: &str) -> Result<Vec<FindingCard>, String> {
+        let (_, ctx) = self.context(run_id)?;
+        let mut out = Vec::new();
+        let mut seen = BTreeSet::new();
+        for task in ctx.tasks.values().filter(|t| !t.is_superseded()) {
+            if task.state != TaskState::Completed {
+                continue;
+            }
+            let ids = Self::finding_ids(task);
+            if ids.is_empty() {
+                continue;
+            }
+            for card in self.cards(&ctx, task, 0, 0, &ids)? {
+                if seen.insert(card.finding_id.clone()) {
+                    out.push(card);
+                }
+            }
+        }
+        Ok(out)
     }
 }
 

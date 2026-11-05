@@ -92,6 +92,9 @@ export const assessmentApi = {
       projectId, findingId: card.finding_id, scanRunId: card.scan_run_id, fileSha256: card.file_sha256, verdict, note,
     }),
   retestAppSec: (projectId: string) => invoke("run_security_analysis", { projectId }),
+  /** Render the run's findings as a downloadable report ("sarif" | "html" | "json"). */
+  exportReport: (runId: string, format: "sarif" | "html" | "json") =>
+    invoke<string>("export_assessment_report", { runId, format }),
 };
 
 export const SEVERITIES: Severity[] = ["critical", "high", "medium", "low", "info"];

@@ -162,6 +162,7 @@ use web_security_commands::{
 };
 use workflow_commands::{
     assessment_stream_page, assessment_summary, cancel_workflow_run, clear_cloud_provider_token,
+    export_assessment_report,
     cloud_provider_diagnostics, cloud_provider_status, cloud_request_log,
     create_workflow_investigation, decide_workflow_approval, grant_project_cloud_consent,
     list_workflow_runs, memory_approve, memory_clear, memory_delete, memory_list, memory_run_graph,
@@ -1392,6 +1393,7 @@ fn main() {
             workflow_roles,
             assessment_stream_page,
             assessment_summary,
+            export_assessment_report,
             review_assessment_finding,
             workflow_capability_matrix,
             create_workflow_investigation,
