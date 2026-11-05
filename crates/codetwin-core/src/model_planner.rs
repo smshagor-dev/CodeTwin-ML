@@ -44,6 +44,10 @@ pub const PLANNABLE_ROLES: &[(&str, &str)] = &[
         "security_reviewer",
         "persisted AppSec and secret findings; no input",
     ),
+    (
+        "database_reviewer",
+        "static database schema/datasource findings (no live DB); no input",
+    ),
     ("qa_planner", "discovered tests and frameworks; no input"),
 ];
 const RESERVED_KEYS: &[&str] = &["repo", "research", "verify", "cloud", "report", "quality"];

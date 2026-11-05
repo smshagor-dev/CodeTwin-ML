@@ -353,6 +353,35 @@ impl CoreToolRuntime {
                         "path": s.relative_path, "line": s.line})).collect::<Vec<_>>(),
                 }))
             }
+            "findings.database" => {
+                let limit = Self::limit(args, 50, 200);
+                let svc = crate::database_analysis::DatabaseAnalysisService::new(&db);
+                // Refresh the analyzer's own store. Static analysis only: no
+                // database connections, no literal datasource values persisted,
+                // writes only CodeTwin's findings store (project source untouched).
+                // A missing root or no DB artifacts is an observation reported in
+                // `analysis_note`, never a silent pass.
+                let (analyzed, analysis_note) = match svc.analyze_project(project_id) {
+                    Ok(s) => (
+                        true,
+                        format!(
+                            "{} finding(s) opened, {} refreshed",
+                            s.findings_opened, s.findings_refreshed
+                        ),
+                    ),
+                    Err(e) => (false, format!("database analysis not available: {e}")),
+                };
+                let findings = svc
+                    .list_findings(project_id, Some("open"), limit)
+                    .map_err(|e| e.to_string())?;
+                Ok(json!({
+                    "analyzed": analyzed,
+                    "analysis_note": analysis_note,
+                    "database": findings.iter().map(|f| json!({
+                        "id": f.id, "rule_id": f.rule_id, "severity": f.severity, "title": f.title,
+                        "line": f.source_start_line, "confidence": f.confidence})).collect::<Vec<_>>(),
+                }))
+            }
             "tests.discovered" => {
                 let svc = QaDiscoveryService::new(&db);
                 let frameworks = svc.list_frameworks(project_id).map_err(|e| e.to_string())?;
@@ -648,6 +677,14 @@ impl ToolRuntime for CoreToolRuntime {
             descriptor(
                 "findings.security",
                 "Open AppSec and secret findings (no secret values)",
+                Capability::ReadFindings,
+                obj(json!({"limit": limit}), &[]),
+                ok(),
+                &[],
+            ),
+            descriptor(
+                "findings.database",
+                "Open database schema/datasource findings (static; refreshes the analyzer store, no DB connections)",
                 Capability::ReadFindings,
                 obj(json!({"limit": limit}), &[]),
                 ok(),
