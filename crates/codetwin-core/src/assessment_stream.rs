@@ -377,6 +377,18 @@ impl<'a> AssessmentStream<'a> {
                     }
                 }
             }
+            "runtime_reviewer" => {
+                for f in data
+                    .get("runtime")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                {
+                    if let Some(id) = f.get("id").and_then(Value::as_str) {
+                        ids.push((id.to_owned(), "runtime".to_owned()));
+                    }
+                }
+            }
             _ => {}
         }
         ids.truncate(MAX_CARDS_PER_TASK);
@@ -643,6 +655,51 @@ impl<'a> AssessmentStream<'a> {
                 cards.push(card);
             }
         }
+        if ids.iter().any(|(_, s)| s == "runtime") {
+            let svc = crate::runtime_analysis::RuntimeReliabilityService::new(self.db);
+            for f in svc
+                .list_findings(&ctx.project_id, None, 1_000)
+                .map_err(|e| e.to_string())?
+            {
+                if !wanted.contains(f.id.as_str()) {
+                    continue;
+                }
+                let evidence: Vec<EvidenceItem> = svc
+                    .finding_evidence(&f.id, 10)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|e| EvidenceItem {
+                        kind: e.evidence_type,
+                        location: e.uri.clone().map(|u| match e.line_start {
+                            Some(l) => format!("{u}:{l}"),
+                            None => u,
+                        }),
+                        summary: e.summary.chars().take(500).collect(),
+                    })
+                    .collect();
+                let location = evidence.iter().find_map(|e| e.location.clone());
+                let mut card = base(&f.id, "runtime");
+                card.verification = verification(&f.status, None).into();
+                card.title = f.title;
+                card.severity = normalize_severity(&f.severity).into();
+                card.rule_id = f.rule_id;
+                card.description = f.description;
+                card.location = location;
+                card.first_seen = f.first_seen;
+                card.confidence = f.confidence;
+                card.evidence = evidence;
+                card.impact = "Potential impact (general): insecure runtime/container configuration; review the flagged Dockerfile/compose/runtime artifact.".into();
+                card.remediation = vec![
+                    "Harden the flagged runtime/container configuration (pin images, enable healthchecks, restrict restart/privilege as applicable).".into(),
+                    "Re-run the runtime analysis to confirm the issue is resolved.".into(),
+                ];
+                card.remediation_basis = "Runtime analyzer ruleset (general guidance)".into();
+                card.limitations = vec![
+                    "Static analysis of runtime/container config artifacts; no container was started and no process was executed.".into(),
+                ];
+                cards.push(card);
+            }
+        }
         // Stable order: severity, then title.
         let rank = |s: &str| {
             ["critical", "high", "medium", "low", "info"]
@@ -810,7 +867,10 @@ impl<'a> AssessmentStream<'a> {
             let ids = Self::finding_ids(task);
             let producing = matches!(
                 task.role.as_str(),
-                "security_reviewer" | "dependency_analyst" | "database_reviewer"
+                "security_reviewer"
+                    | "dependency_analyst"
+                    | "database_reviewer"
+                    | "runtime_reviewer"
             );
             if (producing && ids.is_empty())
                 || (task.role == "evidence_verifier"

@@ -249,6 +249,28 @@ fn database_reviewer(ctx: &TaskContext<'_>) -> Result<WorkerOutput, WorkerError>
     Ok(WorkerOutput::observation(summary, result, refs))
 }
 
+fn runtime_reviewer(ctx: &TaskContext<'_>) -> Result<WorkerOutput, WorkerError> {
+    let result = call(ctx, "findings.runtime", json!({"limit": 100}))?;
+    let mut refs = vec![project_ref(ctx)];
+    for f in result["runtime"].as_array().into_iter().flatten() {
+        if let Some(id) = str_of(f, "id") {
+            refs.push(EvidenceRef {
+                kind: "runtime_finding".into(),
+                id,
+                sha256: None,
+            });
+        }
+    }
+    let n = result["runtime"].as_array().map_or(0, Vec::len);
+    let note = result["analysis_note"].as_str().unwrap_or("");
+    let summary = if result["analyzed"] == json!(true) {
+        format!("{n} open runtime/container config finding(s) from static analysis ({note})")
+    } else {
+        format!("Runtime/container static analysis not applicable here ({note}); {n} previously-persisted finding(s)")
+    };
+    Ok(WorkerOutput::observation(summary, result, refs))
+}
+
 fn qa_planner(ctx: &TaskContext<'_>) -> Result<WorkerOutput, WorkerError> {
     let tests = call(ctx, "tests.discovered", json!({"limit": 100}))?;
     let mut refs = vec![project_ref(ctx)];
@@ -681,6 +703,17 @@ pub fn registry() -> WorkerRegistry {
         ),
         (
             contract(
+                "runtime_reviewer",
+                "Runtime/Container Reviewer",
+                "Static Dockerfile/compose and runtime config findings (nothing executed)",
+                &[C::ReadFindings],
+                json!({}),
+                EvidenceClass::Observation,
+            ),
+            runtime_reviewer,
+        ),
+        (
+            contract(
                 "qa_planner",
                 "QA/Test Planner",
                 "Discovered test frameworks and files",
@@ -820,8 +853,8 @@ fn role_criteria(role: &str) -> Vec<SuccessCriterion> {
         ],
         "source_intelligence" | "research_analyst" => vec![refs(1)],
         "dependency_analyst" => vec![tool(2)],
-        "security_reviewer" | "qa_planner" | "database_reviewer" | "evidence_verifier"
-        | "cloud_reviewer" => {
+        "security_reviewer" | "qa_planner" | "database_reviewer" | "runtime_reviewer"
+        | "evidence_verifier" | "cloud_reviewer" => {
             vec![tool(1)]
         }
         _ => vec![],
@@ -962,6 +995,12 @@ pub fn plan_investigation(goal: &str, options: &InvestigationOptions) -> Vec<Tas
             json!({}),
         ),
         (
+            "runtime",
+            "runtime_reviewer",
+            "Static runtime/container config review",
+            json!({}),
+        ),
+        (
             "qa",
             "qa_planner",
             "Inventory tests for targeted verification",
@@ -1025,5 +1064,15 @@ mod tests {
         assert_eq!(db_task.capabilities.len(), 1, "no extra capabilities");
         // database_reviewer is a known worker with a contract.
         assert!(registry().get("database_reviewer").is_some());
+
+        // Runtime/container engine is connected the same way.
+        let rt = plan
+            .iter()
+            .find(|t| t.role == "runtime_reviewer")
+            .expect("one-click deep scan must schedule the runtime engine");
+        assert_eq!(rt.key, "runtime");
+        assert!(rt.depends_on.contains(&"repo".to_owned()));
+        assert!(rt.capabilities.contains(&Capability::ReadFindings) && rt.capabilities.len() == 1);
+        assert!(registry().get("runtime_reviewer").is_some());
     }
 }

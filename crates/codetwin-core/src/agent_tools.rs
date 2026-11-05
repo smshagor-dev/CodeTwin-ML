@@ -382,6 +382,33 @@ impl CoreToolRuntime {
                         "line": f.source_start_line, "confidence": f.confidence})).collect::<Vec<_>>(),
                 }))
             }
+            "findings.runtime" => {
+                let limit = Self::limit(args, 50, 200);
+                let svc = crate::runtime_analysis::RuntimeReliabilityService::new(&db);
+                // Static analysis of Dockerfiles / compose / runtime config only:
+                // no containers started, no processes launched, writes only
+                // CodeTwin's findings store. Inapplicability is reported, not hidden.
+                let (analyzed, analysis_note) = match svc.analyze_project(project_id) {
+                    Ok(s) => (
+                        true,
+                        format!(
+                            "{} finding(s) opened, {} refreshed",
+                            s.findings_opened, s.findings_refreshed
+                        ),
+                    ),
+                    Err(e) => (false, format!("runtime analysis not available: {e}")),
+                };
+                let findings = svc
+                    .list_findings(project_id, Some("open"), limit)
+                    .map_err(|e| e.to_string())?;
+                Ok(json!({
+                    "analyzed": analyzed,
+                    "analysis_note": analysis_note,
+                    "runtime": findings.iter().map(|f| json!({
+                        "id": f.id, "rule_id": f.rule_id, "severity": f.severity, "title": f.title,
+                        "line": f.source_start_line, "confidence": f.confidence})).collect::<Vec<_>>(),
+                }))
+            }
             "tests.discovered" => {
                 let svc = QaDiscoveryService::new(&db);
                 let frameworks = svc.list_frameworks(project_id).map_err(|e| e.to_string())?;
@@ -685,6 +712,14 @@ impl ToolRuntime for CoreToolRuntime {
             descriptor(
                 "findings.database",
                 "Open database schema/datasource findings (static; refreshes the analyzer store, no DB connections)",
+                Capability::ReadFindings,
+                obj(json!({"limit": limit}), &[]),
+                ok(),
+                &[],
+            ),
+            descriptor(
+                "findings.runtime",
+                "Open runtime/container config findings (static Dockerfile/compose analysis; nothing is executed)",
                 Capability::ReadFindings,
                 obj(json!({"limit": limit}), &[]),
                 ok(),
