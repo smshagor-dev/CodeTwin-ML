@@ -187,6 +187,10 @@ pub fn render_sarif(report: &AssessmentReport) -> String {
                     "outcome": report.header.outcome,
                     "checksCompleted": report.summary.checks_completed,
                     "checksTotal": report.summary.checks_total,
+                    "checksFailed": report.summary.failed,
+                    "checksBlocked": report.summary.blocked,
+                    "checksSkipped": report.summary.skipped,
+                    "checksNotTested": report.summary.not_tested,
                 }
             }],
             "results": results,
@@ -262,6 +266,10 @@ pub fn render_html(report: &AssessmentReport) -> String {
     body.push_str(&format!(
         "<p class=\"coverage\">Checks completed {}/{} · confirmed {} · validating {} · potential {} · false positive {} · resolved {}</p>",
         s.checks_completed, s.checks_total, s.confirmed, s.validating, s.potential, s.false_positive, s.resolved,
+    ));
+    body.push_str(&format!(
+        "<p class=\"coverage\">Coverage ledger: completed {} · failed {} · blocked {} · skipped {} · not tested {} · total {} checks</p>",
+        s.checks_completed, s.failed, s.blocked, s.skipped, s.not_tested, s.checks_total,
     ));
 
     // Findings.
@@ -465,6 +473,12 @@ mod tests {
         // Security properties are carried through.
         assert_eq!(results[0]["properties"]["cwe"], "CWE-89");
         assert_eq!(run["tool"]["driver"]["rules"][0]["properties"]["security-severity"], "9.0");
+        // Coverage ledger is carried in the invocation properties.
+        let inv = &run["invocations"][0]["properties"];
+        assert_eq!(inv["checksCompleted"], 4);
+        assert_eq!(inv["checksTotal"], 5);
+        assert_eq!(inv["checksFailed"], 0);
+        assert_eq!(inv["checksNotTested"], 0);
     }
 
     #[test]
@@ -495,6 +509,7 @@ mod tests {
         assert!(html.starts_with("<!doctype html>"));
         assert!(html.contains("Assessment Report"));
         assert!(html.contains("Checks completed 4/5"));
+        assert!(html.contains("Coverage ledger: completed 4 · failed 0 · blocked 0 · skipped 0 · not tested 0 · total 5 checks"));
         assert!(html.contains("Possible SQL injection"));
         assert!(html.contains("Use parameterized queries."));
         assert!(html.contains("CWE-89"));

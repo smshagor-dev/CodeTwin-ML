@@ -400,6 +400,7 @@ const STAT_CARDS: Array<{ key: keyof AssessmentSummary; label: string; tone: str
 // local and web terminals; clicking a card filters the stream by that severity.
 function SummaryBar({ summary, filter, setFilter }: { summary: AssessmentSummary; filter: StreamFilter; setFilter: (f: StreamFilter) => void }) {
   return (
+    <>
     <div className="aw-stats" role="group" aria-label="Finding summary">
       {STAT_CARDS.map((c) => {
         const active = (c.severity && filter.severity === c.severity)
@@ -418,7 +419,15 @@ function SummaryBar({ summary, filter, setFilter }: { summary: AssessmentSummary
           </button>
         );
       })}
-    </div>
+      </div>
+      <p className="aw-coverage" role="status">
+        Coverage: {summary.checks_completed}/{summary.checks_total} checks run
+        {summary.failed ? ` · ${summary.failed} failed` : ""}
+        {summary.blocked ? ` · ${summary.blocked} blocked` : ""}
+        {summary.skipped ? ` · ${summary.skipped} skipped` : ""}
+        {summary.not_tested ? ` · ${summary.not_tested} not tested (policy/unsupported)` : ""}
+      </p>
+    </>
   );
 }
 

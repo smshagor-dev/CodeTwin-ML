@@ -132,6 +132,29 @@ pub struct AssessmentSummary {
     pub passed: usize,
     pub checks_completed: usize,
     pub checks_total: usize,
+    /// Coverage ledger (truthful accounting of what did and did not run).
+    /// Checks whose task ended in the failed state.
+    pub failed: usize,
+    /// Checks blocked or still awaiting approval (could not run yet).
+    pub blocked: usize,
+    /// Checks explicitly cancelled (did not run).
+    pub skipped: usize,
+    /// Distinct capabilities a policy denied, so the check could not run
+    /// (covers unsupported-in-this-scope and policy-denied capabilities).
+    pub not_tested: usize,
+}
+
+/// Map a task state to its coverage-ledger bucket. In-flight states
+/// (draft/planned/queued/running/validating/retry_wait) are not yet terminal
+/// and count toward no bucket. Kept pure so it is unit-tested without a DB.
+fn coverage_bucket(state: TaskState) -> &'static str {
+    match state {
+        TaskState::Completed => "completed",
+        TaskState::Failed => "failed",
+        TaskState::Blocked | TaskState::AwaitingApproval => "blocked",
+        TaskState::Cancelled => "skipped",
+        _ => "in_flight",
+    }
 }
 
 /// Run-level header facts for a report (not findings).
@@ -717,6 +740,12 @@ impl<'a> AssessmentStream<'a> {
         let mut seen = BTreeSet::new();
         for task in ctx.tasks.values().filter(|t| !t.is_superseded()) {
             summary.checks_total += 1;
+            match coverage_bucket(task.state) {
+                "failed" => summary.failed += 1,
+                "blocked" => summary.blocked += 1,
+                "skipped" => summary.skipped += 1,
+                _ => {}
+            }
             if task.state != TaskState::Completed {
                 continue;
             }
@@ -756,6 +785,17 @@ impl<'a> AssessmentStream<'a> {
                 }
             }
         }
+        // Distinct capabilities a policy denied (recorded as tool invocations
+        // with status "denied"): checks that genuinely could not run.
+        let store = Store::new(self.db.connection());
+        let denied: BTreeSet<String> = store
+            .tool_invocations(run_id)
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .filter(|t| t.status == "denied")
+            .map(|t| t.capability)
+            .collect();
+        summary.not_tested = denied.len();
         Ok(summary)
     }
 
@@ -841,5 +881,18 @@ mod tests {
         assert!(!steps.is_empty());
         let (fallback, _) = cwe_guidance(None);
         assert!(fallback.contains("depends"));
+    }
+
+    #[test]
+    fn coverage_buckets_classify_terminal_states_truthfully() {
+        assert_eq!(coverage_bucket(TaskState::Completed), "completed");
+        assert_eq!(coverage_bucket(TaskState::Failed), "failed");
+        assert_eq!(coverage_bucket(TaskState::Blocked), "blocked");
+        assert_eq!(coverage_bucket(TaskState::AwaitingApproval), "blocked");
+        assert_eq!(coverage_bucket(TaskState::Cancelled), "skipped");
+        // In-flight states are not yet terminal and belong to no bucket.
+        assert_eq!(coverage_bucket(TaskState::Running), "in_flight");
+        assert_eq!(coverage_bucket(TaskState::Queued), "in_flight");
+        assert_eq!(coverage_bucket(TaskState::RetryWait), "in_flight");
     }
 }

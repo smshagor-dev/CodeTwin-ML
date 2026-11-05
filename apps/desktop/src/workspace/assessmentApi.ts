@@ -80,6 +80,10 @@ export interface AssessmentSummary {
   passed: number;
   checks_completed: number;
   checks_total: number;
+  failed: number;
+  blocked: number;
+  skipped: number;
+  not_tested: number;
 }
 
 export type ReviewVerdict = "confirmed" | "false_positive" | "needs_review";
