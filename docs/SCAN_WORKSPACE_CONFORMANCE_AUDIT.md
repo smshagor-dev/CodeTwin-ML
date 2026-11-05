@@ -142,6 +142,21 @@ Ordered by value-to-effort, lowest risk first. None require touching the working
 
 ---
 
+## Implementation progress (updated 2026-11-05)
+
+Work on the backlog has begun on branch `scan-report-exports`. Verified = built and unit-tested locally (`cargo test -p codetwin-core`, frontend `tsc` + `vitest`); GitHub Actions is billing-blocked and was **not** used.
+
+| Backlog item | Status | Evidence |
+|---|---|---|
+| 1. SARIF + HTML report export (criterion 12) | ✅ Done, verified | New `codetwin-core/src/assessment_report.rs` renders SARIF 2.1.0 + self-contained HTML from real finding cards; `export_assessment_report` Tauri command; terminal Export menu. 5 unit tests (SARIF shape/levels/location parsing, HTML escaping, empty case). |
+| 2. Coverage/skip ledger (criterion 8) | ✅ Done, verified | `AssessmentSummary` gains `failed`/`blocked`/`skipped`/`not_tested`, derived from real task states + policy-denied tool invocations; shown in the summary bar and both report formats. Pure `coverage_bucket` unit test. |
+| 3. Default "Deep" scan fan-out to all engines (criteria 6/7) | ⬜ Not started | Requires **new specialist-worker agent roles** (database/runtime/IaC/QA) + extending the finding stream to carry their sources; today only `security_reviewer`, `dependency_analyst`, `evidence_verifier` roles exist. Sizable cross-cutting feature. |
+| 2b. Live per-file / per-line progress (criterion 5) | ⬜ Not started | Requires analyzers to emit structured mid-run progress events (current file, line range, files N/M) into the workflow event log; the live terminal then binds dedicated header fields. Backend instrumentation of real size. |
+| 5. Non-Tauri web client + SSE/WebSocket companion (criterion 14) | ⬜ Not started | Largest item: a local companion backend streaming the shared scan contracts over SSE/WS with session reconnection and scope enforcement, plus a browser frontend. Separate PR. |
+| 6. E2E (desktop + web) | ⬜ Not started | Depends on 3/2b/5 landing. |
+
+Updated verdicts after this work: criterion 12 (export) and criterion 8 (coverage) move from 🟡 PARTIAL toward ✅ for **local** runs (SARIF/HTML/JSON + full ledger); web-session report export and a findings-Markdown report remain. Criteria 5, 6, 7, 14 are unchanged pending items above.
+
 ## Caveats
 
 - This is a **static** audit. I did not execute the app, run the orchestrator, or run the test suite, so runtime-only behaviors (actual event cadence, real cancellation timing, real report contents) are inferred from code, not observed.
