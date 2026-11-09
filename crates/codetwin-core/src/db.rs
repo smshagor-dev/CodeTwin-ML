@@ -93,10 +93,14 @@ const DOWN_MIGRATIONS: &[(i64, &str)] = &[
         61,
         include_str!("../migrations/0061_scan_file_inventory.down.sql"),
     ),
+    (
+        62,
+        include_str!("../migrations/0062_ledger_reuse_provenance.down.sql"),
+    ),
 ];
 
 /// Highest schema version this build applies.
-pub const LATEST_SCHEMA_VERSION: i64 = 61;
+pub const LATEST_SCHEMA_VERSION: i64 = 62;
 /// Pre-migration backups retained next to the database file.
 const MIGRATION_BACKUPS_KEPT: usize = 3;
 
@@ -328,6 +332,10 @@ impl Database {
         self.apply_migration(
             61,
             include_str!("../migrations/0061_scan_file_inventory.sql"),
+        )?;
+        self.apply_migration(
+            62,
+            include_str!("../migrations/0062_ledger_reuse_provenance.sql"),
         )?;
         Ok(())
     }

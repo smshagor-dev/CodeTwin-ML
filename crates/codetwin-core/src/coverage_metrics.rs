@@ -777,4 +777,112 @@ mod tests {
             .unwrap();
         assert!(unchanged >= 1, "unchanged files must be inventoried on rescan");
     }
+
+    #[test]
+    fn rescan_reuses_unchanged_ledger_with_complete_accounting() {
+        let dir = tempdir().expect("tempdir");
+        fs::write(
+            dir.path().join("app.ts"),
+            "export const x = 1;\nexport const y = 2;\n",
+        )
+        .unwrap();
+        let db = Database::open_in_memory().expect("db");
+        let service = ProjectIndexService::new(&db);
+        let first = service.index_project(dir.path()).expect("first");
+        let second = service.index_project(dir.path()).expect("rescan");
+        assert_ne!(first.run_id, second.run_id);
+
+        // The second run has its own complete per-line ledger for the unchanged
+        // file — not an empty/partial one that would read as lost coverage.
+        let cov = crate::line_ledger::coverage_for_run(
+            db.connection(),
+            &second.project_id,
+            &second.run_id,
+        )
+        .expect("coverage");
+        assert_eq!(cov.files, 1, "unchanged file is ledgered in the rescan");
+        assert!(cov.total_lines >= 2);
+        assert!(
+            cov.is_fully_accounted(),
+            "every line is accounted for in the rescan"
+        );
+
+        // And the ledger is marked REUSED (not re-executed), recording the run it
+        // originally came from — honest provenance, no false re-analysis claim.
+        let (provenance, source_run): (String, String) = db
+            .connection()
+            .query_row(
+                "SELECT provenance, source_run_id FROM source_line_ledger_file \
+                 WHERE project_id = ?1 AND run_id = ?2",
+                params![second.project_id, second.run_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(provenance, "reused");
+        assert_eq!(
+            source_run, first.run_id,
+            "reused ledger records its originating run"
+        );
+    }
+
+    #[test]
+    fn changed_file_between_scans_is_reanalyzed_not_reused() {
+        let dir = tempdir().expect("tempdir");
+        let path = dir.path().join("app.ts");
+        fs::write(&path, "export const x = 1;\n").unwrap();
+        let db = Database::open_in_memory().expect("db");
+        let service = ProjectIndexService::new(&db);
+        service.index_project(dir.path()).expect("first");
+        fs::write(
+            &path,
+            "export const x = 1;\nexport const y = 2;\nexport const z = 3;\n",
+        )
+        .unwrap();
+        let second = service.index_project(dir.path()).expect("rescan");
+
+        // A changed file is freshly analyzed this run (provenance 'analyzed'),
+        // and its ledger reflects the NEW content — no stale reuse carry-over.
+        let (provenance, total): (String, i64) = db
+            .connection()
+            .query_row(
+                "SELECT provenance, total_lines FROM source_line_ledger_file \
+                 WHERE project_id = ?1 AND run_id = ?2",
+                params![second.project_id, second.run_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(
+            provenance, "analyzed",
+            "a changed file must be re-analyzed, never reused"
+        );
+        assert_eq!(total, 3, "ledger reflects the new content's line count");
+    }
+
+    #[test]
+    fn ledger_write_failure_fails_run_not_completed() {
+        let dir = tempdir().expect("tempdir");
+        fs::write(dir.path().join("app.ts"), "export const x = 1;\n").unwrap();
+        let db = Database::open_in_memory().expect("db");
+        // Break the ledger table so the coverage ledger write fails AFTER the
+        // index rows have already been persisted — exercising atomic completion.
+        db.connection()
+            .execute("DROP TABLE source_line_ledger", [])
+            .unwrap();
+
+        let result = ProjectIndexService::new(&db).index_project(dir.path());
+        assert!(result.is_err(), "a failed ledger write must fail the run");
+
+        let completed: i64 = db
+            .connection()
+            .query_row(
+                "SELECT COUNT(*) FROM analysis_runs WHERE status = 'completed'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            completed, 0,
+            "completion is never published before the ledger persists"
+        );
+    }
 }

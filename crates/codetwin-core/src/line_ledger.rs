@@ -12,7 +12,7 @@
 
 use crate::language_registry::AnalysisTier;
 use crate::lexical_scan::LineLedger;
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 
 /// Identifies which scan and file a ledger belongs to, plus the analyzer that
 /// produced it, so coverage is fully auditable.
@@ -138,6 +138,107 @@ pub fn record_file_ledger(
 
     transaction.commit()?;
     Ok(written)
+}
+
+/// A prior run's ledger for a file, surfaced so an incremental rescan can decide
+/// whether the cached analysis may be reused. The caller is responsible for
+/// verifying that the content hash and analyzer version still match before reuse.
+#[derive(Debug, Clone)]
+pub struct ReusableLedger {
+    /// The run that originally produced (or last carried) this file's ledger.
+    pub source_run_id: String,
+    pub content_hash: String,
+    pub analyzer_id: String,
+    pub analyzer_version: String,
+}
+
+/// Find the most recent prior run's ledger for a file, excluding `current_run_id`.
+/// Returns the metadata needed to decide reuse; `None` when the file has never
+/// been ledgered. Reuse itself (and the hash/version checks that gate it) is the
+/// caller's decision — this only locates the candidate.
+pub fn find_reusable_ledger(
+    connection: &Connection,
+    project_id: &str,
+    file_id: &str,
+    current_run_id: &str,
+) -> Result<Option<ReusableLedger>, rusqlite::Error> {
+    connection
+        .query_row(
+            "SELECT run_id, content_hash, analyzer_id, analyzer_version \
+             FROM source_line_ledger \
+             WHERE project_id = ?1 AND file_id = ?2 AND run_id != ?3 \
+             ORDER BY created_at DESC, run_id DESC LIMIT 1",
+            params![project_id, file_id, current_run_id],
+            |row| {
+                Ok(ReusableLedger {
+                    source_run_id: row.get(0)?,
+                    content_hash: row.get(1)?,
+                    analyzer_id: row.get(2)?,
+                    analyzer_version: row.get(3)?,
+                })
+            },
+        )
+        .optional()
+}
+
+/// Copy a file's ledger from `source_run_id` into `target_run_id`, marking the
+/// copied rows as **reused** (not re-executed) and preserving the originating
+/// run and the original analysis timestamp. Used on an incremental rescan for an
+/// unchanged file whose cached analysis is still valid, so the new run has
+/// complete, run-scoped accounting without the ledger claiming the analyzer ran
+/// again. Idempotent for the target run. Returns the number of interval rows
+/// copied.
+pub fn copy_file_ledger_forward(
+    connection: &Connection,
+    project_id: &str,
+    file_id: &str,
+    source_run_id: &str,
+    target_run_id: &str,
+) -> Result<usize, rusqlite::Error> {
+    let transaction = connection.unchecked_transaction()?;
+
+    // Idempotent: clear any prior rows for this file in the target run.
+    transaction.execute(
+        "DELETE FROM source_line_ledger WHERE project_id = ?1 AND run_id = ?2 AND file_id = ?3",
+        params![project_id, target_run_id, file_id],
+    )?;
+    transaction.execute(
+        "DELETE FROM source_line_ledger_file WHERE project_id = ?1 AND run_id = ?2 AND file_id = ?3",
+        params![project_id, target_run_id, file_id],
+    )?;
+
+    // Copy interval rows verbatim (original analyzer id/version/hash/dispositions
+    // preserved), re-keyed to the target run and flagged provenance='reused'.
+    let copied = transaction.execute(
+        "INSERT INTO source_line_ledger (\
+             id, project_id, run_id, file_id, relative_path, content_hash, language, \
+             analysis_tier, analyzer_id, analyzer_version, start_line, end_line, \
+             line_count, disposition, detail, provenance, source_run_id) \
+         SELECT printf('%s:%s:%d-%d', ?4, file_id, start_line, end_line), project_id, ?4, \
+             file_id, relative_path, content_hash, language, analysis_tier, analyzer_id, \
+             analyzer_version, start_line, end_line, line_count, disposition, detail, \
+             'reused', run_id \
+         FROM source_line_ledger \
+         WHERE project_id = ?1 AND run_id = ?2 AND file_id = ?3",
+        params![project_id, source_run_id, file_id, target_run_id],
+    )?;
+
+    // Copy the per-file roll-up, preserving the original analysis timestamp.
+    transaction.execute(
+        "INSERT INTO source_line_ledger_file (\
+             id, project_id, run_id, file_id, relative_path, content_hash, language, \
+             analysis_tier, total_lines, accounted_lines, analyzed_lines, blocked_lines, \
+             provenance, source_run_id, analyzed_at) \
+         SELECT printf('%s:%s', ?4, file_id), project_id, ?4, file_id, relative_path, \
+             content_hash, language, analysis_tier, total_lines, accounted_lines, \
+             analyzed_lines, blocked_lines, 'reused', run_id, created_at \
+         FROM source_line_ledger_file \
+         WHERE project_id = ?1 AND run_id = ?2 AND file_id = ?3",
+        params![project_id, source_run_id, file_id, target_run_id],
+    )?;
+
+    transaction.commit()?;
+    Ok(copied)
 }
 
 /// Compute line coverage for a whole run from persisted intervals.

@@ -103,6 +103,8 @@ pub enum IndexServiceError {
     Index(#[from] source_indexer::IndexError),
     #[error("unsafe relative path: {0}")]
     UnsafeRelativePath(String),
+    #[error("coverage integrity error: {0}")]
+    CoverageIntegrity(String),
 }
 
 pub struct ProjectIndexService<'a> {
@@ -220,18 +222,30 @@ impl<'a> ProjectIndexService<'a> {
             started,
         ) {
             Ok(summary) => {
-                // Coverage persistence is part of the run's success: write the
-                // independent inventory (before the ledger) and the per-line
-                // ledger. If either fails to persist, the run is transitioned to
-                // 'failed' and the error is returned — an incomplete coverage
-                // pipeline is never left reported as a successfully completed run.
+                // Atomic completion. `persist_index_result` has committed the
+                // index rows but left the run in the non-terminal 'running' state
+                // (it does NOT publish 'completed'). Completion is only published
+                // after the full coverage pipeline — independent inventory, then
+                // per-line ledger, then an integrity validation — has succeeded.
+                //
+                // Running -> Index persistence -> Inventory -> Ledger -> Validation
+                //         -> Completed
+                //
+                // If any stage fails, the run is transitioned to 'failed' and the
+                // error is returned. An observer reading the run during coverage
+                // persistence sees 'running', never a transient 'completed', and a
+                // failed pipeline is never published as a successful completion.
                 let conn = self.database.connection();
-                if let Err(error) = build_scan_inventory(conn, &project, &run_id, &result)
-                    .and_then(|()| record_coverage_ledger(conn, &project, &run_id, &result))
-                {
+                let coverage = build_scan_inventory(conn, &project, &run_id, &result)
+                    .and_then(|()| {
+                        record_coverage_ledger(conn, &project, &run_id, &result, &known_hashes)
+                    })
+                    .and_then(|()| validate_run_integrity(conn, &project.id, &run_id));
+                if let Err(error) = coverage {
                     let _ = mark_run_failed(conn, &run_id, started.elapsed().as_millis());
                     return Err(error);
                 }
+                finalize_run_completed(conn, &run_id, started.elapsed().as_millis())?;
                 Ok(summary)
             }
             Err(error) => {
@@ -419,7 +433,7 @@ fn persist_index_result(
         "UPDATE projects SET last_indexed_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP WHERE id = ?1",
         [&project.id],
     )?;
-    finish_run(&transaction, run_id, &delta, duration_ms)?;
+    record_index_stats(&transaction, run_id, &delta, duration_ms)?;
     transaction.commit()?;
 
     Ok(IndexSummary {
@@ -501,6 +515,36 @@ fn record_inventory_entry(
     skip_reason: Option<&str>,
 ) -> Result<(), IndexServiceError> {
     let Some(identity) = normalize_relative_path(relative_path, case_insensitive) else {
+        // An unsafe/invalid path (traversal, absolute, non-UTF-8, etc.) is
+        // reported explicitly as an un-analyzable inventory entry rather than
+        // silently dropped, so it is visible in the accounting instead of
+        // vanishing from the expected-file set.
+        let file_identifier = file_id(&project.id, relative_path);
+        let id = format!("{run_id}:{file_identifier}");
+        connection.execute(
+            "INSERT INTO scan_file_inventory( \
+               id, project_id, run_id, file_id, relative_path, content_hash, expected_line_count, \
+               byte_size, language, discovery_status, read_status, analyzer_capability, error \
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13) \
+             ON CONFLICT(project_id, run_id, file_id) DO UPDATE SET \
+               discovery_status = excluded.discovery_status, read_status = excluded.read_status, \
+               error = excluded.error",
+            params![
+                id,
+                project.id,
+                run_id,
+                file_identifier,
+                relative_path,
+                "",
+                Option::<i64>::None,
+                0i64,
+                "Unknown",
+                discovery_status,
+                "unsafe_path",
+                "unresolved",
+                "unsafe or invalid relative path",
+            ],
+        )?;
         return Ok(());
     };
     let file_identifier = file_id(&project.id, &identity);
@@ -596,6 +640,7 @@ fn record_coverage_ledger(
     project: &ProjectRecord,
     run_id: &str,
     result: &IndexResult,
+    known_hashes: &BTreeMap<String, String>,
 ) -> Result<(), IndexServiceError> {
     let case_insensitive = is_windows_path_identity(&project.path_identity);
     let root = Path::new(&project.root_path);
@@ -690,6 +735,96 @@ fn record_coverage_ledger(
             &scan.findings,
         )?;
     }
+
+    // Unchanged files on an incremental rescan are NOT re-indexed, so without
+    // this pass the current run would have no ledger for them and its coverage
+    // would read as incomplete. Reuse the prior run's verified ledger when the
+    // content hash AND analyzer version still match (the file being "unchanged"
+    // already implies a matching analysis fingerprint), copying it forward with
+    // explicit provenance so the run never claims the analyzer re-executed. When
+    // no reusable ledger exists (e.g. a file first seen before the ledger
+    // existed), analyze it fresh this run so it is still fully accounted.
+    for path in &result.unchanged_files {
+        let Some(identity) = normalize_relative_path(path, case_insensitive) else {
+            continue;
+        };
+        let file_identifier = file_id(&project.id, &identity);
+        let reusable =
+            crate::line_ledger::find_reusable_ledger(connection, &project.id, &file_identifier, run_id)?;
+        let can_reuse = match (&reusable, known_hashes.get(path)) {
+            (Some(prior), Some(current_hash)) => {
+                prior.content_hash == *current_hash
+                    && analyzer_version_current(&prior.analyzer_id, &prior.analyzer_version)
+            }
+            _ => false,
+        };
+        if let (true, Some(prior)) = (can_reuse, reusable) {
+            crate::line_ledger::copy_file_ledger_forward(
+                connection,
+                &project.id,
+                &file_identifier,
+                &prior.source_run_id,
+                run_id,
+            )?;
+        } else {
+            analyze_unchanged_fresh(connection, project, run_id, path, &identity)?;
+        }
+    }
+
+    Ok(())
+}
+
+/// Whether a prior ledger's analyzer version still matches the current build, so
+/// its cached analysis may be reused rather than re-executed. Any unknown
+/// analyzer id (or a stale version) forces a fresh analysis.
+fn analyzer_version_current(analyzer_id: &str, version: &str) -> bool {
+    match analyzer_id {
+        "source_indexer" => version == source_indexer::INDEXER_VERSION,
+        "lexical_scan" => version == env!("CARGO_PKG_VERSION"),
+        _ => false,
+    }
+}
+
+/// Fallback for an unchanged file with no reusable prior ledger: read and
+/// classify it this run with the lexical fallback, so the file is still fully
+/// accounted. Uses the lexical analyzer (not a native re-parse) because we are
+/// not re-running the indexer here — an honest, conservative tier rather than a
+/// claim the native parser executed. A read failure is a non-fatal coverage gap.
+fn analyze_unchanged_fresh(
+    connection: &Connection,
+    project: &ProjectRecord,
+    run_id: &str,
+    relative_path: &str,
+    identity: &str,
+) -> Result<(), IndexServiceError> {
+    let root = Path::new(&project.root_path);
+    let full_path = root.join(relative_path);
+    match fs::metadata(&full_path) {
+        Ok(metadata) if metadata.len() > MAX_LEXICAL_FALLBACK_BYTES => return Ok(()),
+        Ok(_) => {}
+        Err(_) => return Ok(()),
+    }
+    let bytes = match fs::read(&full_path) {
+        Ok(bytes) => bytes,
+        Err(_) => return Ok(()),
+    };
+    let head_len = bytes.len().min(512);
+    let detection = crate::language_registry::detect(relative_path, &bytes[..head_len]);
+    let content_hash = crate::collaboration::sha256_hex(&bytes);
+    let source = String::from_utf8_lossy(&bytes);
+    let scan = crate::lexical_scan::scan_lexical(&source, &detection);
+    let context = crate::line_ledger::LedgerContext {
+        project_id: project.id.clone(),
+        run_id: run_id.to_string(),
+        file_id: file_id(&project.id, identity),
+        relative_path: relative_path.to_string(),
+        content_hash,
+        language: detection.language.clone(),
+        analysis_tier: detection.tier,
+        analyzer_id: "lexical_scan".to_string(),
+        analyzer_version: env!("CARGO_PKG_VERSION").to_string(),
+    };
+    crate::line_ledger::record_file_ledger(connection, &context, &scan.ledger)?;
     Ok(())
 }
 
@@ -1970,7 +2105,12 @@ fn graph_summary(
     })
 }
 
-fn finish_run(
+/// Persist the index delta/stats for the run but keep it in the non-terminal
+/// 'running' state — this does NOT publish 'completed'. Completion is published
+/// only by [`finalize_run_completed`], after the coverage pipeline (inventory,
+/// ledger, validation) has succeeded, so a run is never observably 'completed'
+/// before its coverage exists. `finished_at` is left unset until finalization.
+fn record_index_stats(
     connection: &Connection,
     run_id: &str,
     delta: &IndexDelta,
@@ -1978,7 +2118,7 @@ fn finish_run(
 ) -> Result<(), rusqlite::Error> {
     cached_execute(connection,
         "UPDATE analysis_runs SET \
-           status = 'completed', finished_at = CURRENT_TIMESTAMP, \
+           status = 'running', \
            files_scanned = ?2, files_added = ?3, files_modified = ?4, files_unchanged = ?5, files_deleted = ?6, \
            symbols_added = ?7, symbols_updated = ?8, symbols_removed = ?9, parse_errors = ?10, skipped_files = ?11, \
            duration_ms = ?12 WHERE id = ?1",
@@ -1997,6 +2137,49 @@ fn finish_run(
             i64::try_from(duration_ms).unwrap_or(i64::MAX),
         ],
     )?;
+    Ok(())
+}
+
+/// Atomically publish successful completion — called only after coverage
+/// persistence and integrity validation have both succeeded. Guarded on the run
+/// still being 'running' so it can never overwrite a run already marked 'failed'
+/// or 'cancelled'.
+fn finalize_run_completed(
+    connection: &Connection,
+    run_id: &str,
+    elapsed_ms: u128,
+) -> Result<(), rusqlite::Error> {
+    cached_execute(connection,
+        "UPDATE analysis_runs SET status = 'completed', finished_at = CURRENT_TIMESTAMP, duration_ms = ?2 \
+         WHERE id = ?1 AND status = 'running'",
+        params![run_id, i64::try_from(elapsed_ms).unwrap_or(i64::MAX)],
+    )?;
+    Ok(())
+}
+
+/// Integrity gate run before a scan may be marked completed: every file that
+/// received a per-line ledger must have every one of its lines accounted for
+/// (the ledger's core invariant). A violation means the persistence pipeline
+/// produced an inconsistent ledger, so the run is failed rather than published
+/// as complete. Honest partial-depth coverage (lexical-only tiers, unknown line
+/// counts) is NOT a violation — those lines are still accounted, just not deeply
+/// analyzed — so this never turns a normal limited scan into a failure.
+fn validate_run_integrity(
+    connection: &Connection,
+    project_id: &str,
+    run_id: &str,
+) -> Result<(), IndexServiceError> {
+    let unaccounted: i64 = connection.query_row(
+        "SELECT COUNT(*) FROM source_line_ledger_file \
+         WHERE project_id = ?1 AND run_id = ?2 AND accounted_lines != total_lines",
+        params![project_id, run_id],
+        |row| row.get(0),
+    )?;
+    if unaccounted > 0 {
+        return Err(IndexServiceError::CoverageIntegrity(format!(
+            "run {run_id}: {unaccounted} ledgered file(s) have unaccounted lines"
+        )));
+    }
     Ok(())
 }
 
@@ -2102,7 +2285,8 @@ mod tests {
 
     use crate::{Database, ImportResolutionState, ProjectQueryService};
 
-    use super::{load_composer_psr4_roots, ProjectIndexService};
+    use super::{load_composer_psr4_roots, validate_run_integrity, ProjectIndexService};
+    use rusqlite::params;
 
     #[test]
     fn loads_bounded_composer_psr4_roots_from_autoload_sections() {
@@ -2862,5 +3046,73 @@ class UserController
             )
             .expect("status");
         assert_eq!(latest_status, "failed");
+    }
+
+    #[test]
+    fn validate_run_integrity_flags_unaccounted_lines() {
+        let database = Database::open_in_memory().expect("database");
+        let conn = database.connection();
+        // A ledgered file whose lines are not fully accounted for is an internal
+        // inconsistency: validation must reject it so the run is not completed.
+        conn.execute(
+            "INSERT INTO source_line_ledger_file \
+               (id, project_id, run_id, file_id, relative_path, content_hash, language, \
+                analysis_tier, total_lines, accounted_lines, analyzed_lines, blocked_lines) \
+             VALUES ('r:f','p','r','f','a.rs','h','Rust','native', 10, 7, 7, 0)",
+            [],
+        )
+        .expect("insert inconsistent roll-up");
+        assert!(
+            validate_run_integrity(conn, "p", "r").is_err(),
+            "unaccounted lines must fail validation"
+        );
+        conn.execute(
+            "UPDATE source_line_ledger_file SET accounted_lines = 10 WHERE id = 'r:f'",
+            [],
+        )
+        .expect("make consistent");
+        assert!(
+            validate_run_integrity(conn, "p", "r").is_ok(),
+            "a fully-accounted ledger passes validation"
+        );
+    }
+
+    #[test]
+    fn successful_scan_publishes_completed_only_with_coverage_persisted() {
+        let repository = tempdir().expect("repository");
+        fs::write(
+            repository.path().join("app.ts"),
+            "export const x = 1;\nexport const y = 2;\n",
+        )
+        .expect("source");
+        let database = Database::open_in_memory().expect("database");
+        let summary = ProjectIndexService::new(&database)
+            .index_project(repository.path())
+            .expect("index");
+
+        // Completion is published only after coverage persists: a 'completed'
+        // run always has both a finished_at and a persisted per-line ledger.
+        let (status, finished): (String, Option<String>) = database
+            .connection()
+            .query_row(
+                "SELECT status, finished_at FROM analysis_runs WHERE id = ?1",
+                params![summary.run_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .expect("run row");
+        assert_eq!(status, "completed");
+        assert!(finished.is_some(), "a completed run records finished_at");
+        let ledger_files: i64 = database
+            .connection()
+            .query_row(
+                "SELECT COUNT(*) FROM source_line_ledger_file WHERE run_id = ?1",
+                params![summary.run_id],
+                |row| row.get(0),
+            )
+            .expect("ledger count");
+        assert!(
+            ledger_files >= 1,
+            "a completed run has its coverage ledger persisted"
+        );
     }
 }
