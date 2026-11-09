@@ -310,6 +310,21 @@ impl CoreToolRuntime {
                     "limitations": "Tiers below native/structural are lexical or unresolved; lexical findings are potential leads, not confirmed vulnerabilities.",
                 }))
             }
+            "coverage.metrics" => {
+                let Some(run_id) =
+                    crate::line_ledger::latest_run_id(db.connection(), project_id)
+                        .map_err(|e| e.to_string())?
+                else {
+                    return Ok(json!({
+                        "available": false,
+                        "reason": "no coverage ledger yet; index the project first",
+                    }));
+                };
+                let metrics =
+                    crate::coverage_metrics::compute(db.connection(), project_id, &run_id)
+                        .map_err(|e| e.to_string())?;
+                serde_json::to_value(&metrics).map_err(|e| e.to_string())
+            }
             "dataset.examples" => {
                 let Some(root) = &self.datasets_root else {
                     return Ok(json!({
@@ -738,6 +753,14 @@ impl ToolRuntime for CoreToolRuntime {
             descriptor(
                 "coverage.summary",
                 "Per-line coverage ledger and per-language analysis tiers for the latest scan (what was natively/lexically analyzed vs blocked; analysis limitations)",
+                Capability::ReadProject,
+                obj(json!({}), &[]),
+                ok(),
+                &[],
+            ),
+            descriptor(
+                "coverage.metrics",
+                "Seven independent coverage metrics for the latest scan (file inventory, source-line accounting, analyzer execution, semantic analysis, route discovery, route security, vulnerability verification) with explicit numerator/denominator; unknown denominators reported as unknown, never auto-100%",
                 Capability::ReadProject,
                 obj(json!({}), &[]),
                 ok(),
