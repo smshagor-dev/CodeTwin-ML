@@ -290,6 +290,10 @@ impl<'a> ProjectIndexService<'a> {
                 }
                 finalize_run_completed(conn, &run_id, started.elapsed().as_millis())?;
                 phase!(crate::scan_progress::PHASE_COMPLETED, None);
+                // Cross-language / FFI edges are additive observability computed
+                // against this run's snapshot. Best-effort: a failure here never
+                // un-completes an already-finished scan.
+                let _ = record_cross_language_edges(conn, &project, &run_id, &result);
                 Ok(summary)
             }
             Err(error) => {
@@ -2206,6 +2210,47 @@ fn finalize_run_completed(
         params![run_id, i64::try_from(elapsed_ms).unwrap_or(i64::MAX)],
     )?;
     Ok(())
+}
+
+/// Analyze and persist this run's cross-language / FFI edges (Rust↔C/C++).
+/// Reads the run's Rust/C/C++ source files, runs the pure FFI analyzer, and
+/// stores the resulting edges snapshot-scoped to the run. A file that cannot be
+/// read is a skipped source (non-fatal); a DB write failure propagates to the
+/// caller, which treats this whole pass as best-effort.
+fn record_cross_language_edges(
+    connection: &Connection,
+    project: &ProjectRecord,
+    run_id: &str,
+    result: &IndexResult,
+) -> Result<(), IndexServiceError> {
+    let root = Path::new(&project.root_path);
+    let mut owned: Vec<(String, String, String, String)> = Vec::new();
+    for indexed in &result.indexed_files {
+        if matches!(indexed.language.as_str(), "Rust" | "C" | "C++") {
+            if let Ok(content) = fs::read_to_string(root.join(&indexed.relative_path)) {
+                owned.push((
+                    indexed.relative_path.clone(),
+                    indexed.language.clone(),
+                    content,
+                    indexed.content_hash.clone(),
+                ));
+            }
+        }
+    }
+    if owned.is_empty() {
+        return Ok(());
+    }
+    let files: Vec<crate::cross_language::SourceFile> = owned
+        .iter()
+        .map(|(path, language, content, hash)| crate::cross_language::SourceFile {
+            relative_path: path,
+            language,
+            content,
+            content_hash: hash,
+        })
+        .collect();
+    let edges = crate::cross_language::analyze_rust_c_ffi(&files);
+    crate::cross_language::persist(connection, &project.id, run_id, &edges).map_err(Into::into)
 }
 
 /// Record this index run's route snapshot: the exact set of currently-active

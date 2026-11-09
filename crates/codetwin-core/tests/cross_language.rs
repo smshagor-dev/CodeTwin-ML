@@ -1,0 +1,65 @@
+//! Cross-language / FFI edges produced by the real `ProjectIndexService` scan.
+
+use codetwin_core::{cross_language, Database, ProjectIndexService};
+use std::fs;
+
+#[test]
+fn real_scan_persists_rust_c_ffi_edges_snapshot_scoped() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir_all(dir.path().join("src")).unwrap();
+    fs::create_dir_all(dir.path().join("native")).unwrap();
+    fs::write(
+        dir.path().join("src/lib.rs"),
+        r#"
+#[link(name = "crypto")]
+extern "C" {
+    fn encrypt(x: i32) -> i32;
+    fn missing_symbol(x: i32) -> i32;
+}
+
+#[no_mangle]
+pub extern "C" fn rust_entry(x: i32) -> i32 { x + 1 }
+"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("native/crypto.c"),
+        "int encrypt(int x) {\n  return x ^ 7;\n}\n",
+    )
+    .unwrap();
+
+    let db = Database::open_in_memory().unwrap();
+    let service = ProjectIndexService::new(&db);
+    let run = service.index_project(dir.path()).unwrap();
+
+    let edges = cross_language::list_edges(db.connection(), &run.project_id, &run.run_id).unwrap();
+    assert!(!edges.is_empty(), "the scan produced cross-language edges");
+
+    // The Rust import of a defined C symbol resolves to the C file.
+    let resolved = edges
+        .iter()
+        .find(|e| e.boundary_type == "rust_c_import" && e.source_symbol.as_deref() == Some("encrypt"))
+        .expect("resolved import edge");
+    assert_eq!(resolved.resolution_state, "resolved");
+    assert_eq!(resolved.target_relative_path.as_deref(), Some("native/crypto.c"));
+    assert_eq!(resolved.target_symbol.as_deref(), Some("encrypt"));
+    assert!(resolved.source_start_line.unwrap() >= 1, "real source line evidence");
+
+    // An import with no in-project definition stays unresolved (no invented target).
+    let unresolved = edges
+        .iter()
+        .find(|e| e.source_symbol.as_deref() == Some("missing_symbol"))
+        .expect("unresolved import edge");
+    assert_eq!(unresolved.resolution_state, "unresolved");
+    assert!(unresolved.target_symbol.is_none());
+
+    // The Rust export is a resolved native entrypoint.
+    assert!(edges.iter().any(|e| e.boundary_type == "rust_c_export"
+        && e.source_symbol.as_deref() == Some("rust_entry")
+        && e.resolution_state == "resolved"));
+
+    // Snapshot isolation: another run has no edges.
+    assert!(cross_language::list_edges(db.connection(), &run.project_id, "other-run")
+        .unwrap()
+        .is_empty());
+}
