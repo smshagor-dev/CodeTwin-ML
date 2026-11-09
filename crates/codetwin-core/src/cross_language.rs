@@ -273,10 +273,139 @@ pub fn analyze_python_native(files: &[SourceFile]) -> Vec<CrossLanguageEdge> {
     edges
 }
 
+/// Phase 3C: Go ↔ CGo. A Go file with `import "C"` crosses to C; `C.<name>(…)`
+/// calls reference C symbols defined in the CGo preamble (the `/* … */` comment
+/// immediately above `import "C"`) or in the package's C files. Each distinct
+/// `C.<name>` used is resolved against those definitions with explicit state.
+pub fn analyze_go_cgo(files: &[SourceFile]) -> Vec<CrossLanguageEdge> {
+    let project_c = collect_c_symbols(files);
+    // The CGo preamble: the /* … */ block directly before `import "C"`.
+    let preamble = Regex::new(r#"(?s)/\*(?P<pre>.*?)\*/\s*import\s+"C""#).expect("cgo preamble");
+    let import_c = Regex::new(r#"(?m)^\s*(?:import\s+)?"C""#).expect("import C");
+    let c_call = Regex::new(r"\bC\.(?P<name>[A-Za-z_][A-Za-z0-9_]*)\s*\(").expect("C call");
+    // C function name in the preamble (definition `name(...) {` or decl `name(...);`).
+    let pre_def = Regex::new(
+        r"(?m)^[ \t]*(?:[A-Za-z_][A-Za-z0-9_\*\s]*?)\b(?P<name>[A-Za-z_][A-Za-z0-9_]*)[ \t]*\([^;{]*\)[ \t\r\n]*\{",
+    )
+    .expect("pre def");
+    let pre_decl = Regex::new(
+        r"(?m)(?:extern[ \t]+)?(?:[A-Za-z_][A-Za-z0-9_\*\s]*?)\b(?P<name>[A-Za-z_][A-Za-z0-9_]*)[ \t]*\([^;{]*\)[ \t]*;",
+    )
+    .expect("pre decl");
+
+    let mut edges = Vec::new();
+    for file in files.iter().filter(|f| f.language == "Go") {
+        if !import_c.is_match(file.content) {
+            continue;
+        }
+        // Preamble C symbols for this file.
+        let mut pre_defined: BTreeMap<String, ()> = BTreeMap::new();
+        let mut pre_declared: BTreeMap<String, ()> = BTreeMap::new();
+        if let Some(caps) = preamble.captures(file.content) {
+            let pre = caps.name("pre").unwrap().as_str();
+            for c in pre_def.captures_iter(pre) {
+                if !C_KEYWORDS.contains(&&c["name"]) {
+                    pre_defined.insert(c["name"].to_string(), ());
+                }
+            }
+            for c in pre_decl.captures_iter(pre) {
+                if !C_KEYWORDS.contains(&&c["name"]) {
+                    pre_declared.insert(c["name"].to_string(), ());
+                }
+            }
+        }
+
+        // One edge per distinct C.<name> call site (first occurrence's line).
+        let mut seen: BTreeMap<String, i64> = BTreeMap::new();
+        for caps in c_call.captures_iter(file.content) {
+            let name = caps["name"].to_string();
+            let line = line_of(file.content, caps.get(0).unwrap().start());
+            seen.entry(name).or_insert(line);
+        }
+        for (name, line) in seen {
+            let project_defs: usize = project_c
+                .get(&name)
+                .map(|v| v.iter().filter(|s| s.is_definition).count())
+                .unwrap_or(0);
+            let defined = pre_defined.contains_key(&name) || project_defs >= 1;
+            let declared = pre_declared.contains_key(&name)
+                || project_c.get(&name).is_some_and(|v| !v.is_empty());
+            let ambiguous = project_defs > 1
+                || (project_defs == 1 && pre_defined.contains_key(&name));
+            let (state, detail, confidence, target_path, target_lang, target_symbol) = if ambiguous {
+                (
+                    STATE_AMBIGUOUS,
+                    Some("defined in more than one place (preamble and/or C files)".to_string()),
+                    0.4,
+                    None,
+                    None,
+                    Some(name.clone()),
+                )
+            } else if defined {
+                let target = project_c
+                    .get(&name)
+                    .and_then(|v| v.iter().find(|s| s.is_definition))
+                    .map(|s| (s.relative_path.clone(), s.language.clone()));
+                (
+                    STATE_RESOLVED,
+                    None,
+                    0.7,
+                    target.as_ref().map(|t| t.0.clone()),
+                    Some(target.map(|t| t.1).unwrap_or_else(|| "C".to_string())),
+                    Some(name.clone()),
+                )
+            } else if declared {
+                (
+                    STATE_CANDIDATE,
+                    Some("declared but not defined in-project".to_string()),
+                    0.3,
+                    None,
+                    Some("C".to_string()),
+                    Some(name.clone()),
+                )
+            } else {
+                (
+                    STATE_UNRESOLVED,
+                    Some("no C definition or declaration found in-project or preamble".to_string()),
+                    0.0,
+                    None,
+                    None,
+                    None,
+                )
+            };
+            edges.push(CrossLanguageEdge {
+                source_relative_path: file.relative_path.to_string(),
+                source_language: "Go".to_string(),
+                source_symbol: Some(name.clone()),
+                source_start_line: Some(line),
+                source_content_hash: file.content_hash.to_string(),
+                target_relative_path: target_path,
+                target_language: target_lang,
+                target_symbol,
+                boundary_type: "go_cgo".to_string(),
+                trust_boundary: "managed_to_native".to_string(),
+                resolution_state: state.to_string(),
+                resolution_detail: detail,
+                confidence,
+                evidence: format!("Go CGo call `C.{name}(…)`"),
+            });
+        }
+    }
+    edges.sort_by(|a, b| {
+        (&a.source_relative_path, a.source_start_line, &a.source_symbol).cmp(&(
+            &b.source_relative_path,
+            b.source_start_line,
+            &b.source_symbol,
+        ))
+    });
+    edges
+}
+
 /// Run every cross-language adapter over the corpus and return all edges.
 pub fn analyze(files: &[SourceFile]) -> Vec<CrossLanguageEdge> {
     let mut edges = analyze_rust_c_ffi(files);
     edges.extend(analyze_python_native(files));
+    edges.extend(analyze_go_cgo(files));
     edges
 }
 
@@ -530,6 +659,44 @@ handle = ffi.dlopen("libz")
         // A bare system library has no in-project target path.
         let system = edges.iter().find(|e| e.source_symbol.as_deref() == Some("libz")).unwrap();
         assert!(system.target_relative_path.is_none());
+    }
+
+    #[test]
+    fn go_cgo_calls_resolve_against_preamble_with_explicit_states() {
+        let go = r#"
+package main
+
+/*
+int add(int a, int b) { return a + b; }
+extern int external_sym(int x);
+*/
+import "C"
+
+func main() {
+    _ = C.add(1, 2)
+    _ = C.external_sym(3)
+    _ = C.undefined_sym(4)
+}
+"#;
+        let edges = analyze_go_cgo(&[file("main.go", "Go", go)]);
+        let state = |name: &str| {
+            edges
+                .iter()
+                .find(|e| e.source_symbol.as_deref() == Some(name))
+                .map(|e| e.resolution_state.as_str())
+        };
+        assert_eq!(state("add"), Some(STATE_RESOLVED), "defined in the CGo preamble");
+        assert_eq!(state("external_sym"), Some(STATE_CANDIDATE), "declared, not defined");
+        assert_eq!(state("undefined_sym"), Some(STATE_UNRESOLVED));
+        let undef = edges.iter().find(|e| e.source_symbol.as_deref() == Some("undefined_sym")).unwrap();
+        assert!(undef.target_symbol.is_none(), "unresolved target never invented");
+        assert!(edges.iter().all(|e| e.boundary_type == "go_cgo"));
+    }
+
+    #[test]
+    fn non_cgo_go_file_produces_no_edges() {
+        let go = "package main\nfunc main() { println(\"hi\") }\n";
+        assert!(analyze_go_cgo(&[file("main.go", "Go", go)]).is_empty());
     }
 
     #[test]
