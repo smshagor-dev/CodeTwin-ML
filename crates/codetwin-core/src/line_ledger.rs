@@ -61,13 +61,6 @@ impl RunLineCoverage {
     }
 }
 
-fn analyzed_from_ledger(ledger: &LineLedger) -> u32 {
-    // Lines that received real inspection at some tier. Today the lexical pass
-    // emits `lexically_analyzed`; native/structural passes will add their own
-    // analyzed dispositions, which this sums as they are introduced.
-    ledger.lexically_analyzed
-}
-
 /// Record (or replace) the per-line ledger for one file in one run. Returns the
 /// number of interval rows written.
 pub fn record_file_ledger(
@@ -119,12 +112,8 @@ pub fn record_file_ledger(
         written += 1;
     }
 
-    let accounted = ledger.blank
-        + ledger.comment
-        + ledger.lexically_analyzed
-        + ledger.not_applicable
-        + ledger.blocked;
-    let analyzed = analyzed_from_ledger(ledger);
+    let accounted = ledger.accounted();
+    let analyzed = ledger.analyzed();
     let file_roll_id = format!("{}:{}", ctx.run_id, ctx.file_id);
     transaction.execute(
         "INSERT INTO source_line_ledger_file (\

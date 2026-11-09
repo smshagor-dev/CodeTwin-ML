@@ -36,6 +36,14 @@ pub enum LineDisposition {
     Comment,
     /// A code line the lexical probes were actually run against.
     LexicallyAnalyzed,
+    /// A code line inspected structurally (e.g. a native tree-sitter parse that
+    /// extracted symbols/imports/routes but not full data-flow).
+    StructurallyAnalyzed,
+    /// A code line inspected with data-flow / semantic analysis.
+    SemanticallyAnalyzed,
+    /// A code line in a file that parsed only partially (parse errors), so its
+    /// analysis is incomplete but it was not skipped.
+    PartiallyAnalyzed,
     /// Recognised text, but the lexical pass does not apply (reason recorded).
     NotApplicable,
     /// Could not inspect (binary / unresolved tier). Reason recorded.
@@ -48,9 +56,23 @@ impl LineDisposition {
             LineDisposition::Blank => "blank",
             LineDisposition::Comment => "comment",
             LineDisposition::LexicallyAnalyzed => "lexically_analyzed",
+            LineDisposition::StructurallyAnalyzed => "structurally_analyzed",
+            LineDisposition::SemanticallyAnalyzed => "semantically_analyzed",
+            LineDisposition::PartiallyAnalyzed => "partially_analyzed",
             LineDisposition::NotApplicable => "not_applicable",
             LineDisposition::Blocked => "blocked",
         }
+    }
+
+    /// True for dispositions that represent some real inspection of a code line.
+    pub fn is_analyzed(self) -> bool {
+        matches!(
+            self,
+            LineDisposition::LexicallyAnalyzed
+                | LineDisposition::StructurallyAnalyzed
+                | LineDisposition::SemanticallyAnalyzed
+                | LineDisposition::PartiallyAnalyzed
+        )
     }
 }
 
@@ -70,16 +92,45 @@ pub struct LineLedger {
     pub blank: u32,
     pub comment: u32,
     pub lexically_analyzed: u32,
+    pub structurally_analyzed: u32,
+    pub semantically_analyzed: u32,
+    pub partially_analyzed: u32,
     pub not_applicable: u32,
     pub blocked: u32,
     pub runs: Vec<LineRun>,
 }
 
 impl LineLedger {
+    /// Total code lines that received some real inspection at any tier.
+    pub fn analyzed(&self) -> u32 {
+        self.lexically_analyzed
+            + self.structurally_analyzed
+            + self.semantically_analyzed
+            + self.partially_analyzed
+    }
+
+    /// Sum of every disposition — must equal `total_lines`.
+    pub fn accounted(&self) -> u32 {
+        self.blank + self.comment + self.analyzed() + self.not_applicable + self.blocked
+    }
+
     /// Every line is accounted for exactly once iff this holds.
     pub fn is_fully_accounted(&self) -> bool {
-        self.blank + self.comment + self.lexically_analyzed + self.not_applicable + self.blocked
-            == self.total_lines
+        self.accounted() == self.total_lines
+    }
+
+    /// Increment the count for one disposition.
+    fn tally(&mut self, disposition: LineDisposition) {
+        match disposition {
+            LineDisposition::Blank => self.blank += 1,
+            LineDisposition::Comment => self.comment += 1,
+            LineDisposition::LexicallyAnalyzed => self.lexically_analyzed += 1,
+            LineDisposition::StructurallyAnalyzed => self.structurally_analyzed += 1,
+            LineDisposition::SemanticallyAnalyzed => self.semantically_analyzed += 1,
+            LineDisposition::PartiallyAnalyzed => self.partially_analyzed += 1,
+            LineDisposition::NotApplicable => self.not_applicable += 1,
+            LineDisposition::Blocked => self.blocked += 1,
+        }
     }
 }
 
@@ -395,13 +446,7 @@ pub fn scan_lexical(source: &str, detection: &Detection) -> LexicalScanResult {
         let (disposition, next_in_block, code) = classify_line(raw_line, &m, in_block);
         in_block = next_in_block;
 
-        match disposition {
-            LineDisposition::Blank => ledger.blank += 1,
-            LineDisposition::Comment => ledger.comment += 1,
-            LineDisposition::LexicallyAnalyzed => ledger.lexically_analyzed += 1,
-            LineDisposition::NotApplicable => ledger.not_applicable += 1,
-            LineDisposition::Blocked => ledger.blocked += 1,
-        }
+        ledger.tally(disposition);
         push_run(&mut ledger.runs, line_no, disposition);
 
         // Only probe actual code fragments.
@@ -428,6 +473,55 @@ pub fn scan_lexical(source: &str, detection: &Detection) -> LexicalScanResult {
         findings,
         ledger,
     }
+}
+
+/// Classify every line of a text file into a coverage ledger **without** running
+/// security probes. Code lines receive the caller-supplied `analyzed`
+/// disposition (e.g. `StructurallyAnalyzed` for a native tree-sitter parse, or
+/// `PartiallyAnalyzed` for a file that parsed with errors). Used by the indexer
+/// to give natively-parsed files a per-line ledger, so every in-scope line is
+/// accounted for regardless of which analyzer tier ran.
+pub fn classify_lines(
+    source: &str,
+    comment_style: CommentStyle,
+    is_binary: bool,
+    analyzed: LineDisposition,
+) -> LineLedger {
+    if is_binary {
+        let total = source.lines().count() as u32;
+        let mut ledger = LineLedger {
+            total_lines: total,
+            blocked: total,
+            ..Default::default()
+        };
+        if total > 0 {
+            ledger.runs.push(LineRun {
+                start: 1,
+                end: total,
+                disposition: LineDisposition::Blocked,
+            });
+        }
+        return ledger;
+    }
+
+    let m = markers(comment_style);
+    let mut ledger = LineLedger::default();
+    let mut in_block = false;
+    for (idx, raw_line) in source.lines().enumerate() {
+        let line_no = (idx + 1) as u32;
+        ledger.total_lines = line_no;
+        let (classified, next_in_block, _code) = classify_line(raw_line, &m, in_block);
+        in_block = next_in_block;
+        // Remap a "code" line to the analyzer tier that actually ran over it.
+        let disposition = if classified == LineDisposition::LexicallyAnalyzed {
+            analyzed
+        } else {
+            classified
+        };
+        ledger.tally(disposition);
+        push_run(&mut ledger.runs, line_no, disposition);
+    }
+    ledger
 }
 
 #[cfg(test)]

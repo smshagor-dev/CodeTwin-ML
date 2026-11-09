@@ -225,7 +225,7 @@ impl<'a> ProjectIndexService<'a> {
                 // per-line coverage ledger via the lexical fallback so no
                 // in-scope source line is left unaccounted. Runs in its own
                 // transactions after the index commit (never nested).
-                record_unparsed_coverage(self.database.connection(), &project, &run_id, &result);
+                record_coverage_ledger(self.database.connection(), &project, &run_id, &result);
                 Ok(summary)
             }
             Err(error) => {
@@ -433,22 +433,65 @@ fn persist_index_result(
 /// than loading an arbitrarily large asset.
 const MAX_LEXICAL_FALLBACK_BYTES: u64 = 2_000_000;
 
-/// For every file inventoried without a native parser, run the lexical fallback
-/// and persist its per-line coverage ledger. Best-effort and side-effect-only:
-/// a single file failing to read or record never fails the index, but the
-/// missing ledger is then simply reflected as lower line-coverage, never as a
-/// false "complete".
-fn record_unparsed_coverage(
+/// Persist a per-line coverage ledger for every in-scope file in the run:
+/// natively-parsed files are classified at the structural tier (or partial, if
+/// they parsed with errors), and files without a native parser are run through
+/// the lexical fallback. Best-effort and side-effect-only: a single file
+/// failing to read or record never fails the index, but the missing ledger is
+/// then simply reflected as lower line-coverage, never as a false "complete".
+fn record_coverage_ledger(
     connection: &Connection,
     project: &ProjectRecord,
     run_id: &str,
     result: &IndexResult,
 ) {
-    if result.inventoried_unparsed.is_empty() {
-        return;
-    }
     let case_insensitive = is_windows_path_identity(&project.path_identity);
     let root = Path::new(&project.root_path);
+
+    // Natively-parsed files: give each a per-line ledger at the structural tier
+    // (tree-sitter extracted symbols/imports/routes) or the partial tier if the
+    // parse reported errors. Content hash is reused from the index (no re-hash).
+    for indexed in &result.indexed_files {
+        let Some(identity) = normalize_relative_path(&indexed.relative_path, case_insensitive)
+        else {
+            continue;
+        };
+        let full_path = root.join(&indexed.relative_path);
+        match fs::metadata(&full_path) {
+            Ok(metadata) if metadata.len() > MAX_LEXICAL_FALLBACK_BYTES => continue,
+            Ok(_) => {}
+            Err(_) => continue,
+        }
+        let Ok(source) = fs::read_to_string(&full_path) else {
+            continue;
+        };
+        let detection = crate::language_registry::detect_by_path(&indexed.relative_path);
+        let analyzed = if indexed.parse_state == source_indexer::ParseState::ParsedWithErrors {
+            crate::lexical_scan::LineDisposition::PartiallyAnalyzed
+        } else {
+            crate::lexical_scan::LineDisposition::StructurallyAnalyzed
+        };
+        let ledger = crate::lexical_scan::classify_lines(
+            &source,
+            detection.comment_style,
+            false,
+            analyzed,
+        );
+        let context = crate::line_ledger::LedgerContext {
+            project_id: project.id.clone(),
+            run_id: run_id.to_string(),
+            file_id: file_id(&project.id, &identity),
+            relative_path: indexed.relative_path.clone(),
+            content_hash: indexed.content_hash.clone(),
+            language: indexed.language.clone(),
+            analysis_tier: detection.tier,
+            analyzer_id: "source_indexer".to_string(),
+            analyzer_version: source_indexer::INDEXER_VERSION.to_string(),
+        };
+        let _ = crate::line_ledger::record_file_ledger(connection, &context, &ledger);
+    }
+
+    // Files with no native parser: inspect with the lexical fallback.
     for entry in &result.inventoried_unparsed {
         let Some(identity) = normalize_relative_path(&entry.relative_path, case_insensitive) else {
             continue;
@@ -1981,6 +2024,42 @@ mod tests {
         assert!(coverage.is_fully_accounted(), "every line accounted once");
         assert!(coverage.analyzed_lines >= 1, "code lines lexically analyzed");
         assert!(coverage.comment_lines >= 1, "comment line accounted");
+    }
+
+    #[test]
+    fn native_files_get_structural_line_ledger() {
+        let repository = tempdir().expect("repository");
+        fs::write(
+            repository.path().join("app.ts"),
+            "export const x = 1;\n// note\n\nexport function f() { return x; }\n",
+        )
+        .expect("ts");
+        let database = Database::open_in_memory().expect("database");
+        let summary = ProjectIndexService::new(&database)
+            .index_project(repository.path())
+            .expect("index");
+
+        // The natively-parsed TS file's code lines are recorded at the
+        // structural tier (tree-sitter extracted symbols), not lexical.
+        let structural: i64 = database
+            .connection()
+            .query_row(
+                "SELECT COALESCE(SUM(line_count), 0) FROM source_line_ledger \
+                 WHERE project_id = ?1 AND run_id = ?2 AND disposition = 'structurally_analyzed'",
+                rusqlite::params![summary.project_id, summary.run_id],
+                |row| row.get(0),
+            )
+            .expect("structural lines");
+        assert!(structural >= 1, "native code lines should be structurally analyzed");
+
+        let coverage = crate::line_ledger::coverage_for_run(
+            database.connection(),
+            &summary.project_id,
+            &summary.run_id,
+        )
+        .expect("coverage");
+        assert!(coverage.is_fully_accounted(), "every native line accounted");
+        assert!(coverage.analyzed_lines >= 1);
     }
 
     #[test]
