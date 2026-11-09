@@ -121,7 +121,7 @@ Verified by:
 |---|---|---|
 | P0 #2 persisted per-line ledger (DB) | ✅ Verified | Migration 0060 + `line_ledger` service + populated during real indexing (see above). |
 | Per-line ledger for **native** files | ✅ Verified | `record_coverage_ledger` now ledgers natively-parsed files at the `structurally_analyzed` tier (or `partially_analyzed` if parsed-with-errors), alongside the lexical pass for unparsed files. Test `native_files_get_structural_line_ledger`. Every in-scope text file now has a persisted per-line disposition. |
-| Lexical findings in reports/UI | 🔴 Not started | `lexical_scan` produces CWE findings; they are not yet inserted into the findings store / SARIF / desktop UI. |
+| Lexical findings in reports/UI (P0.3) | ✅ Verified | `lexical_findings::persist_lexical_findings` writes lexical leads into the existing `findings`+`finding_evidence` tables (stable fingerprint, dedup on rescan, CWE + source path/line, confidence 0.3 = potential). `list_findings` broadened to `analyzer_key IN ('appsec','lexical_scan')`, so they surface in the security list, the assessment stream (terminal + SARIF/HTML export), and the AI agent `findings` tool. Test `lexical_finding_in_unsupported_file_reaches_findings_db`. |
 | P0 #1 native parsers for new languages | 🔴 Not started | New languages are at `Lexical` tier; no new tree-sitter grammars added. Tier labels are honest about this. |
 | `project-discovery` detection | 🔴 Not started | Still 9-language (leaf crate; cannot depend on `codetwin-core`). Needs the registry extracted to a shared leaf crate. |
 | P1 live file/line progress (§12) | 🔴 Not started | `assessment_stream.rs` still lacks current_file/line/function fields. |
@@ -158,3 +158,32 @@ Not yet run on this branch: full **workspace** `cargo test` / clippy (all 19
 crates), Tauri desktop **production build** (`tauri build`), frontend `tsc` +
 vitest, and the Linux target. CI is reported as billing-blocked, so those
 remain to validate before merge.
+
+---
+
+## Continuation handoff (next session)
+
+State as of this commit: P0.1, P0.2, and **P0.3** are implemented and verified
+(379 `codetwin-core` tests pass; clippy `-D warnings` clean on `codetwin-core`
+and `source-indexer`; `cargo check -p codetwin-desktop` compiles). PR #393,
+branch `universal-platform-gaps`, base `scan-report-exports`.
+
+**Next: P0.4 — shared language-registry leaf crate.** Precise plan:
+1. Create `crates/codetwin-lang` (leaf, deps: `serde`, `regex` only) and move
+   `language_registry.rs` into it as `src/registry.rs` (it is already pure — no
+   DB, no I/O). Keep `lexical_scan.rs` and `lexical_findings.rs` in
+   `codetwin-core` (they stay DB-adjacent).
+2. In `codetwin-core/src/lib.rs`, replace `pub mod language_registry;` with
+   `pub use codetwin_lang::registry as language_registry;` so the ~5 existing
+   `crate::language_registry::*` references keep compiling.
+3. Add `codetwin-lang` to the workspace members and as a dependency of
+   `codetwin-core`, `source-indexer`, and `project-discovery`.
+4. Replace `project-discovery/src/lib.rs::detect_language` (the 9-language
+   `match` with `_ => return`) with `codetwin_lang::registry::detect_by_path`,
+   recording **every** file's language (including `Unknown`) in the profile.
+5. Tests: `project-discovery` detects mixed/unknown languages; no file dropped.
+
+Then P0.5 (agent/dataset wiring — note `agent_tools` already sees lexical
+findings via `list_findings`), P0.6 (real native analyzers for more languages),
+P0.7/P0.8 (mixed-language acceptance fixture + failure/cancellation coverage),
+then P1 (live progress + seven coverage metrics) and P2.
