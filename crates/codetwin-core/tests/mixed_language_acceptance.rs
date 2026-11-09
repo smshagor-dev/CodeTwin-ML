@@ -137,6 +137,46 @@ fn mixed_language_project_full_chain_acceptance() {
 }
 
 #[test]
+fn parse_errors_produce_partial_disposition_not_silent_skip() {
+    let dir = tempdir().expect("tempdir");
+    // Syntactically broken C: the native parser recovers with error nodes, so the
+    // file parses "with errors" rather than cleanly.
+    fs::write(
+        dir.path().join("broken.c"),
+        "int main( { ) return ;;; } garbage %%% (((\n",
+    )
+    .unwrap();
+
+    let db = Database::open_in_memory().expect("db");
+    let summary = ProjectIndexService::new(&db)
+        .index_project(dir.path())
+        .expect("index");
+
+    // The file is still inventoried and every line accounted for (not dropped).
+    let coverage =
+        line_ledger::coverage_for_run(db.connection(), &summary.project_id, &summary.run_id)
+            .expect("coverage");
+    assert!(coverage.is_fully_accounted());
+    assert!(coverage.files >= 1);
+
+    // Its code lines are recorded as partially_analyzed (parse errors), never as
+    // semantically/structurally verified.
+    let partial: i64 = db
+        .connection()
+        .query_row(
+            "SELECT COALESCE(SUM(line_count), 0) FROM source_line_ledger \
+             WHERE project_id = ?1 AND run_id = ?2 AND disposition = 'partially_analyzed'",
+            [&summary.project_id, &summary.run_id],
+            |row| row.get(0),
+        )
+        .expect("partial query");
+    assert!(
+        partial >= 1,
+        "parse-error file's code lines must be partially_analyzed, not dropped or over-claimed"
+    );
+}
+
+#[test]
 fn cancelled_scan_never_reports_completed() {
     let dir = tempdir().expect("tempdir");
     fs::write(dir.path().join("a.ts"), "export const x = 1;\n").unwrap();
