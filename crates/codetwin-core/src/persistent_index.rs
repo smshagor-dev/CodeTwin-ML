@@ -2226,11 +2226,14 @@ fn record_route_snapshot(
             |row| row.get(0),
         )?;
         // Classify against the most recent EARLIER snapshot membership.
+        // Order by rowid (monotonic insertion order), not created_at: snapshot
+        // rows for successive runs can share a second-resolution timestamp, and
+        // the IMMEDIATE prior membership is the one most recently inserted.
         let prior_hash: Option<String> = connection
             .query_row(
                 "SELECT source_content_hash FROM route_snapshot_members \
                  WHERE source_route_id = ?1 AND run_id != ?2 \
-                 ORDER BY created_at DESC, run_id DESC LIMIT 1",
+                 ORDER BY rowid DESC LIMIT 1",
                 params![route_id, run_id],
                 |row| row.get(0),
             )
