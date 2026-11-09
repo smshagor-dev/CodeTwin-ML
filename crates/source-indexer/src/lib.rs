@@ -147,6 +147,13 @@ pub struct IndexResult {
     pub indexed_files: Vec<IndexedFile>,
     pub unchanged_files: Vec<String>,
     pub skipped_files: Vec<SkippedFile>,
+    /// Files present in scope that have no native (tree-sitter) parser. These
+    /// are **not** silently dropped: they are inventoried here so they remain
+    /// visible to the coverage manifest and can be routed to the lexical or
+    /// structural fallback. The `reason` records the detected extension; the
+    /// richer language/tier classification is applied downstream by the
+    /// language analyzer registry.
+    pub inventoried_unparsed: Vec<SkippedFile>,
 }
 
 impl IndexResult {
@@ -262,6 +269,19 @@ fn index_project_with_limits_and_cancel(
         }
         let path = entry.path();
         let Some(spec) = language_spec(path) else {
+            // No native parser for this file. Do NOT silently drop it: record
+            // it in the inventory so it stays visible to the coverage manifest
+            // and can be routed to the lexical/structural fallback downstream.
+            let relative_path = normalized_relative_path(root, path);
+            let ext = path
+                .extension()
+                .and_then(|value| value.to_str())
+                .map(|value| value.to_ascii_lowercase())
+                .unwrap_or_else(|| "none".to_string());
+            result.inventoried_unparsed.push(SkippedFile {
+                relative_path,
+                reason: format!("no_native_parser:ext={ext}"),
+            });
             continue;
         };
         source_files_seen = source_files_seen.saturating_add(1);
@@ -348,6 +368,9 @@ fn index_project_with_limits_and_cancel(
     result.unchanged_files.sort();
     result
         .skipped_files
+        .sort_by(|left, right| left.relative_path.cmp(&right.relative_path));
+    result
+        .inventoried_unparsed
         .sort_by(|left, right| left.relative_path.cmp(&right.relative_path));
     Ok(result)
 }
@@ -884,6 +907,36 @@ export const exportedArrow = async () => 3;
         let second = index_project(dir.path(), &known).expect("second index");
         assert!(second.indexed_files.is_empty());
         assert_eq!(second.unchanged_files, vec!["sample.ts"]);
+    }
+
+    #[test]
+    fn inventories_unsupported_language_files_instead_of_dropping() {
+        let dir = tempdir().expect("tempdir");
+        // One natively parsed file and three with no tree-sitter grammar.
+        fs::write(dir.path().join("app.ts"), "export const x = 1;").expect("ts");
+        fs::write(dir.path().join("model.rb"), "class Account; end").expect("rb");
+        fs::write(dir.path().join("Token.sol"), "contract Token {}").expect("sol");
+        fs::write(dir.path().join("notes.txt"), "plain text").expect("txt");
+
+        let result = index_project(dir.path(), &BTreeMap::new()).expect("index");
+
+        // The native file is parsed as before.
+        assert_eq!(result.indexed_files.len(), 1);
+        assert_eq!(result.indexed_files[0].relative_path, "app.ts");
+
+        // The three unsupported files are inventoried, not silently dropped,
+        // and are kept distinct from real skips (parse errors, too-large).
+        let paths: Vec<&str> = result
+            .inventoried_unparsed
+            .iter()
+            .map(|entry| entry.relative_path.as_str())
+            .collect();
+        assert_eq!(paths, vec!["Token.sol", "model.rb", "notes.txt"]);
+        assert!(result
+            .inventoried_unparsed
+            .iter()
+            .any(|entry| entry.reason == "no_native_parser:ext=sol"));
+        assert!(result.skipped_files.is_empty());
     }
 
     #[test]

@@ -328,7 +328,8 @@ fn persist_index_result(
     let mut delta = IndexDelta {
         files_scanned: result.indexed_files.len()
             + result.unchanged_files.len()
-            + result.skipped_files.len(),
+            + result.skipped_files.len()
+            + result.inventoried_unparsed.len(),
         files_unchanged: result.unchanged_files.len(),
         parse_errors: result.parse_error_count(),
         skipped_files: result.skipped_files.len(),
