@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { EMPTY_FILTER, matches, maxSeq, mergeItems, toLogLine, type FindingCard, type StreamEvent } from "./assessmentApi";
+import { EMPTY_FILTER, formatCoverageValue, matches, maxSeq, mergeItems, toLogLine, type CoverageValue, type FindingCard, type StreamEvent } from "./assessmentApi";
 
 function ev(seq: number, extra: Partial<StreamEvent> = {}): StreamEvent {
   return {
@@ -75,5 +75,22 @@ describe("assessment stream filtering", () => {
   it("renders plain log lines for copy and export", () => {
     expect(toLogLine(card(4, "x", { severity: "critical" }))).toContain("[CRITICAL/Potential]");
     expect(toLogLine(ev(1, { stage: "OK", agent: "qa", duration_ms: 1500 }))).toMatch(/\[OK\] \[qa\] event 1 \(1\.5 s\)$/);
+  });
+});
+
+describe("coverage value rendering", () => {
+  it("renders a ratio with its percentage", () => {
+    const v: CoverageValue = { state: "ratio", numerator: 3, denominator: 4, percentage: 75 };
+    expect(formatCoverageValue(v)).toBe("3/4 (75.0%)");
+  });
+  it("renders a count-only value with no fabricated denominator", () => {
+    const v: CoverageValue = { state: "count_only", numerator: 5 };
+    expect(formatCoverageValue(v)).toBe("5 (count; denominator unknown)");
+  });
+  it("renders an unmeasured dimension with its reason, never 0% or 100%", () => {
+    const v: CoverageValue = { state: "unmeasured", reason: "data-flow not tracked" };
+    const text = formatCoverageValue(v);
+    expect(text).toBe("Unmeasured — data-flow not tracked");
+    expect(text).not.toContain("%");
   });
 });

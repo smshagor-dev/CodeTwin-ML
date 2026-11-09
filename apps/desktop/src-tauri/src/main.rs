@@ -271,6 +271,21 @@ async fn run_assessment_job(
     .map_err(|e| e.to_string())?
 }
 
+/// The persisted, immutable coverage snapshot for one assessment job (its seven
+/// run-scoped metrics plus the identities they were computed from), or `None`
+/// when the job has no snapshot. Read from the store, never recomputed, so a
+/// historical assessment shows exactly its own coverage.
+#[tauri::command]
+fn assessment_coverage_snapshot(
+    job_id: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<Option<codetwin_core::coverage_snapshot::StoredCoverageSnapshot>, String> {
+    with_database(&state, |database| {
+        codetwin_core::coverage_snapshot::load_for_assessment(database.connection(), &job_id)
+            .map_err(|e| e.to_string())
+    })
+}
+
 fn with_database<T>(
     state: &tauri::State<'_, AppState>,
     operation: impl FnOnce(&Database) -> Result<T, String>,
@@ -1143,6 +1158,7 @@ fn main() {
             list_assessment_jobs,
             cancel_assessment_job,
             run_assessment_job,
+            assessment_coverage_snapshot,
             create_native_agent_review,
             create_native_task_review,
             go_security_engine_readiness,

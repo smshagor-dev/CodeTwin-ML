@@ -9,11 +9,12 @@
 
 use crate::coverage_metrics::{self, CoverageMetrics};
 use rusqlite::{params, Connection, OptionalExtension};
+use serde::Serialize;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// A coverage snapshot as stored — the metrics plus the identities they were
 /// computed from.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize)]
 pub struct StoredCoverageSnapshot {
     pub id: String,
     pub project_id: String,

@@ -2131,3 +2131,12 @@ html[data-theme="system"] .ws-security-fix-warning {
 .ws-git-commit-fields { display: grid; gap: 0.75rem; margin-block: 1rem; }
 .ws-git-commit-fields label { display: grid; gap: 0.4rem; min-width: 0; }
 .ws-git-commit-fields input, .ws-git-commit-fields textarea { width: 100%; min-width: 0; box-sizing: border-box; }
+
+/* Coverage panel — the seven immutable coverage dimensions per assessment. */
+.ws-cov-table { width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 13px; }
+.ws-cov-table th, .ws-cov-table td { border: 1px solid var(--ws-line, #2a3340); padding: 6px 8px; text-align: left; vertical-align: top; }
+.ws-cov-table th { color: var(--ws-muted, #8a97a6); font-weight: 600; }
+.ws-cov-value { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.ws-cov-notes { color: var(--ws-muted, #8a97a6); font-size: 11px; margin-top: 2px; }
+.ws-cov-unmeasured .ws-cov-value { color: var(--ws-muted, #8a97a6); font-style: italic; }
+.ws-cov-ratio .ws-cov-value { color: var(--ws-fg, #dce3ea); }
