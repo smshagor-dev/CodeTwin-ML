@@ -120,7 +120,7 @@ Verified by:
 | Item | Status | Note |
 |---|---|---|
 | P0 #2 persisted per-line ledger (DB) | ✅ Verified | Migration 0060 + `line_ledger` service + populated during real indexing (see above). |
-| Per-line ledger for **native** files | 🟡 Partial | The ledger is populated for unparsed (lexical-tier) files today. Native-parsed files (TS/JS/Py/Rust/Go/C/C++/Java/PHP) get symbol/route analysis but not yet a per-line disposition row — a follow-up. |
+| Per-line ledger for **native** files | ✅ Verified | `record_coverage_ledger` now ledgers natively-parsed files at the `structurally_analyzed` tier (or `partially_analyzed` if parsed-with-errors), alongside the lexical pass for unparsed files. Test `native_files_get_structural_line_ledger`. Every in-scope text file now has a persisted per-line disposition. |
 | Lexical findings in reports/UI | 🔴 Not started | `lexical_scan` produces CWE findings; they are not yet inserted into the findings store / SARIF / desktop UI. |
 | P0 #1 native parsers for new languages | 🔴 Not started | New languages are at `Lexical` tier; no new tree-sitter grammars added. Tier labels are honest about this. |
 | `project-discovery` detection | 🔴 Not started | Still 9-language (leaf crate; cannot depend on `codetwin-core`). Needs the registry extracted to a shared leaf crate. |
