@@ -219,7 +219,15 @@ impl<'a> ProjectIndexService<'a> {
             &result,
             started,
         ) {
-            Ok(summary) => Ok(summary),
+            Ok(summary) => {
+                // Post-commit coverage pass: every file with no native parser
+                // was inventoried (not dropped); now give each one a persisted
+                // per-line coverage ledger via the lexical fallback so no
+                // in-scope source line is left unaccounted. Runs in its own
+                // transactions after the index commit (never nested).
+                record_unparsed_coverage(self.database.connection(), &project, &run_id, &result);
+                Ok(summary)
+            }
             Err(error) => {
                 let _ = mark_run_failed(
                     self.database.connection(),
@@ -417,6 +425,62 @@ fn persist_index_result(
         graph_edge_count: graph.edge_count,
         duration_ms,
     })
+}
+
+/// Maximum size of an unparsed file the lexical fallback will read into memory.
+/// Larger files remain inventoried (counted in `files_scanned`) but are not
+/// given a per-line ledger — a measurable, honest coverage limitation rather
+/// than loading an arbitrarily large asset.
+const MAX_LEXICAL_FALLBACK_BYTES: u64 = 2_000_000;
+
+/// For every file inventoried without a native parser, run the lexical fallback
+/// and persist its per-line coverage ledger. Best-effort and side-effect-only:
+/// a single file failing to read or record never fails the index, but the
+/// missing ledger is then simply reflected as lower line-coverage, never as a
+/// false "complete".
+fn record_unparsed_coverage(
+    connection: &Connection,
+    project: &ProjectRecord,
+    run_id: &str,
+    result: &IndexResult,
+) {
+    if result.inventoried_unparsed.is_empty() {
+        return;
+    }
+    let case_insensitive = is_windows_path_identity(&project.path_identity);
+    let root = Path::new(&project.root_path);
+    for entry in &result.inventoried_unparsed {
+        let Some(identity) = normalize_relative_path(&entry.relative_path, case_insensitive) else {
+            continue;
+        };
+        let full_path = root.join(&entry.relative_path);
+        match fs::metadata(&full_path) {
+            Ok(metadata) if metadata.len() > MAX_LEXICAL_FALLBACK_BYTES => continue,
+            Ok(_) => {}
+            Err(_) => continue,
+        }
+        let bytes = match fs::read(&full_path) {
+            Ok(bytes) => bytes,
+            Err(_) => continue,
+        };
+        let head_len = bytes.len().min(512);
+        let detection = crate::language_registry::detect(&entry.relative_path, &bytes[..head_len]);
+        let content_hash = crate::collaboration::sha256_hex(&bytes);
+        let source = String::from_utf8_lossy(&bytes);
+        let scan = crate::lexical_scan::scan_lexical(&source, &detection);
+        let context = crate::line_ledger::LedgerContext {
+            project_id: project.id.clone(),
+            run_id: run_id.to_string(),
+            file_id: file_id(&project.id, &identity),
+            relative_path: entry.relative_path.clone(),
+            content_hash,
+            language: detection.language.clone(),
+            analysis_tier: detection.tier,
+            analyzer_id: "lexical_scan".to_string(),
+            analyzer_version: env!("CARGO_PKG_VERSION").to_string(),
+        };
+        let _ = crate::line_ledger::record_file_ledger(connection, &context, &scan.ledger);
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -1888,6 +1952,35 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM projects", [], |row| row.get(0))
             .expect("project count");
         assert_eq!(count, 1);
+    }
+
+    #[test]
+    fn index_records_line_ledger_for_unparsed_files() {
+        let repository = tempdir().expect("repository");
+        fs::write(repository.path().join("app.ts"), "export const x = 1;").expect("ts");
+        fs::write(
+            repository.path().join("model.rb"),
+            "class Account\n\n  # note\n  def charge; system(\"x\"); end\nend\n",
+        )
+        .expect("rb");
+        let database = Database::open_in_memory().expect("database");
+        let summary = ProjectIndexService::new(&database)
+            .index_project(repository.path())
+            .expect("index");
+
+        // The Ruby file has no native parser but must still be line-accounted
+        // via the lexical fallback, persisted to the coverage ledger.
+        let coverage = crate::line_ledger::coverage_for_run(
+            database.connection(),
+            &summary.project_id,
+            &summary.run_id,
+        )
+        .expect("coverage");
+        assert!(coverage.files >= 1, "unparsed files should have a ledger");
+        assert!(coverage.total_lines >= 5, "ruby file lines accounted");
+        assert!(coverage.is_fully_accounted(), "every line accounted once");
+        assert!(coverage.analyzed_lines >= 1, "code lines lexically analyzed");
+        assert!(coverage.comment_lines >= 1, "comment line accounted");
     }
 
     #[test]
