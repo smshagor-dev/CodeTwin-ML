@@ -134,8 +134,47 @@ pub fn load_for_assessment(
         .optional()
 }
 
+/// The snapshot computed against a specific index run, but ONLY when the
+/// association is unambiguous (exactly one snapshot pins that index run). Returns
+/// `None` when there is no snapshot for the run or when several assessments share
+/// the index run (so no single snapshot can be attributed to it). This is a
+/// verified run→snapshot link — it never substitutes an unrelated snapshot.
+pub fn load_unique_for_index_run(
+    connection: &Connection,
+    index_run_id: &str,
+) -> Result<Option<StoredCoverageSnapshot>, rusqlite::Error> {
+    let count: i64 = connection.query_row(
+        "SELECT COUNT(*) FROM coverage_snapshots WHERE index_run_id = ?1",
+        [index_run_id],
+        |r| r.get(0),
+    )?;
+    if count != 1 {
+        return Ok(None);
+    }
+    connection
+        .query_row(
+            &format!("{SELECT} WHERE index_run_id = ?1"),
+            [index_run_id],
+            |r| {
+                Ok(row_to_snapshot(
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                    r.get(6)?,
+                    r.get(7)?,
+                ))
+            },
+        )
+        .optional()
+}
+
 /// The most recent stored snapshot for a project (assessment or ad-hoc), or
-/// `None` if the project has none.
+/// `None` if the project has none. This is an explicit "latest project coverage"
+/// view — NOT for resolving a specific historical run's report, where it would
+/// risk attaching a newer, unrelated snapshot.
 pub fn load_latest_for_project(
     connection: &Connection,
     project_id: &str,

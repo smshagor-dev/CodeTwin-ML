@@ -72,23 +72,13 @@ fn coverage_for_run(db: &Database, run_id: &str) -> Result<Option<CoverageMetric
                 .map(|snapshot| snapshot.metrics),
         );
     }
-    // 2. Otherwise, if the run resolves to a project, attach that project's most
-    //    recent persisted snapshot (honestly the latest, not recomputed). A run
-    //    with no project and no snapshot simply has no coverage section.
-    let project_id: Option<String> = db
-        .connection()
-        .query_row(
-            "SELECT project_id FROM analysis_runs WHERE id = ?1",
-            [run_id],
-            |r| r.get(0),
-        )
-        .optional()
-        .map_err(|e| e.to_string())?;
-    let Some(project_id) = project_id else {
-        return Ok(None);
-    };
+    // 2. Otherwise accept ONLY an unambiguous run→snapshot link: the run is itself
+    //    the index run exactly one snapshot was computed against. There is NO
+    //    project-latest fallback — a historical/standalone run must never inherit
+    //    a newer, unrelated assessment's coverage. No verified link ⇒ None, and
+    //    the report states coverage unavailable.
     Ok(
-        crate::coverage_snapshot::load_latest_for_project(db.connection(), &project_id)
+        crate::coverage_snapshot::load_unique_for_index_run(db.connection(), run_id)
             .map_err(|e| e.to_string())?
             .map(|snapshot| snapshot.metrics),
     )
@@ -705,7 +695,7 @@ mod tests {
     }
 
     #[test]
-    fn coverage_for_run_resolves_the_projects_persisted_snapshot() {
+    fn coverage_for_run_resolves_only_verified_links_never_project_latest() {
         let db = Database::open_in_memory().unwrap();
         db.connection()
             .execute_batch(
@@ -716,11 +706,33 @@ mod tests {
                    VALUES ('c','p','idx','h','{\"project_id\":\"p\",\"run_id\":\"idx\",\"metrics\":[]}');",
             )
             .unwrap();
-        // A run that maps to the project resolves that project's latest snapshot.
-        let resolved = super::coverage_for_run(&db, "rep").unwrap();
-        assert!(resolved.is_some(), "report run resolves the project's coverage snapshot");
-        assert_eq!(resolved.unwrap().run_id, "idx");
-        // A run with no project and no snapshot has no coverage.
+        // The index run the snapshot was computed against resolves it (verified link).
+        let on_index = super::coverage_for_run(&db, "idx").unwrap();
+        assert!(on_index.is_some());
+        assert_eq!(on_index.unwrap().run_id, "idx");
+
+        // An UNRELATED standalone run of the same project must NOT inherit the
+        // project's latest snapshot — the contamination this fix prevents.
+        assert!(
+            super::coverage_for_run(&db, "rep").unwrap().is_none(),
+            "a standalone run must not borrow another run's snapshot"
+        );
+
+        // A missing run has no coverage.
         assert!(super::coverage_for_run(&db, "unknown-run").unwrap().is_none());
+
+        // If several assessments pin the same index run, the link is ambiguous,
+        // so no single snapshot is attributed to the index run.
+        db.connection()
+            .execute(
+                "INSERT INTO coverage_snapshots(id,project_id,index_run_id,source_snapshot_hash,metrics_json) \
+                 VALUES ('c2','p','idx','h2','{\"project_id\":\"p\",\"run_id\":\"idx\",\"metrics\":[]}')",
+                [],
+            )
+            .unwrap();
+        assert!(
+            super::coverage_for_run(&db, "idx").unwrap().is_none(),
+            "an ambiguous index-run link resolves to no coverage"
+        );
     }
 }
