@@ -112,6 +112,10 @@ struct LineAccounting {
     missing_interval_files: u64,
     overlapping_files: u64,
     changed_during_scan: u64,
+    /// Files whose line count is unknown (unreadable / oversized / binary /
+    /// skipped). Excluded from the measurable denominator so they never inflate
+    /// or deflate the percentage; surfaced explicitly instead.
+    unknown_line_count_files: u64,
 }
 
 /// Validate the per-line ledger against the **independent** `scan_file_inventory`
@@ -125,8 +129,8 @@ fn validate_line_accounting(
     project_id: &str,
     run_id: &str,
 ) -> Result<LineAccounting, rusqlite::Error> {
-    // Independent expected set: (file_id -> (expected_line_count, hash, read_status)).
-    let mut inventory: BTreeMap<String, (u64, String, String)> = BTreeMap::new();
+    // Independent expected set: expected_line_count is Option (NULL = unknown).
+    let mut inventory: BTreeMap<String, (Option<u64>, String, String)> = BTreeMap::new();
     {
         let mut stmt = connection.prepare(
             "SELECT file_id, expected_line_count, content_hash, read_status \
@@ -135,7 +139,7 @@ fn validate_line_accounting(
         let rows = stmt.query_map([project_id, run_id], |row| {
             Ok((
                 row.get::<_, String>(0)?,
-                row.get::<_, i64>(1)? as u64,
+                row.get::<_, Option<i64>>(1)?.map(|v| v as u64),
                 row.get::<_, String>(2)?,
                 row.get::<_, String>(3)?,
             ))
@@ -192,10 +196,18 @@ fn validate_line_accounting(
     };
     for (file_id, (expected_lines, inv_hash, read_status)) in &inventory {
         acc.inventory_files += 1;
-        acc.inventory_lines += *expected_lines;
-        if read_status == "changed_during_scan" {
+        let changed = read_status == "changed_during_scan";
+        if changed {
             acc.changed_during_scan += 1;
         }
+        // Unknown line count (unreadable / oversized / binary / skipped): cannot
+        // be measured, so it is excluded from the denominator entirely — never
+        // counted as 0 and never inflating the percentage.
+        let Some(expected_lines) = expected_lines else {
+            acc.unknown_line_count_files += 1;
+            continue;
+        };
+        acc.inventory_lines += *expected_lines;
         let Some((ledger_total, ledger_hash)) = ledger_file.get(file_id) else {
             // In the expected set but absent from the ledger: its lines are in
             // the denominator but not accounted.
@@ -229,8 +241,9 @@ fn validate_line_accounting(
         if clean && !tiled {
             acc.missing_interval_files += 1;
         }
-        // Count as accounted only when everything agrees.
-        if tiled && count_ok && hash_ok {
+        // Count as accounted only when everything agrees AND the file did not
+        // change during the scan (unstable content is never "cleanly validated").
+        if tiled && count_ok && hash_ok && !changed {
             acc.cleanly_accounted += *expected_lines;
         }
     }
@@ -318,6 +331,7 @@ pub fn compute(
             "files_with_missing_intervals": acc.missing_interval_files,
             "files_with_overlaps": acc.overlapping_files,
             "changed_during_scan": acc.changed_during_scan,
+            "unknown_line_count_files": acc.unknown_line_count_files,
         }),
     };
 
@@ -689,5 +703,78 @@ mod tests {
             verification.details["confirmed_vulnerabilities"].as_u64().unwrap(),
             0
         );
+    }
+
+    #[test]
+    fn binary_file_has_unknown_line_count_not_zero() {
+        let dir = tempdir().expect("tempdir");
+        fs::write(dir.path().join("blob.bin"), [0u8, 1, 2, 0, 255, 0]).unwrap();
+        fs::write(dir.path().join("app.ts"), "export const x = 1;\n").unwrap();
+        let db = Database::open_in_memory().expect("db");
+        let summary = ProjectIndexService::new(&db)
+            .index_project(dir.path())
+            .expect("index");
+
+        // The binary file's expected_line_count is NULL (unknown), never 0.
+        let null_count: i64 = db
+            .connection()
+            .query_row(
+                "SELECT COUNT(*) FROM scan_file_inventory \
+                 WHERE project_id = ?1 AND run_id = ?2 AND relative_path = 'blob.bin' \
+                 AND expected_line_count IS NULL",
+                params![summary.project_id, summary.run_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(null_count, 1, "binary line count must be unknown (NULL), not 0");
+
+        let metrics = compute(db.connection(), &summary.project_id, &summary.run_id).unwrap();
+        let lines = metric(&metrics, "source_line_accounting");
+        assert!(lines.details["unknown_line_count_files"].as_u64().unwrap() >= 1);
+    }
+
+    #[test]
+    fn inventory_write_failure_fails_run_not_completed() {
+        let dir = tempdir().expect("tempdir");
+        fs::write(dir.path().join("app.ts"), "export const x = 1;\n").unwrap();
+        let db = Database::open_in_memory().expect("db");
+        // Break the inventory table so the coverage write fails.
+        db.connection()
+            .execute("DROP TABLE scan_file_inventory", [])
+            .unwrap();
+
+        let result = ProjectIndexService::new(&db).index_project(dir.path());
+        assert!(result.is_err(), "a failed coverage write must fail the run");
+
+        let completed: i64 = db
+            .connection()
+            .query_row(
+                "SELECT COUNT(*) FROM analysis_runs WHERE status = 'completed'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(completed, 0, "incomplete coverage must never be marked completed");
+    }
+
+    #[test]
+    fn unchanged_files_are_inventoried_on_rescan() {
+        let dir = tempdir().expect("tempdir");
+        fs::write(dir.path().join("app.ts"), "export const x = 1;\n").unwrap();
+        let db = Database::open_in_memory().expect("db");
+        let service = ProjectIndexService::new(&db);
+        service.index_project(dir.path()).expect("first");
+        let second = service.index_project(dir.path()).expect("rescan");
+
+        let unchanged: i64 = db
+            .connection()
+            .query_row(
+                "SELECT COUNT(*) FROM scan_file_inventory \
+                 WHERE project_id = ?1 AND run_id = ?2 AND discovery_status = 'unchanged'",
+                params![second.project_id, second.run_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(unchanged >= 1, "unchanged files must be inventoried on rescan");
     }
 }

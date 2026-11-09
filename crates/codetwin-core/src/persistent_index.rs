@@ -220,16 +220,18 @@ impl<'a> ProjectIndexService<'a> {
             started,
         ) {
             Ok(summary) => {
-                // Post-commit coverage pass: every file with no native parser
-                // was inventoried (not dropped); now give each one a persisted
-                // per-line coverage ledger via the lexical fallback so no
-                // in-scope source line is left unaccounted. Runs in its own
-                // transactions after the index commit (never nested).
-                // Independent, run-scoped file inventory (written before the
-                // ledger pass) so coverage metrics can validate the ledger
-                // against an authoritative expected set.
-                build_scan_inventory(self.database.connection(), &project, &run_id, &result);
-                record_coverage_ledger(self.database.connection(), &project, &run_id, &result);
+                // Coverage persistence is part of the run's success: write the
+                // independent inventory (before the ledger) and the per-line
+                // ledger. If either fails to persist, the run is transitioned to
+                // 'failed' and the error is returned — an incomplete coverage
+                // pipeline is never left reported as a successfully completed run.
+                let conn = self.database.connection();
+                if let Err(error) = build_scan_inventory(conn, &project, &run_id, &result)
+                    .and_then(|()| record_coverage_ledger(conn, &project, &run_id, &result))
+                {
+                    let _ = mark_run_failed(conn, &run_id, started.elapsed().as_millis());
+                    return Err(error);
+                }
                 Ok(summary)
             }
             Err(error) => {
@@ -447,38 +449,45 @@ fn build_scan_inventory(
     project: &ProjectRecord,
     run_id: &str,
     result: &IndexResult,
-) {
+) -> Result<(), IndexServiceError> {
     let case_insensitive = is_windows_path_identity(&project.path_identity);
     let root = Path::new(&project.root_path);
+    // Reconcile every file the walk represented, across all four categories,
+    // with its exact discovery status. Database errors propagate so a failed
+    // write cannot be mistaken for complete coverage.
     for indexed in &result.indexed_files {
         record_inventory_entry(
-            connection,
-            project,
-            run_id,
-            root,
-            case_insensitive,
-            &indexed.relative_path,
-            "indexed",
-            Some(&indexed.content_hash),
-        );
+            connection, project, run_id, root, case_insensitive,
+            &indexed.relative_path, "indexed", Some(&indexed.content_hash), None,
+        )?;
+    }
+    for path in &result.unchanged_files {
+        record_inventory_entry(
+            connection, project, run_id, root, case_insensitive,
+            path, "unchanged", None, None,
+        )?;
     }
     for entry in &result.inventoried_unparsed {
         record_inventory_entry(
-            connection,
-            project,
-            run_id,
-            root,
-            case_insensitive,
-            &entry.relative_path,
-            "inventoried_unparsed",
-            None,
-        );
+            connection, project, run_id, root, case_insensitive,
+            &entry.relative_path, "inventoried_unparsed", None, None,
+        )?;
     }
+    for skipped in &result.skipped_files {
+        record_inventory_entry(
+            connection, project, run_id, root, case_insensitive,
+            &skipped.relative_path, "skipped", None, Some(&skipped.reason),
+        )?;
+    }
+    Ok(())
 }
 
 /// Record one file in `scan_file_inventory`, computing its content hash and
 /// line count independently of the ledger. `expected_hash` (the hash the
 /// indexer computed) lets us flag a file that changed during the scan.
+/// `expected_line_count` is `None` whenever the count is genuinely unknown
+/// (oversized / unreadable / binary / skipped) — never a misleading 0. A DB
+/// write failure is returned, never swallowed.
 #[allow(clippy::too_many_arguments)]
 fn record_inventory_entry(
     connection: &Connection,
@@ -489,48 +498,64 @@ fn record_inventory_entry(
     relative_path: &str,
     discovery_status: &str,
     expected_hash: Option<&str>,
-) {
+    skip_reason: Option<&str>,
+) -> Result<(), IndexServiceError> {
     let Some(identity) = normalize_relative_path(relative_path, case_insensitive) else {
-        return;
+        return Ok(());
     };
     let file_identifier = file_id(&project.id, &identity);
     let detection = crate::language_registry::detect_by_path(relative_path);
     let full_path = root.join(relative_path);
 
-    let (byte_size, mut read_status, mut error): (u64, &str, Option<String>) =
+    // expected_line_count is Option: None == unknown (not zero).
+    let mut line_count: Option<i64> = None;
+    let mut content_hash = expected_hash.unwrap_or("").to_string();
+
+    let (byte_size, read_status, error): (u64, String, Option<String>) = if let Some(reason) =
+        skip_reason
+    {
+        // Skipped files were deliberately not analysed; line count stays unknown.
+        let size = fs::metadata(&full_path).map(|m| m.len()).unwrap_or(0);
+        (size, "skipped".to_string(), Some(reason.to_string()))
+    } else {
         match fs::metadata(&full_path) {
             Ok(metadata) if metadata.len() > MAX_LEXICAL_FALLBACK_BYTES => {
-                (metadata.len(), "too_large", None)
+                (metadata.len(), "too_large".to_string(), None)
             }
-            Ok(metadata) => (metadata.len(), "read", None),
-            Err(e) => (0, "read_error", Some(e.to_string())),
-        };
-
-    let (content_hash, line_count) = if read_status == "read" {
-        match fs::read(&full_path) {
-            Ok(bytes) => {
-                let hash = crate::collaboration::sha256_hex(&bytes);
-                if let Some(expected) = expected_hash {
-                    if expected != hash {
-                        read_status = "changed_during_scan";
-                        error = Some(format!("hash mismatch: expected {expected}, read {hash}"));
+            Ok(metadata) => match fs::read(&full_path) {
+                Ok(bytes) => {
+                    let hash = crate::collaboration::sha256_hex(&bytes);
+                    content_hash = hash.clone();
+                    let mut status = "read".to_string();
+                    let mut err = None;
+                    // Changed-during-scan: the indexer's hash no longer matches.
+                    if let Some(expected) = expected_hash {
+                        if expected != hash {
+                            status = "changed_during_scan".to_string();
+                            err = Some(format!(
+                                "hash mismatch: indexer {expected}, inventory {hash}"
+                            ));
+                        }
                     }
+                    if crate::language_registry::looks_binary(&bytes) {
+                        // Binary content has no trustworthy source-line count.
+                        if status == "read" {
+                            status = "binary".to_string();
+                        }
+                    } else {
+                        line_count =
+                            Some(String::from_utf8_lossy(&bytes).lines().count() as i64);
+                    }
+                    (metadata.len(), status, err)
                 }
-                let text = String::from_utf8_lossy(&bytes);
-                (hash, text.lines().count() as i64)
-            }
-            Err(e) => {
-                read_status = "read_error";
-                error = Some(e.to_string());
-                (expected_hash.unwrap_or("").to_string(), 0)
-            }
+                Err(e) => (metadata.len(), "read_error".to_string(), Some(e.to_string())),
+            },
+            Err(e) => (0, "read_error".to_string(), Some(e.to_string())),
         }
-    } else {
-        (expected_hash.unwrap_or("").to_string(), 0)
     };
 
     let id = format!("{run_id}:{file_identifier}");
-    let _ = connection.execute(
+    connection.execute(
         "INSERT INTO scan_file_inventory( \
            id, project_id, run_id, file_id, relative_path, content_hash, expected_line_count, \
            byte_size, language, discovery_status, read_status, analyzer_capability, error \
@@ -555,21 +580,23 @@ fn record_inventory_entry(
             detection.tier.as_str(),
             error,
         ],
-    );
+    )?;
+    Ok(())
 }
 
 /// Persist a per-line coverage ledger for every in-scope file in the run:
 /// natively-parsed files are classified at the structural tier (or partial, if
 /// they parsed with errors), and files without a native parser are run through
 /// the lexical fallback. Best-effort and side-effect-only: a single file
-/// failing to read or record never fails the index, but the missing ledger is
-/// then simply reflected as lower line-coverage, never as a false "complete".
+/// failing to *read* is a non-fatal coverage gap (reflected as lower coverage),
+/// but a database *write* failure propagates so it can never be mistaken for
+/// complete coverage.
 fn record_coverage_ledger(
     connection: &Connection,
     project: &ProjectRecord,
     run_id: &str,
     result: &IndexResult,
-) {
+) -> Result<(), IndexServiceError> {
     let case_insensitive = is_windows_path_identity(&project.path_identity);
     let root = Path::new(&project.root_path);
 
@@ -613,7 +640,7 @@ fn record_coverage_ledger(
             analyzer_id: "source_indexer".to_string(),
             analyzer_version: source_indexer::INDEXER_VERSION.to_string(),
         };
-        let _ = crate::line_ledger::record_file_ledger(connection, &context, &ledger);
+        crate::line_ledger::record_file_ledger(connection, &context, &ledger)?;
     }
 
     // Files with no native parser: inspect with the lexical fallback.
@@ -647,13 +674,13 @@ fn record_coverage_ledger(
             analyzer_id: "lexical_scan".to_string(),
             analyzer_version: env!("CARGO_PKG_VERSION").to_string(),
         };
-        let _ = crate::line_ledger::record_file_ledger(connection, &context, &scan.ledger);
+        crate::line_ledger::record_file_ledger(connection, &context, &scan.ledger)?;
 
         // Surface the lexical security leads from this unsupported-language file
         // into the shared findings store (same DB, reports, and UI as native
         // findings). file_id is None because unparsed files have no inventory
         // row; the path and line travel with the finding and its evidence.
-        let _ = crate::lexical_findings::persist_lexical_findings(
+        crate::lexical_findings::persist_lexical_findings(
             connection,
             &project.id,
             run_id,
@@ -661,8 +688,9 @@ fn record_coverage_ledger(
             &entry.relative_path,
             &content_hash,
             &scan.findings,
-        );
+        )?;
     }
+    Ok(())
 }
 
 #[derive(Debug, Clone)]

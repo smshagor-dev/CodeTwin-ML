@@ -13,7 +13,9 @@ CREATE TABLE IF NOT EXISTS scan_file_inventory (
     file_id             TEXT NOT NULL,
     relative_path       TEXT NOT NULL,
     content_hash        TEXT NOT NULL,
-    expected_line_count INTEGER NOT NULL,
+    -- NULL = line count is UNKNOWN (unreadable / oversized / binary), which is
+    -- distinct from a known-empty file (0). Never treat unknown as zero.
+    expected_line_count INTEGER,
     byte_size           INTEGER NOT NULL DEFAULT 0,
     language            TEXT NOT NULL DEFAULT 'Unknown',
     -- how the file was discovered: 'indexed' (native parser) | 'inventoried_unparsed'
