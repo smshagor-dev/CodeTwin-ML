@@ -85,10 +85,14 @@ const DOWN_MIGRATIONS: &[(i64, &str)] = &[
         59,
         include_str!("../migrations/0059_autonomous_browser.down.sql"),
     ),
+    (
+        60,
+        include_str!("../migrations/0060_source_line_ledger.down.sql"),
+    ),
 ];
 
 /// Highest schema version this build applies.
-pub const LATEST_SCHEMA_VERSION: i64 = 59;
+pub const LATEST_SCHEMA_VERSION: i64 = 60;
 /// Pre-migration backups retained next to the database file.
 const MIGRATION_BACKUPS_KEPT: usize = 3;
 
@@ -312,6 +316,10 @@ impl Database {
         self.apply_migration(
             59,
             include_str!("../migrations/0059_autonomous_browser.sql"),
+        )?;
+        self.apply_migration(
+            60,
+            include_str!("../migrations/0060_source_line_ledger.sql"),
         )?;
         Ok(())
     }
