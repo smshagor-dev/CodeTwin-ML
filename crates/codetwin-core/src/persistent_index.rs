@@ -2226,7 +2226,7 @@ fn record_cross_language_edges(
     let root = Path::new(&project.root_path);
     let mut owned: Vec<(String, String, String, String)> = Vec::new();
     for indexed in &result.indexed_files {
-        if matches!(indexed.language.as_str(), "Rust" | "C" | "C++") {
+        if matches!(indexed.language.as_str(), "Rust" | "C" | "C++" | "Python") {
             if let Ok(content) = fs::read_to_string(root.join(&indexed.relative_path)) {
                 owned.push((
                     indexed.relative_path.clone(),
@@ -2249,7 +2249,7 @@ fn record_cross_language_edges(
             content_hash: hash,
         })
         .collect();
-    let edges = crate::cross_language::analyze_rust_c_ffi(&files);
+    let edges = crate::cross_language::analyze(&files);
     crate::cross_language::persist(connection, &project.id, run_id, &edges).map_err(Into::into)
 }
 

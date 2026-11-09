@@ -215,6 +215,71 @@ pub fn analyze_rust_c_ffi(files: &[SourceFile]) -> Vec<CrossLanguageEdge> {
     edges
 }
 
+/// Phase 3B: detect Python → native boundaries — `ctypes`/`cffi` native library
+/// loads. Python binds native symbols dynamically at runtime, so these are
+/// `candidate` boundaries (the crossing is real and evidence-backed; the bound
+/// symbols are not statically resolvable), never fabricated as resolved edges.
+pub fn analyze_python_native(files: &[SourceFile]) -> Vec<CrossLanguageEdge> {
+    // ctypes.CDLL("lib") / CDLL(...) / WinDLL / cdll.LoadLibrary("lib") /
+    // cffi ffi.dlopen("lib") / ctypes.util.find_library("name").
+    let loaders = [
+        Regex::new(r#"(?:ctypes\s*\.\s*)?(?:CDLL|WinDLL|OleDLL|PyDLL)\s*\(\s*["'](?P<lib>[^"']+)["']"#)
+            .expect("cdll regex"),
+        Regex::new(r#"(?:cdll|windll|oledll)\s*\.\s*LoadLibrary\s*\(\s*["'](?P<lib>[^"']+)["']"#)
+            .expect("loadlibrary regex"),
+        Regex::new(r#"\.\s*dlopen\s*\(\s*["'](?P<lib>[^"']+)["']"#).expect("dlopen regex"),
+        Regex::new(r#"find_library\s*\(\s*["'](?P<lib>[^"']+)["']"#).expect("find_library regex"),
+    ];
+
+    let mut edges = Vec::new();
+    for file in files.iter().filter(|f| f.language == "Python") {
+        for loader in &loaders {
+            for caps in loader.captures_iter(file.content) {
+                let lib = caps["lib"].to_string();
+                let line = line_of(file.content, caps.get(0).unwrap().start());
+                // A load referring to an in-project path hints at a local native
+                // artifact; still a candidate (symbols resolve at runtime).
+                let looks_local = lib.starts_with("./") || lib.starts_with("../") || lib.contains('/');
+                edges.push(CrossLanguageEdge {
+                    source_relative_path: file.relative_path.to_string(),
+                    source_language: "Python".to_string(),
+                    source_symbol: Some(lib.clone()),
+                    source_start_line: Some(line),
+                    source_content_hash: file.content_hash.to_string(),
+                    target_relative_path: looks_local.then(|| lib.clone()),
+                    target_language: Some("Native".to_string()),
+                    // Symbols are bound dynamically at runtime — never invented.
+                    target_symbol: None,
+                    boundary_type: "python_native_load".to_string(),
+                    trust_boundary: "managed_to_native".to_string(),
+                    resolution_state: STATE_CANDIDATE.to_string(),
+                    resolution_detail: Some(
+                        "native library loaded by name; bound symbols resolve at runtime"
+                            .to_string(),
+                    ),
+                    confidence: 0.3,
+                    evidence: format!("Python native library load of `{lib}`"),
+                });
+            }
+        }
+    }
+    edges.sort_by(|a, b| {
+        (&a.source_relative_path, a.source_start_line, &a.source_symbol).cmp(&(
+            &b.source_relative_path,
+            b.source_start_line,
+            &b.source_symbol,
+        ))
+    });
+    edges
+}
+
+/// Run every cross-language adapter over the corpus and return all edges.
+pub fn analyze(files: &[SourceFile]) -> Vec<CrossLanguageEdge> {
+    let mut edges = analyze_rust_c_ffi(files);
+    edges.extend(analyze_python_native(files));
+    edges
+}
+
 type Resolution = (
     &'static str,
     Option<String>,
@@ -442,6 +507,29 @@ extern "C" {
         assert_eq!(export.resolution_state, STATE_RESOLVED);
         assert_eq!(export.source_symbol.as_deref(), Some("rust_entry"));
         assert_eq!(export.trust_boundary, "exposes_native_entrypoint");
+    }
+
+    #[test]
+    fn python_ctypes_and_cffi_loads_are_candidate_boundaries() {
+        let py = r#"
+import ctypes
+lib = ctypes.CDLL("./native/libcrypto.so")
+other = ctypes.cdll.LoadLibrary("libm.so.6")
+from cffi import FFI
+ffi = FFI()
+handle = ffi.dlopen("libz")
+"#;
+        let edges = analyze_python_native(&[file("app.py", "Python", py)]);
+        assert!(edges.len() >= 3, "detects CDLL, LoadLibrary and dlopen");
+        assert!(edges.iter().all(|e| e.resolution_state == STATE_CANDIDATE));
+        assert!(edges.iter().all(|e| e.target_symbol.is_none()), "runtime symbols never invented");
+        // An in-project path is noted as the (local) native artifact.
+        let local = edges.iter().find(|e| e.source_symbol.as_deref() == Some("./native/libcrypto.so")).unwrap();
+        assert_eq!(local.target_relative_path.as_deref(), Some("./native/libcrypto.so"));
+        assert_eq!(local.trust_boundary, "managed_to_native");
+        // A bare system library has no in-project target path.
+        let system = edges.iter().find(|e| e.source_symbol.as_deref() == Some("libz")).unwrap();
+        assert!(system.target_relative_path.is_none());
     }
 
     #[test]

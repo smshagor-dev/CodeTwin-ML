@@ -27,6 +27,12 @@ pub extern "C" fn rust_entry(x: i32) -> i32 { x + 1 }
         "int encrypt(int x) {\n  return x ^ 7;\n}\n",
     )
     .unwrap();
+    // A Python → native boundary in the same project.
+    fs::write(
+        dir.path().join("loader.py"),
+        "import ctypes\nlib = ctypes.CDLL(\"./native/crypto.so\")\n",
+    )
+    .unwrap();
 
     let db = Database::open_in_memory().unwrap();
     let service = ProjectIndexService::new(&db);
@@ -57,6 +63,15 @@ pub extern "C" fn rust_entry(x: i32) -> i32 { x + 1 }
     assert!(edges.iter().any(|e| e.boundary_type == "rust_c_export"
         && e.source_symbol.as_deref() == Some("rust_entry")
         && e.resolution_state == "resolved"));
+
+    // The Python → native boundary is detected as a candidate (runtime-bound).
+    let py = edges
+        .iter()
+        .find(|e| e.boundary_type == "python_native_load")
+        .expect("python native load edge");
+    assert_eq!(py.resolution_state, "candidate");
+    assert!(py.target_symbol.is_none());
+    assert_eq!(py.source_language, "Python");
 
     // Snapshot isolation: another run has no edges.
     assert!(cross_language::list_edges(db.connection(), &run.project_id, "other-run")
