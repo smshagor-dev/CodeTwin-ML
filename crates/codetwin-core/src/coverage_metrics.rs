@@ -92,6 +92,60 @@ fn count(connection: &Connection, sql: &str, args: &[&str]) -> Result<u64, rusql
     Ok(connection.query_row(sql, params, |row| row.get::<_, i64>(0))? as u64)
 }
 
+/// Count findings whose producing run is within `run_ids` — the finding scope of
+/// one assessment. An empty scope counts nothing (never project-cumulative), so
+/// a prior scan's findings cannot leak into this assessment's totals.
+fn count_findings_in_runs(
+    connection: &Connection,
+    project_id: &str,
+    run_ids: &[&str],
+) -> Result<u64, rusqlite::Error> {
+    if run_ids.is_empty() {
+        return Ok(0);
+    }
+    let placeholders = (0..run_ids.len())
+        .map(|i| format!("?{}", i + 2))
+        .collect::<Vec<_>>()
+        .join(",");
+    let sql =
+        format!("SELECT COUNT(*) FROM findings WHERE project_id = ?1 AND run_id IN ({placeholders})");
+    let mut args: Vec<&str> = Vec::with_capacity(run_ids.len() + 1);
+    args.push(project_id);
+    args.extend_from_slice(run_ids);
+    count(connection, &sql, &args)
+}
+
+/// Count findings whose LATEST review verdict (restricted to the scoped runs)
+/// equals `verdict`. Reviews made outside the scope are ignored, so a prior
+/// scan's verdict cannot leak into this assessment's verification totals.
+fn count_reviews_in_runs(
+    connection: &Connection,
+    project_id: &str,
+    run_ids: &[&str],
+    verdict: &str,
+) -> Result<u64, rusqlite::Error> {
+    if run_ids.is_empty() {
+        return Ok(0);
+    }
+    let placeholders = (0..run_ids.len())
+        .map(|i| format!("?{}", i + 3))
+        .collect::<Vec<_>>()
+        .join(",");
+    let sql = format!(
+        "SELECT COUNT(*) FROM ( \
+           SELECT finding_id, verdict, \
+                  ROW_NUMBER() OVER (PARTITION BY finding_id ORDER BY id DESC) AS rn \
+           FROM security_finding_reviews \
+           WHERE project_id = ?1 AND scan_run_id IN ({placeholders}) \
+         ) WHERE rn = 1 AND verdict = ?2"
+    );
+    let mut args: Vec<&str> = Vec::with_capacity(run_ids.len() + 2);
+    args.push(project_id);
+    args.push(verdict);
+    args.extend_from_slice(run_ids);
+    count(connection, &sql, &args)
+}
+
 /// Per-file result of validating the ledger intervals against the file's total.
 #[derive(Default)]
 struct LineAccounting {
@@ -251,10 +305,30 @@ fn validate_line_accounting(
 }
 
 /// Compute all seven coverage metrics for an index run from persisted data.
+/// Backward-compatible single-run coverage: the run's own findings are the
+/// finding scope. Equivalent to [`compute_scoped`] with `finding_run_ids =
+/// [run_id]`.
 pub fn compute(
     connection: &Connection,
     project_id: &str,
     run_id: &str,
+) -> Result<CoverageMetrics, rusqlite::Error> {
+    compute_scoped(connection, project_id, run_id, &[run_id])
+}
+
+/// Snapshot-scoped coverage with no project-cumulative reads, so two assessments
+/// on different source revisions never contaminate each other.
+///
+/// * `run_id` is the pinned INDEX run — it scopes the source snapshot: file
+///   inventory, per-line ledger, and the route snapshot (incremental-safe).
+/// * `finding_run_ids` are the runs whose findings and review verdicts belong to
+///   this assessment (the index run's lexical leads plus each tool run). Findings
+///   and reviews outside this set are historical and are excluded.
+pub fn compute_scoped(
+    connection: &Connection,
+    project_id: &str,
+    run_id: &str,
+    finding_run_ids: &[&str],
 ) -> Result<CoverageMetrics, rusqlite::Error> {
     // Independent expected set: the run-scoped scan inventory (hashes + expected
     // line counts), written independently of the ledger. Falls back to the run's
@@ -395,22 +469,30 @@ pub fn compute(
     };
 
     // --- 5. Route discovery coverage (denominator genuinely unknown) ---
-    let routes_discovered = count(
-        connection,
-        "SELECT COUNT(*) FROM source_routes WHERE project_id = ?1",
-        &[project_id],
-    )?;
+    // Run-scoped via the route snapshot: counts the routes in THIS index run's
+    // source snapshot (incremental-safe — unchanged routes are included), not a
+    // project-cumulative total that would mix other revisions' routes.
+    let routes_discovered =
+        crate::route_snapshot::route_count(connection, project_id, run_id)?;
+    let route_breakdown =
+        crate::route_snapshot::membership_breakdown(connection, project_id, run_id)?;
     let route_discovery = CoverageMetric {
         id: "route_discovery".into(),
         name: "Route discovery coverage".into(),
         value: CoverageValue::CountOnly {
             numerator: routes_discovered,
         },
-        scope: "project (cumulative across runs)".into(),
-        method: "count of statically discovered routes; total routes unknowable".into(),
+        scope: "this index run's snapshot".into(),
+        method: "count of statically discovered routes in this run's snapshot; total routes unknowable".into(),
         unresolved: 0,
-        notes: "The total number of routes (including runtime/dynamic ones) cannot be known from static source analysis, so no denominator is invented.".into(),
-        details: serde_json::json!({ "discovered": routes_discovered }),
+        notes: "Routes are counted from this index run's immutable route snapshot (including routes carried forward unchanged), not project-cumulative. The total number of routes (including runtime/dynamic ones) cannot be known from static source analysis, so no denominator is invented.".into(),
+        details: serde_json::json!({
+            "discovered": routes_discovered,
+            "membership_breakdown": route_breakdown
+                .iter()
+                .map(|(kind, n)| (kind.clone(), *n))
+                .collect::<std::collections::BTreeMap<String, u64>>(),
+        }),
     };
 
     // --- 6. Route security-analysis coverage (untracked -> unmeasured) ---
@@ -420,7 +502,7 @@ pub fn compute(
         value: CoverageValue::unmeasured(
             "Per-route security-analysis execution is not tracked yet (pending P2 route expansion).",
         ),
-        scope: "project (cumulative across runs)".into(),
+        scope: "this index run's snapshot".into(),
         method: "unmeasured".into(),
         unresolved: routes_discovered,
         notes: "Reported as unmeasured, not 0%, to avoid implying routes were analysed and found clean.".into(),
@@ -428,23 +510,14 @@ pub fn compute(
     };
 
     // --- 7. Vulnerability verification coverage (real review verdicts) ---
-    let total_findings = count(
-        connection,
-        "SELECT COUNT(*) FROM findings WHERE project_id = ?1",
-        &[project_id],
-    )?;
-    // Use the LATEST review verdict per finding so a finding with historical
-    // confirmed + false_positive reviews is counted once, under its current state.
+    // Scoped to the findings and reviews of THIS assessment's runs, so a prior
+    // scan's findings/verdicts never contaminate the current totals.
+    let total_findings = count_findings_in_runs(connection, project_id, finding_run_ids)?;
+    // Use the LATEST review verdict per finding (within scope) so a finding with
+    // historical confirmed + false_positive reviews is counted once, under its
+    // current state.
     let latest_verdict = |verdict: &str| -> Result<u64, rusqlite::Error> {
-        count(
-            connection,
-            "SELECT COUNT(*) FROM ( \
-               SELECT finding_id, verdict, \
-                      ROW_NUMBER() OVER (PARTITION BY finding_id ORDER BY id DESC) AS rn \
-               FROM security_finding_reviews WHERE project_id = ?1 \
-             ) WHERE rn = 1 AND verdict = ?2",
-            &[project_id, verdict],
-        )
+        count_reviews_in_runs(connection, project_id, finding_run_ids, verdict)
     };
     let confirmed = latest_verdict("confirmed")?;
     let false_positive = latest_verdict("false_positive")?;
@@ -460,7 +533,7 @@ pub fn compute(
             total_findings,
             "no findings to verify",
         ),
-        scope: "project (cumulative across runs)".into(),
+        scope: "this assessment's runs".into(),
         method: "findings whose LATEST review verdict is confirmed or false_positive / total findings".into(),
         unresolved: total_findings.saturating_sub(verified),
         notes: "Uses real review evidence (security_finding_reviews), not a finding's status: a resolved/closed finding is NOT counted as verified. 'confirmed' (a verified vulnerability) is reported separately from the overall verified-disposition rate.".into(),
@@ -883,6 +956,57 @@ mod tests {
         assert_eq!(
             completed, 0,
             "completion is never published before the ledger persists"
+        );
+    }
+
+    #[test]
+    fn findings_and_verification_are_scoped_per_run_not_project_cumulative() {
+        let dir = tempdir().expect("tempdir");
+        fs::write(dir.path().join("app.ts"), "export const x = 1;\n").unwrap();
+        let db = Database::open_in_memory().expect("db");
+        let service = ProjectIndexService::new(&db);
+        let a = service.index_project(dir.path()).expect("A");
+        // A finding + confirmed review bound to run A.
+        db.connection()
+            .execute(
+                "INSERT INTO findings(id, project_id, run_id, category, severity, title, description, status, fingerprint) \
+                 VALUES ('fa', ?1, ?2, 'security', 'high', 't', 'd', 'open', 'fa')",
+                params![a.project_id, a.run_id],
+            )
+            .unwrap();
+        db.connection()
+            .execute(
+                "INSERT INTO security_finding_reviews(finding_id, project_id, scan_run_id, verdict, note) \
+                 VALUES ('fa', ?1, ?2, 'confirmed', 'n')",
+                params![a.project_id, a.run_id],
+            )
+            .unwrap();
+
+        // Second scan → run B, with its own distinct finding.
+        fs::write(dir.path().join("app.ts"), "export const x = 2;\n").unwrap();
+        let b = service.index_project(dir.path()).expect("B");
+        db.connection()
+            .execute(
+                "INSERT INTO findings(id, project_id, run_id, category, severity, title, description, status, fingerprint) \
+                 VALUES ('fb', ?1, ?2, 'security', 'high', 't', 'd', 'open', 'fb')",
+                params![b.project_id, b.run_id],
+            )
+            .unwrap();
+
+        // Run A's coverage sees ONLY A's finding and verdict; B's sees ONLY B's —
+        // neither inherits the other's totals (no project-cumulative contamination).
+        let ma = compute(db.connection(), &a.project_id, &a.run_id).unwrap();
+        let va = metric(&ma, "vulnerability_verification");
+        assert_eq!(va.details["total_findings"].as_u64().unwrap(), 1, "A sees only its own finding");
+        assert_eq!(va.details["confirmed_vulnerabilities"].as_u64().unwrap(), 1);
+
+        let mb = compute(db.connection(), &b.project_id, &b.run_id).unwrap();
+        let vb = metric(&mb, "vulnerability_verification");
+        assert_eq!(vb.details["total_findings"].as_u64().unwrap(), 1, "B does not inherit A's finding");
+        assert_eq!(
+            vb.details["confirmed_vulnerabilities"].as_u64().unwrap(),
+            0,
+            "B does not inherit A's confirmed verdict"
         );
     }
 }
