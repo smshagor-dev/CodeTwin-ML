@@ -157,13 +157,15 @@ pub fn coverage_for_run(
     project_id: &str,
     run_id: &str,
 ) -> Result<RunLineCoverage, rusqlite::Error> {
-    let mut coverage = RunLineCoverage::default();
-
-    coverage.files = connection.query_row(
+    let files = connection.query_row(
         "SELECT COUNT(*) FROM source_line_ledger_file WHERE project_id = ?1 AND run_id = ?2",
         params![project_id, run_id],
         |row| row.get::<_, i64>(0),
     )? as u64;
+    let mut coverage = RunLineCoverage {
+        files,
+        ..Default::default()
+    };
 
     // Per-disposition line totals from the interval table.
     let mut statement = connection.prepare(

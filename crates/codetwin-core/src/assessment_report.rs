@@ -419,10 +419,12 @@ mod tests {
     }
 
     fn report(findings: Vec<FindingCard>) -> AssessmentReport {
-        let mut summary = AssessmentSummary::default();
-        summary.total = findings.len();
-        summary.checks_total = 5;
-        summary.checks_completed = 4;
+        let mut summary = AssessmentSummary {
+            total: findings.len(),
+            checks_total: 5,
+            checks_completed: 4,
+            ..Default::default()
+        };
         for f in &findings {
             match f.severity.as_str() {
                 "critical" => summary.critical += 1,
