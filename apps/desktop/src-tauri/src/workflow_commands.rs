@@ -162,7 +162,8 @@ pub(crate) fn platform(app: &tauri::AppHandle) -> Result<WorkflowPlatform, Strin
     Ok(
         WorkflowPlatform::new(db_path(app)?, instance_id().into(), limits(), cloud)
             .with_models(local_provider(app)?, role_models)
-            .with_search(search_access(app)?),
+            .with_search(search_access(app)?)
+            .with_datasets_root(crate::benchmark_commands::default_datasets_root()),
     )
 }
 

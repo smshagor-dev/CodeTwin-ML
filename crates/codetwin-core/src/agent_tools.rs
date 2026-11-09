@@ -910,3 +910,49 @@ impl ToolRuntime for CoreToolRuntime {
         self.invoke_inner(project_id, tool_id, args, cancel)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn runtime() -> CoreToolRuntime {
+        CoreToolRuntime::new(PathBuf::from("unused.sqlite3"), None, None)
+    }
+
+    #[test]
+    fn dataset_tool_availability_tracks_datasets_root() {
+        // Unconfigured: the tool is registered but reported unavailable.
+        let without = runtime();
+        let tool = without
+            .descriptors()
+            .into_iter()
+            .find(|d| d.id == "dataset.examples")
+            .expect("dataset.examples registered");
+        assert!(
+            !tool.availability.available,
+            "dataset tool must be unavailable without a datasets root"
+        );
+        assert!(tool.availability.reason.is_some());
+
+        // Configured: the tool becomes available through the real runtime.
+        let configured = runtime().with_datasets_root(Some(PathBuf::from("/data/datasets")));
+        let tool = configured
+            .descriptors()
+            .into_iter()
+            .find(|d| d.id == "dataset.examples")
+            .expect("dataset.examples registered");
+        assert!(
+            tool.availability.available,
+            "dataset tool must be available once a datasets root is configured"
+        );
+    }
+
+    #[test]
+    fn coverage_summary_tool_is_registered() {
+        let tool = runtime()
+            .descriptors()
+            .into_iter()
+            .find(|d| d.id == "coverage.summary");
+        assert!(tool.is_some(), "coverage.summary tool must be registered");
+    }
+}
