@@ -101,10 +101,14 @@ const DOWN_MIGRATIONS: &[(i64, &str)] = &[
         63,
         include_str!("../migrations/0063_assessment_index_run_link.down.sql"),
     ),
+    (
+        64,
+        include_str!("../migrations/0064_route_snapshot_members.down.sql"),
+    ),
 ];
 
 /// Highest schema version this build applies.
-pub const LATEST_SCHEMA_VERSION: i64 = 63;
+pub const LATEST_SCHEMA_VERSION: i64 = 64;
 /// Pre-migration backups retained next to the database file.
 const MIGRATION_BACKUPS_KEPT: usize = 3;
 
@@ -344,6 +348,10 @@ impl Database {
         self.apply_migration(
             63,
             include_str!("../migrations/0063_assessment_index_run_link.sql"),
+        )?;
+        self.apply_migration(
+            64,
+            include_str!("../migrations/0064_route_snapshot_members.sql"),
         )?;
         Ok(())
     }

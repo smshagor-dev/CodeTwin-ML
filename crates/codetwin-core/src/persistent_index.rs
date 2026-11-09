@@ -240,6 +240,7 @@ impl<'a> ProjectIndexService<'a> {
                     .and_then(|()| {
                         record_coverage_ledger(conn, &project, &run_id, &result, &known_hashes)
                     })
+                    .and_then(|()| record_route_snapshot(conn, &project.id, &run_id))
                     .and_then(|()| validate_run_integrity(conn, &project.id, &run_id));
                 if let Err(error) = coverage {
                     let _ = mark_run_failed(conn, &run_id, started.elapsed().as_millis());
@@ -2154,6 +2155,120 @@ fn finalize_run_completed(
          WHERE id = ?1 AND status = 'running'",
         params![run_id, i64::try_from(elapsed_ms).unwrap_or(i64::MAX)],
     )?;
+    Ok(())
+}
+
+/// Record this index run's route snapshot: the exact set of currently-active
+/// routes that belong to the run's source revision, including routes carried
+/// forward from unchanged files. `source_routes` is a mutable current-state
+/// table (an unchanged route keeps its old run id), so without this pass an
+/// incremental rescan's routes could not be counted by run id, and a historical
+/// snapshot could not be reconstructed after later edits. Each route is
+/// classified against its most recent earlier membership: `discovered` (never
+/// seen), `unchanged` (same content hash), or `modified` (different hash) — a
+/// carried-forward route is never claimed as freshly analyzed. A DB write
+/// failure propagates so an incomplete snapshot cannot be mistaken for complete.
+fn record_route_snapshot(
+    connection: &Connection,
+    project_id: &str,
+    run_id: &str,
+) -> Result<(), IndexServiceError> {
+    // The current snapshot = every active route for the project.
+    let active: Vec<(
+        String,
+        String,
+        Option<String>,
+        String,
+        String,
+        Option<String>,
+        String,
+        i64,
+        i64,
+    )> = {
+        let mut statement = connection.prepare(
+            "SELECT id, file_id, handler_file_id, framework, http_method, handler_name, \
+                    path_template, start_line, end_line \
+             FROM source_routes WHERE project_id = ?1 AND is_active = 1",
+        )?;
+        let rows = statement.query_map([project_id], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, Option<String>>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, Option<String>>(5)?,
+                row.get::<_, String>(6)?,
+                row.get::<_, i64>(7)?,
+                row.get::<_, i64>(8)?,
+            ))
+        })?;
+        rows.collect::<Result<Vec<_>, _>>()?
+    };
+
+    for (
+        route_id,
+        file_id,
+        handler_file_id,
+        framework,
+        http_method,
+        handler_name,
+        path_template,
+        start_line,
+        end_line,
+    ) in active
+    {
+        // The route's content hash this run: re-read from the live row (it holds
+        // the latest source_content_hash whether written this run or carried).
+        let content_hash: String = connection.query_row(
+            "SELECT source_content_hash FROM source_routes WHERE id = ?1",
+            [&route_id],
+            |row| row.get(0),
+        )?;
+        // Classify against the most recent EARLIER snapshot membership.
+        let prior_hash: Option<String> = connection
+            .query_row(
+                "SELECT source_content_hash FROM route_snapshot_members \
+                 WHERE source_route_id = ?1 AND run_id != ?2 \
+                 ORDER BY created_at DESC, run_id DESC LIMIT 1",
+                params![route_id, run_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let membership = match &prior_hash {
+            None => "discovered",
+            Some(previous) if *previous == content_hash => "unchanged",
+            Some(_) => "modified",
+        };
+        connection.execute(
+            "INSERT INTO route_snapshot_members( \
+               run_id, project_id, source_route_id, file_id, handler_file_id, framework, \
+               http_method, path_template, handler_name, source_content_hash, membership, \
+               start_line, end_line \
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13) \
+             ON CONFLICT(run_id, source_route_id) DO UPDATE SET \
+               file_id = excluded.file_id, handler_file_id = excluded.handler_file_id, \
+               framework = excluded.framework, http_method = excluded.http_method, \
+               path_template = excluded.path_template, handler_name = excluded.handler_name, \
+               source_content_hash = excluded.source_content_hash, membership = excluded.membership, \
+               start_line = excluded.start_line, end_line = excluded.end_line",
+            params![
+                run_id,
+                project_id,
+                route_id,
+                file_id,
+                handler_file_id,
+                framework,
+                http_method,
+                path_template,
+                handler_name,
+                content_hash,
+                membership,
+                start_line,
+                end_line,
+            ],
+        )?;
+    }
     Ok(())
 }
 

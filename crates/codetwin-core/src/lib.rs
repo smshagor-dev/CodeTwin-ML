@@ -64,6 +64,7 @@ pub mod ml_inference;
 pub mod persistent_index;
 pub mod qa_discovery;
 pub mod qa_execution;
+pub mod route_snapshot;
 pub mod quality_analysis;
 pub mod query_service;
 pub mod repair_application;
