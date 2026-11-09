@@ -128,7 +128,10 @@ Verified by:
 | P1 seven coverage metrics (§13) | 🔴 Not started | Line-coverage metric now computable from the ledger (`coverage_for_run`); the other six not yet assembled into one report. |
 | P2 cross-language / FFI edges (§6) | 🔴 Not started | — |
 | P2 additional route frameworks (§5) | 🔴 Not started | NestJS/Spring/ASP.NET/Rails/Gin not added. |
-| Agent + dataset wiring to new modules | 🔴 Not started | Registry/lexical not yet consumed by specialist workers or the dataset subsystem. |
+| Agent coverage/context wiring (P0.5) | ✅ Verified | New read-only agent tool `coverage.summary` exposes the per-line ledger + per-language analysis tiers + limitations; lexical findings already reach the agent `findings` tool (P0.3). Test `language_coverage_and_latest_run_id_expose_per_language_tiers`. |
+| Dataset ↔ agent evidence wiring (P0.5) | 🔴 Not started | `dataset-benchmark` exists with integrity/provenance; retrieval-into-agent-investigation not yet wired. |
+| Per-language capability matrix (P0.6) | ✅ Verified | `language_capabilities()` reports, per language, detection/native_parsing/structural/semantic_dataflow(false everywhere)/lexical_fallback/native_security_rules/tier — honest, no relabeling. Test `capability_matrix_is_honest`. |
+| New **native** grammars (P0.6) | 🔴 Env-gated | Adding real tree-sitter grammars (Ruby/C#/Swift/…) needs new C-compiled deps; this environment has documented `cc`/RAM build fragility and CI is billing-blocked, so new grammars are deferred. Tiers remain honest (lexical) rather than relabeled. |
 
 ### Preserved (not touched)
 
@@ -174,14 +177,23 @@ branch `universal-platform-gaps`, base `scan-report-exports`.
 selection; its inventory already records unparsed files). Wiring it is a small
 follow-up if richer `inventoried_unparsed` language labels are wanted.
 
-**Next: P0.5 — agent/dataset wiring.** Note `agent_tools::list_findings`
-*already* returns lexical findings (via the `analyzer_key IN (...)` change), so
-the AI `findings` tool already surfaces them. Remaining P0.5: feed the coverage
-ledger + per-language tiers into the specialist-worker context, and connect the
-dataset subsystem to findings/evidence. Then P0.6 (real native analyzers for
-more languages — do **not** relabel tiers without real analysis), P0.7/P0.8
-(mixed-language acceptance fixture + failure/cancellation coverage), then P1
-(live progress + seven coverage metrics) and P2.
+**Done through P0.6-reporting** (commit `3b709c1`). P0.5 agent coverage context
+(`coverage.summary` tool) and P0.6 capability matrix are in. **Remaining:**
+- P0.5 dataset→agent evidence wiring (retrieval + provenance into investigations).
+- P0.6 real native grammars (env-gated — needs new C deps; see table).
+- **P0.7/P0.8** — mixed-language acceptance fixture (frontend/API/DB + payment/
+  refund/cashback + C/C++/Rust/Go/Py/JS/TS/Assembly + unknown files), run the
+  real pipeline, assert inventory/line-coverage/findings/evidence/no-silent-skip/
+  parse-failure dispositions/cancellation/no-duplicate-on-rescan.
+- **P1** live progress (current file/line/function/route/agent in `assessment_stream`
+  + React UI) + seven independent coverage metrics.
+- **P2** cross-language/FFI tracing + more route frameworks.
+
+Environment notes: GateGuard fact-forcing gate fires on first Bash + first
+Edit/Write per file (state facts, retry identical call passes); `git checkout`/
+`git restore` destructive-gated (same retry); do **not** run `cargo fmt -p
+<crate>` (reformats unrelated files); CI billing-blocked (local verification
+only); new C-compiled tree-sitter grammars are build-risky here.
 
 Environment notes for the next session: GateGuard fact-forcing gate fires on
 first Bash and first Edit/Write per file (state facts, retry identical call
