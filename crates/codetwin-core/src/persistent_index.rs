@@ -516,13 +516,27 @@ fn record_coverage_ledger(
             run_id: run_id.to_string(),
             file_id: file_id(&project.id, &identity),
             relative_path: entry.relative_path.clone(),
-            content_hash,
+            content_hash: content_hash.clone(),
             language: detection.language.clone(),
             analysis_tier: detection.tier,
             analyzer_id: "lexical_scan".to_string(),
             analyzer_version: env!("CARGO_PKG_VERSION").to_string(),
         };
         let _ = crate::line_ledger::record_file_ledger(connection, &context, &scan.ledger);
+
+        // Surface the lexical security leads from this unsupported-language file
+        // into the shared findings store (same DB, reports, and UI as native
+        // findings). file_id is None because unparsed files have no inventory
+        // row; the path and line travel with the finding and its evidence.
+        let _ = crate::lexical_findings::persist_lexical_findings(
+            connection,
+            &project.id,
+            run_id,
+            None,
+            &entry.relative_path,
+            &content_hash,
+            &scan.findings,
+        );
     }
 }
 
@@ -2060,6 +2074,48 @@ mod tests {
         .expect("coverage");
         assert!(coverage.is_fully_accounted(), "every native line accounted");
         assert!(coverage.analyzed_lines >= 1);
+    }
+
+    #[test]
+    fn lexical_finding_in_unsupported_file_reaches_findings_db() {
+        let repository = tempdir().expect("repository");
+        // Ruby has no native parser; the lexical pass flags the command sink.
+        fs::write(
+            repository.path().join("runner.rb"),
+            "def run(cmd)\n  system(\"ls \" + cmd)\nend\n",
+        )
+        .expect("rb");
+        let database = Database::open_in_memory().expect("database");
+        let summary = ProjectIndexService::new(&database)
+            .index_project(repository.path())
+            .expect("index");
+
+        // The finding is in the shared findings DB, with its CWE and source path.
+        let (count, cwe, path): (i64, String, String) = database
+            .connection()
+            .query_row(
+                "SELECT COUNT(*), COALESCE(MAX(f.cwe), ''), COALESCE(MAX(e.uri), '') \
+                 FROM findings f LEFT JOIN finding_evidence e ON e.finding_id = f.id \
+                 WHERE f.project_id = ?1 AND f.analyzer_key = 'lexical_scan'",
+                rusqlite::params![summary.project_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .expect("query findings");
+        assert!(count >= 1, "lexical finding must reach the findings DB");
+        assert_eq!(cwe, "CWE-78");
+        assert_eq!(path, "runner.rb");
+
+        // Low confidence marks it potential, not confirmed.
+        let confidence: f64 = database
+            .connection()
+            .query_row(
+                "SELECT confidence FROM findings \
+                 WHERE project_id = ?1 AND analyzer_key = 'lexical_scan' LIMIT 1",
+                rusqlite::params![summary.project_id],
+                |row| row.get(0),
+            )
+            .expect("confidence");
+        assert!(confidence < 0.5, "lexical findings are potential (low confidence)");
     }
 
     #[test]

@@ -56,6 +56,7 @@ pub mod identity;
 pub mod impact_analysis;
 pub mod import_resolver;
 pub mod language_registry;
+pub mod lexical_findings;
 pub mod lexical_scan;
 pub mod line_ledger;
 pub mod ml_inference;
