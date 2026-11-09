@@ -2,6 +2,60 @@
 
 use codetwin_core::{scan_progress, Database, ProjectIndexService};
 use std::fs;
+use std::sync::atomic::AtomicBool;
+
+#[test]
+fn incremental_rescan_progress_reports_reused_analysis_provenance() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("app.ts"), "export function run() { return 1; }").unwrap();
+    let db = Database::open_in_memory().unwrap();
+    let service = ProjectIndexService::new(&db);
+    service.index_project(dir.path()).unwrap();
+    // Rescan with no change: the file is unchanged and its analysis is reused.
+    let rescan = service.index_project(dir.path()).unwrap();
+
+    let page = scan_progress::page(db.connection(), &rescan.project_id, &rescan.run_id, 0, 2000).unwrap();
+    let unchanged = page
+        .events
+        .iter()
+        .find(|e| e.phase == "file_unchanged")
+        .expect("rescan reports an unchanged file");
+    // Provenance is explicit: reused, not freshly executed.
+    assert_eq!(unchanged.disposition.as_deref(), Some("unchanged"));
+    assert_eq!(unchanged.detail.as_deref(), Some("cached_analysis_reused"));
+    // A reused file is never reported as freshly indexed in the same rescan.
+    assert!(!page.events.iter().any(|e| e.phase == "file_indexed"));
+    assert_eq!(page.events.last().unwrap().phase, "run_completed");
+}
+
+#[test]
+fn cancelled_scan_progress_shows_failed_never_completed() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("app.ts"), "export const x = 1;\n").unwrap();
+    let db = Database::open_in_memory().unwrap();
+    let service = ProjectIndexService::new(&db);
+    // Cancel before the walk starts.
+    let cancel = AtomicBool::new(true);
+    let result = service.index_project_with_cancel(dir.path(), &cancel);
+    assert!(result.is_err(), "a cancelled scan returns an error");
+
+    let run: String = db
+        .connection()
+        .query_row(
+            "SELECT id FROM analysis_runs ORDER BY rowid DESC LIMIT 1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let project: String = db
+        .connection()
+        .query_row("SELECT project_id FROM analysis_runs WHERE id=?1", [&run], |r| r.get(0))
+        .unwrap();
+    let page = scan_progress::page(db.connection(), &project, &run, 0, 2000).unwrap();
+    let phases: Vec<&str> = page.events.iter().map(|e| e.phase.as_str()).collect();
+    assert!(phases.contains(&"run_failed"), "a cancelled scan records run_failed");
+    assert!(!phases.contains(&"run_completed"), "a cancelled scan never appears completed");
+}
 
 #[test]
 fn scan_progress_is_recorded_ordered_terminal_and_run_scoped() {

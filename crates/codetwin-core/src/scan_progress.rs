@@ -30,15 +30,17 @@ fn now_ms() -> i64 {
 
 /// Append one indexer progress event for `run_id` at `seq`. Progress is
 /// observability, so the caller treats a write failure as non-fatal (logs and
-/// continues) rather than failing the scan.
+/// continues) rather than failing the scan. Returns `true` if the row was
+/// inserted, `false` if a row already existed at `(run_id, seq)` — a sequence
+/// conflict the caller can detect rather than have silently swallowed.
 pub fn record_indexer_event(
     connection: &Connection,
     project_id: &str,
     run_id: &str,
     seq: i64,
     event: &ScanProgress,
-) -> Result<(), rusqlite::Error> {
-    connection.execute(
+) -> Result<bool, rusqlite::Error> {
+    let inserted = connection.execute(
         "INSERT OR IGNORE INTO scan_progress_events( \
            project_id, run_id, seq, phase, relative_path, language, disposition, detail, \
            symbols, routes, files_processed, bytes_processed, created_ms \
@@ -59,10 +61,11 @@ pub fn record_indexer_event(
             now_ms(),
         ],
     )?;
-    Ok(())
+    Ok(inserted == 1)
 }
 
 /// Append one orchestrator phase event (inventory/ledger/coverage/completed/…).
+/// Returns `true` if inserted, `false` on a `(run_id, seq)` conflict.
 pub fn record_phase_event(
     connection: &Connection,
     project_id: &str,
@@ -71,8 +74,8 @@ pub fn record_phase_event(
     phase: &str,
     detail: Option<&str>,
     files_processed: u64,
-) -> Result<(), rusqlite::Error> {
-    connection.execute(
+) -> Result<bool, rusqlite::Error> {
+    let inserted = connection.execute(
         "INSERT OR IGNORE INTO scan_progress_events( \
            project_id, run_id, seq, phase, detail, files_processed, created_ms \
          ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
@@ -86,7 +89,7 @@ pub fn record_phase_event(
             now_ms()
         ],
     )?;
-    Ok(())
+    Ok(inserted == 1)
 }
 
 /// One persisted scan progress event, as read back for the UI.
@@ -212,4 +215,35 @@ pub fn latest(
             read_event,
         )
         .optional()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::Database;
+
+    fn run_row(db: &Database) {
+        db.connection()
+            .execute_batch(
+                "INSERT INTO projects(id,root_path,display_name) VALUES ('p','/p','p');
+                 INSERT INTO analysis_runs(id,project_id,status,analyzer_version,run_kind) \
+                   VALUES ('r','p','running','v','source_index');",
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn duplicate_sequence_is_detected_not_silently_ignored() {
+        let db = Database::open_in_memory().unwrap();
+        run_row(&db);
+        let first = record_phase_event(db.connection(), "p", "r", 1, PHASE_INVENTORY, None, 3).unwrap();
+        assert!(first, "first write at a sequence is inserted");
+        // A second event re-using the same (run, seq) is a conflict — reported as
+        // false, not silently applied over the existing row.
+        let second = record_phase_event(db.connection(), "p", "r", 1, PHASE_LEDGER, None, 3).unwrap();
+        assert!(!second, "a sequence conflict is detected (returns false)");
+        // The original row is preserved (the conflicting write did not overwrite it).
+        let latest = latest(db.connection(), "p", "r").unwrap().unwrap();
+        assert_eq!(latest.phase, PHASE_INVENTORY);
+    }
 }
