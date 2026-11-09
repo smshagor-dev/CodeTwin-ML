@@ -57,6 +57,7 @@ pub mod impact_analysis;
 pub mod import_resolver;
 pub use codetwin_lang::registry as language_registry;
 pub mod coverage_metrics;
+pub mod coverage_snapshot;
 pub mod lexical_findings;
 pub mod lexical_scan;
 pub mod line_ledger;

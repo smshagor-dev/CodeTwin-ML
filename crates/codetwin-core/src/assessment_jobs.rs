@@ -293,6 +293,46 @@ impl<'a> AssessmentJobs<'a> {
         }
     }
 
+    /// Persist the assessment's run-scoped coverage snapshot, computed against
+    /// its pinned index run (source/line/route coverage) and the runs whose
+    /// findings belong to it (the index run plus each tool run). Stored
+    /// immutably so the assessment's metrics never drift as the project is
+    /// rescanned. A failure here fails the assessment rather than leaving it
+    /// "completed" without the coverage snapshot its reports depend on.
+    fn persist_coverage_snapshot(&self, job: &AssessmentJob) -> Result<(), String> {
+        let (Some(index_run_id), Some(snapshot_hash)) = (
+            job.index_run_id.as_deref(),
+            job.source_snapshot_hash.as_deref(),
+        ) else {
+            return Ok(()); // unpinned (legacy) job: nothing to snapshot
+        };
+        // Finding scope = the pinned index run (lexical leads) + each tool run of
+        // this assessment (e.g. SAST findings), read from the completed steps.
+        let mut finding_runs: Vec<String> = vec![index_run_id.to_string()];
+        let mut statement = self
+            .database
+            .connection()
+            .prepare("SELECT run_id FROM assessment_steps WHERE job_id=?1 AND run_id IS NOT NULL")
+            .map_err(err)?;
+        let rows = statement
+            .query_map([&job.id], |r| r.get::<_, String>(0))
+            .map_err(err)?;
+        for row in rows {
+            finding_runs.push(row.map_err(err)?);
+        }
+        let refs: Vec<&str> = finding_runs.iter().map(String::as_str).collect();
+        crate::coverage_snapshot::persist(
+            self.database.connection(),
+            &job.project_id,
+            index_run_id,
+            Some(&job.id),
+            snapshot_hash,
+            &refs,
+        )
+        .map_err(err)?;
+        Ok(())
+    }
+
     fn execute_steps(&self, job: &AssessmentJob, started: Instant) -> Result<(), String> {
         self.validate_snapshot_compatibility(job)?;
         for step in &job.steps {
@@ -326,6 +366,9 @@ impl<'a> AssessmentJobs<'a> {
             }
             self.boundary(job, started)?;
         }
+        // Every tool step succeeded: persist the immutable run-scoped coverage
+        // snapshot before the assessment is reported completed.
+        self.persist_coverage_snapshot(job)?;
         Ok(())
     }
 

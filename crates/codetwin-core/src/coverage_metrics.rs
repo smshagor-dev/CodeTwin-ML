@@ -16,12 +16,12 @@
 //!   finding is never auto-counted as a verified vulnerability.
 
 use rusqlite::Connection;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 /// A coverage value in a single, consistent representation so callers never
 /// confuse "untracked" with "zero".
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum CoverageValue {
     /// Numerator and a known denominator; `percentage` is derived.
@@ -66,7 +66,7 @@ impl CoverageValue {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CoverageMetric {
     pub id: String,
     pub name: String,
@@ -80,7 +80,7 @@ pub struct CoverageMetric {
     pub details: serde_json::Value,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CoverageMetrics {
     pub project_id: String,
     pub run_id: String,

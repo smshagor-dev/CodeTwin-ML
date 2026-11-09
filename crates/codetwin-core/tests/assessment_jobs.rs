@@ -266,6 +266,60 @@ fn distinct_revisions_pin_distinct_snapshots() {
 }
 
 #[test]
+fn each_assessment_persists_its_own_immutable_coverage_snapshot() {
+    let (root, db, project) = fixture();
+    let jobs = AssessmentJobs::new(&db);
+
+    // Assessment 1 on revision A.
+    let a = jobs.execute(&jobs.create_plan(request(&project)).unwrap().id).unwrap();
+    assert_eq!(a.status, "completed");
+    let snap_a = codetwin_core::coverage_snapshot::load_for_assessment(db.connection(), &a.id)
+        .unwrap()
+        .expect("assessment A has a persisted coverage snapshot");
+    assert_eq!(snap_a.index_run_id, a.index_run_id.clone().unwrap());
+    let a_metrics_before = serde_json::to_string(&snap_a.metrics).unwrap();
+
+    // Change source + reindex → revision B; run assessment 2.
+    fs::write(
+        root.path().join("app.ts"),
+        "export function run(s: string) { return s.length; }",
+    )
+    .unwrap();
+    ProjectIndexService::new(&db).index_project(root.path()).unwrap();
+    let b = jobs.execute(&jobs.create_plan(request(&project)).unwrap().id).unwrap();
+    assert_eq!(b.status, "completed");
+    let snap_b = codetwin_core::coverage_snapshot::load_for_assessment(db.connection(), &b.id)
+        .unwrap()
+        .expect("assessment B has a persisted coverage snapshot");
+
+    // Each assessment pins and stores its own revision's metrics.
+    assert_ne!(snap_a.index_run_id, snap_b.index_run_id);
+    assert_ne!(snap_a.source_snapshot_hash, snap_b.source_snapshot_hash);
+
+    // A's stored snapshot is immutable: unchanged after B's scan + assessment,
+    // because historical metrics are read from the store, never recomputed from
+    // the now-mutated project tables.
+    let snap_a_after = codetwin_core::coverage_snapshot::load_for_assessment(db.connection(), &a.id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        serde_json::to_string(&snap_a_after.metrics).unwrap(),
+        a_metrics_before,
+        "A's coverage snapshot is immutable after later scans"
+    );
+    // And the immutability trigger rejects any direct rewrite.
+    assert!(
+        db.connection()
+            .execute(
+                "UPDATE coverage_snapshots SET metrics_json='{}' WHERE assessment_job_id=?1",
+                [&a.id]
+            )
+            .is_err(),
+        "stored coverage snapshots are immutable"
+    );
+}
+
+#[test]
 fn file_count_and_non_regular_inputs_are_bounded_before_execution() {
     let (root, db, project) = fixture();
     fs::write(root.path().join("b.ts"), "export const b=1;").unwrap();

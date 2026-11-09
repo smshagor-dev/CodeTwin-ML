@@ -311,6 +311,26 @@ impl CoreToolRuntime {
                 }))
             }
             "coverage.metrics" => {
+                // Prefer the latest persisted, immutable coverage snapshot (an
+                // assessment's exact run-scoped metrics) over recomputing from
+                // mutable tables, so the agent sees the same numbers the
+                // assessment reported.
+                if let Some(snapshot) =
+                    crate::coverage_snapshot::load_latest_for_project(db.connection(), project_id)
+                        .map_err(|e| e.to_string())?
+                {
+                    return serde_json::to_value(json!({
+                        "source": "persisted_snapshot",
+                        "index_run_id": snapshot.index_run_id,
+                        "assessment_job_id": snapshot.assessment_job_id,
+                        "source_snapshot_hash": snapshot.source_snapshot_hash,
+                        "created_at": snapshot.created_at,
+                        "metrics": snapshot.metrics,
+                    }))
+                    .map_err(|e| e.to_string());
+                }
+                // No assessment snapshot yet: compute on the fly for the latest
+                // index run (routes/lines snapshot-scoped; findings = that run's).
                 let Some(run_id) =
                     crate::line_ledger::latest_run_id(db.connection(), project_id)
                         .map_err(|e| e.to_string())?
@@ -323,7 +343,12 @@ impl CoreToolRuntime {
                 let metrics =
                     crate::coverage_metrics::compute(db.connection(), project_id, &run_id)
                         .map_err(|e| e.to_string())?;
-                serde_json::to_value(&metrics).map_err(|e| e.to_string())
+                serde_json::to_value(json!({
+                    "source": "computed_latest_index_run",
+                    "index_run_id": run_id,
+                    "metrics": metrics,
+                }))
+                .map_err(|e| e.to_string())
             }
             "dataset.examples" => {
                 let Some(root) = &self.datasets_root else {
