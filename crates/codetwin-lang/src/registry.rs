@@ -433,6 +433,68 @@ pub fn detect(path_str: &str, head: &[u8]) -> Detection {
     Detection::unknown(looks_binary(head))
 }
 
+/// Honest, per-language capability record. `detection` is always true for a
+/// registered language; the analysis capabilities reflect what is *actually*
+/// implemented today, so support is never overstated.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LanguageCapability {
+    pub language: String,
+    pub example_extension: String,
+    /// The language is recognised by the registry.
+    pub detection: bool,
+    /// A native (tree-sitter) grammar parses it into an AST.
+    pub native_parsing: bool,
+    /// Block/structure recoverable (native parse or structural tier).
+    pub structural_analysis: bool,
+    /// Cross-file data-flow / semantic analysis — not yet implemented for any
+    /// language, so this is honestly `false` everywhere until real data-flow
+    /// lands. Detecting a language is not the same as semantically analysing it.
+    pub semantic_dataflow: bool,
+    /// Token-level lexical inspection + security probes are available.
+    pub lexical_fallback: bool,
+    /// Dedicated native security rules exist for this language's AST.
+    pub native_security_rules: bool,
+    pub tier: AnalysisTier,
+}
+
+/// Representative extensions worth reporting capabilities for. Detection covers
+/// far more than this; these are the languages a capability matrix should name.
+const CAPABILITY_SAMPLE_EXTS: &[&str] = &[
+    // Native (tree-sitter) tier
+    "rs", "go", "py", "ts", "js", "c", "cpp", "java", "php",
+    // Lexical tier (recognised, no grammar wired yet)
+    "cs", "kt", "rb", "swift", "dart", "scala", "sol", "asm", "lua", "pl", "r", "jl",
+    // Structural data/config/markup
+    "html", "xml", "json", "yaml", "sql",
+];
+
+/// Produce an honest capability matrix for the registry's notable languages.
+pub fn language_capabilities() -> Vec<LanguageCapability> {
+    let mut out = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    for ext in CAPABILITY_SAMPLE_EXTS {
+        if let Some(profile) = profile_for_extension(ext) {
+            if !seen.insert(profile.name) {
+                continue;
+            }
+            out.push(LanguageCapability {
+                language: profile.name.to_string(),
+                example_extension: (*ext).to_string(),
+                detection: true,
+                native_parsing: profile.tree_sitter,
+                structural_analysis: profile.tier >= AnalysisTier::Structural,
+                // No cross-file data-flow engine exists yet for any language.
+                semantic_dataflow: false,
+                lexical_fallback: profile.tier >= AnalysisTier::Lexical,
+                // Dedicated AST security rules currently track the native parsers.
+                native_security_rules: profile.tree_sitter,
+                tier: profile.tier,
+            });
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -550,5 +612,23 @@ mod tests {
         assert!(AnalysisTier::Native > AnalysisTier::Structural);
         assert!(AnalysisTier::Structural > AnalysisTier::Lexical);
         assert!(AnalysisTier::Lexical > AnalysisTier::Unresolved);
+    }
+
+    #[test]
+    fn capability_matrix_is_honest() {
+        let caps = language_capabilities();
+        let rust = caps.iter().find(|c| c.language == "Rust").expect("rust");
+        assert!(rust.native_parsing && rust.structural_analysis);
+        assert!(rust.native_security_rules);
+        // No language claims semantic data-flow yet — detection != analysis.
+        assert!(!rust.semantic_dataflow, "no cross-file data-flow claimed");
+
+        let ruby = caps.iter().find(|c| c.language == "Ruby").expect("ruby");
+        assert!(!ruby.native_parsing, "Ruby is lexical, not native");
+        assert!(ruby.lexical_fallback && !ruby.native_security_rules);
+        assert_eq!(ruby.tier, AnalysisTier::Lexical);
+
+        // No language is reported as semantically analysed anywhere (honest).
+        assert!(caps.iter().all(|c| !c.semantic_dataflow));
     }
 }
