@@ -225,6 +225,10 @@ impl<'a> ProjectIndexService<'a> {
                 // per-line coverage ledger via the lexical fallback so no
                 // in-scope source line is left unaccounted. Runs in its own
                 // transactions after the index commit (never nested).
+                // Independent, run-scoped file inventory (written before the
+                // ledger pass) so coverage metrics can validate the ledger
+                // against an authoritative expected set.
+                build_scan_inventory(self.database.connection(), &project, &run_id, &result);
                 record_coverage_ledger(self.database.connection(), &project, &run_id, &result);
                 Ok(summary)
             }
@@ -432,6 +436,127 @@ fn persist_index_result(
 /// given a per-line ledger — a measurable, honest coverage limitation rather
 /// than loading an arbitrarily large asset.
 const MAX_LEXICAL_FALLBACK_BYTES: u64 = 2_000_000;
+
+/// Write the independent, run-scoped file inventory for every file the indexer
+/// walked (natively parsed and unparsed). This is the authoritative "expected"
+/// set used to validate the coverage ledger; it is populated independently of
+/// the ledger pass and re-hashes each file to detect content changes during the
+/// scan. Best-effort and side-effect-only.
+fn build_scan_inventory(
+    connection: &Connection,
+    project: &ProjectRecord,
+    run_id: &str,
+    result: &IndexResult,
+) {
+    let case_insensitive = is_windows_path_identity(&project.path_identity);
+    let root = Path::new(&project.root_path);
+    for indexed in &result.indexed_files {
+        record_inventory_entry(
+            connection,
+            project,
+            run_id,
+            root,
+            case_insensitive,
+            &indexed.relative_path,
+            "indexed",
+            Some(&indexed.content_hash),
+        );
+    }
+    for entry in &result.inventoried_unparsed {
+        record_inventory_entry(
+            connection,
+            project,
+            run_id,
+            root,
+            case_insensitive,
+            &entry.relative_path,
+            "inventoried_unparsed",
+            None,
+        );
+    }
+}
+
+/// Record one file in `scan_file_inventory`, computing its content hash and
+/// line count independently of the ledger. `expected_hash` (the hash the
+/// indexer computed) lets us flag a file that changed during the scan.
+#[allow(clippy::too_many_arguments)]
+fn record_inventory_entry(
+    connection: &Connection,
+    project: &ProjectRecord,
+    run_id: &str,
+    root: &Path,
+    case_insensitive: bool,
+    relative_path: &str,
+    discovery_status: &str,
+    expected_hash: Option<&str>,
+) {
+    let Some(identity) = normalize_relative_path(relative_path, case_insensitive) else {
+        return;
+    };
+    let file_identifier = file_id(&project.id, &identity);
+    let detection = crate::language_registry::detect_by_path(relative_path);
+    let full_path = root.join(relative_path);
+
+    let (byte_size, mut read_status, mut error): (u64, &str, Option<String>) =
+        match fs::metadata(&full_path) {
+            Ok(metadata) if metadata.len() > MAX_LEXICAL_FALLBACK_BYTES => {
+                (metadata.len(), "too_large", None)
+            }
+            Ok(metadata) => (metadata.len(), "read", None),
+            Err(e) => (0, "read_error", Some(e.to_string())),
+        };
+
+    let (content_hash, line_count) = if read_status == "read" {
+        match fs::read(&full_path) {
+            Ok(bytes) => {
+                let hash = crate::collaboration::sha256_hex(&bytes);
+                if let Some(expected) = expected_hash {
+                    if expected != hash {
+                        read_status = "changed_during_scan";
+                        error = Some(format!("hash mismatch: expected {expected}, read {hash}"));
+                    }
+                }
+                let text = String::from_utf8_lossy(&bytes);
+                (hash, text.lines().count() as i64)
+            }
+            Err(e) => {
+                read_status = "read_error";
+                error = Some(e.to_string());
+                (expected_hash.unwrap_or("").to_string(), 0)
+            }
+        }
+    } else {
+        (expected_hash.unwrap_or("").to_string(), 0)
+    };
+
+    let id = format!("{run_id}:{file_identifier}");
+    let _ = connection.execute(
+        "INSERT INTO scan_file_inventory( \
+           id, project_id, run_id, file_id, relative_path, content_hash, expected_line_count, \
+           byte_size, language, discovery_status, read_status, analyzer_capability, error \
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13) \
+         ON CONFLICT(project_id, run_id, file_id) DO UPDATE SET \
+           content_hash = excluded.content_hash, expected_line_count = excluded.expected_line_count, \
+           byte_size = excluded.byte_size, language = excluded.language, \
+           discovery_status = excluded.discovery_status, read_status = excluded.read_status, \
+           analyzer_capability = excluded.analyzer_capability, error = excluded.error",
+        params![
+            id,
+            project.id,
+            run_id,
+            file_identifier,
+            relative_path,
+            content_hash,
+            line_count,
+            byte_size as i64,
+            detection.language,
+            discovery_status,
+            read_status,
+            detection.tier.as_str(),
+            error,
+        ],
+    );
+}
 
 /// Persist a per-line coverage ledger for every in-scope file in the run:
 /// natively-parsed files are classified at the structural tier (or partial, if

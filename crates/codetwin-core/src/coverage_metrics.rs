@@ -95,38 +95,78 @@ fn count(connection: &Connection, sql: &str, args: &[&str]) -> Result<u64, rusql
 /// Per-file result of validating the ledger intervals against the file's total.
 #[derive(Default)]
 struct LineAccounting {
-    total_lines: u64,
-    /// Lines in files whose intervals exactly tile `[1, total_lines]`.
+    /// True once the independent `scan_file_inventory` exists for this run.
+    has_inventory: bool,
+    /// Files in the independent inventory (the expected set).
+    inventory_files: u64,
+    /// Independent expected-line denominator (sum of inventory line counts).
+    inventory_lines: u64,
+    /// Inventory files that also have a ledger record.
+    ledgered_files: u64,
+    /// Lines in files that match the inventory (present, hash ok, count ok, and
+    /// whose intervals exactly tile `[1, total]`).
     cleanly_accounted: u64,
+    missing_from_ledger: u64,
+    hash_mismatches: u64,
+    count_mismatches: u64,
     missing_interval_files: u64,
     overlapping_files: u64,
+    changed_during_scan: u64,
 }
 
-/// Validate that each file's ledger intervals tile `[1, total_lines]` exactly —
-/// no gaps, overlaps, or duplicates — so the accounting cannot silently claim a
-/// line is covered when it is not.
+/// Validate the per-line ledger against the **independent** `scan_file_inventory`
+/// (the authoritative expected set), detecting missing files, content-hash
+/// mismatches, line-count mismatches, files changed during the scan, and broken
+/// interval tiling (gaps / overlaps / duplicates). Because the denominator comes
+/// from the inventory — not the ledger — a file missing from the ledger lowers
+/// coverage instead of silently reading 100%.
 fn validate_line_accounting(
     connection: &Connection,
     project_id: &str,
     run_id: &str,
 ) -> Result<LineAccounting, rusqlite::Error> {
-    // Per-file declared totals.
-    let mut totals: BTreeMap<String, u64> = BTreeMap::new();
+    // Independent expected set: (file_id -> (expected_line_count, hash, read_status)).
+    let mut inventory: BTreeMap<String, (u64, String, String)> = BTreeMap::new();
     {
         let mut stmt = connection.prepare(
-            "SELECT file_id, total_lines FROM source_line_ledger_file \
-             WHERE project_id = ?1 AND run_id = ?2",
+            "SELECT file_id, expected_line_count, content_hash, read_status \
+             FROM scan_file_inventory WHERE project_id = ?1 AND run_id = ?2",
         )?;
         let rows = stmt.query_map([project_id, run_id], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)? as u64))
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, i64>(1)? as u64,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+            ))
         })?;
         for row in rows {
-            let (file_id, total) = row?;
-            totals.insert(file_id, total);
+            let (file_id, lines, hash, read_status) = row?;
+            inventory.insert(file_id, (lines, hash, read_status));
         }
     }
 
-    // Intervals per file, ordered.
+    // Ledger per-file totals + hashes.
+    let mut ledger_file: BTreeMap<String, (u64, String)> = BTreeMap::new();
+    {
+        let mut stmt = connection.prepare(
+            "SELECT file_id, total_lines, content_hash FROM source_line_ledger_file \
+             WHERE project_id = ?1 AND run_id = ?2",
+        )?;
+        let rows = stmt.query_map([project_id, run_id], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, i64>(1)? as u64,
+                row.get::<_, String>(2)?,
+            ))
+        })?;
+        for row in rows {
+            let (file_id, total, hash) = row?;
+            ledger_file.insert(file_id, (total, hash));
+        }
+    }
+
+    // Ledger intervals per file, ordered.
     let mut intervals: BTreeMap<String, Vec<(u64, u64)>> = BTreeMap::new();
     {
         let mut stmt = connection.prepare(
@@ -146,19 +186,37 @@ fn validate_line_accounting(
         }
     }
 
-    let mut acc = LineAccounting::default();
-    for (file_id, total) in &totals {
-        acc.total_lines += *total;
-        let runs = intervals.get(file_id).cloned().unwrap_or_default();
-        // An empty file (total 0) is trivially tiled.
-        if *total == 0 && runs.is_empty() {
-            continue;
+    let mut acc = LineAccounting {
+        has_inventory: !inventory.is_empty(),
+        ..Default::default()
+    };
+    for (file_id, (expected_lines, inv_hash, read_status)) in &inventory {
+        acc.inventory_files += 1;
+        acc.inventory_lines += *expected_lines;
+        if read_status == "changed_during_scan" {
+            acc.changed_during_scan += 1;
         }
+        let Some((ledger_total, ledger_hash)) = ledger_file.get(file_id) else {
+            // In the expected set but absent from the ledger: its lines are in
+            // the denominator but not accounted.
+            acc.missing_from_ledger += 1;
+            continue;
+        };
+        acc.ledgered_files += 1;
+        let hash_ok = ledger_hash == inv_hash;
+        if !hash_ok {
+            acc.hash_mismatches += 1;
+        }
+        let count_ok = ledger_total == expected_lines;
+        if !count_ok {
+            acc.count_mismatches += 1;
+        }
+        // Validate interval tiling of [1, ledger_total].
+        let runs = intervals.get(file_id).cloned().unwrap_or_default();
         let mut expected_next = 1u64;
         let mut clean = true;
         for (start, end) in &runs {
             if *start != expected_next {
-                // gap (start > expected) or overlap/duplicate (start < expected)
                 clean = false;
                 if *start < expected_next {
                     acc.overlapping_files += 1;
@@ -167,15 +225,13 @@ fn validate_line_accounting(
             }
             expected_next = end + 1;
         }
-        if clean && expected_next.saturating_sub(1) == *total {
-            acc.cleanly_accounted += *total;
-        } else {
-            if clean {
-                // No overlap, but the intervals did not reach total_lines.
-                acc.missing_interval_files += 1;
-            }
-            // Count the validly tiled prefix as accounted; the rest is unresolved.
-            acc.cleanly_accounted += expected_next.saturating_sub(1).min(*total);
+        let tiled = clean && expected_next.saturating_sub(1) == *ledger_total;
+        if clean && !tiled {
+            acc.missing_interval_files += 1;
+        }
+        // Count as accounted only when everything agrees.
+        if tiled && count_ok && hash_ok {
+            acc.cleanly_accounted += *expected_lines;
         }
     }
     Ok(acc)
@@ -187,8 +243,10 @@ pub fn compute(
     project_id: &str,
     run_id: &str,
 ) -> Result<CoverageMetrics, rusqlite::Error> {
-    // Independent denominator for this run: the number of files the indexer
-    // walked (recorded by source-indexer, not derived from the ledger).
+    // Independent expected set: the run-scoped scan inventory (hashes + expected
+    // line counts), written independently of the ledger. Falls back to the run's
+    // files_scanned for runs that predate the inventory.
+    let acc = validate_line_accounting(connection, project_id, run_id)?;
     let files_scanned = count(
         connection,
         "SELECT COALESCE(MAX(files_scanned), 0) FROM analysis_runs WHERE id = ?1",
@@ -200,52 +258,66 @@ pub fn compute(
         &[project_id, run_id],
     )?;
 
+    let (inventory_denominator, inventory_numerator, missing_files) = if acc.has_inventory {
+        (acc.inventory_files, acc.ledgered_files, acc.missing_from_ledger)
+    } else {
+        let denom = files_scanned.max(files_ledgered);
+        (denom, files_ledgered, denom.saturating_sub(files_ledgered))
+    };
+
     // --- 1. File inventory coverage (independent denominator) ---
-    let inventory_denominator = files_scanned.max(files_ledgered);
-    let missing_files = inventory_denominator.saturating_sub(files_ledgered);
     let file_inventory = CoverageMetric {
         id: "file_inventory".into(),
         name: "File inventory coverage".into(),
         value: CoverageValue::ratio_or_empty(
-            files_ledgered,
+            inventory_numerator,
             inventory_denominator,
             "no files were in scope for this run",
         ),
         scope: "this index run".into(),
-        method: "files with a persisted per-line disposition / files the indexer walked (files_scanned)".into(),
+        method: "files present in both the independent scan inventory and the ledger / files in the inventory".into(),
         unresolved: missing_files,
-        notes: "Denominator is the run's independent files_scanned, so a walked file missing from the ledger shows as uncovered rather than silently 100%.".into(),
-        details: serde_json::json!({ "files_ledgered": files_ledgered, "files_walked": files_scanned, "missing_from_ledger": missing_files }),
+        notes: "Denominator is the independent scan_file_inventory (or files_scanned for older runs), so a walked file missing from the ledger shows as uncovered rather than silently 100%.".into(),
+        details: serde_json::json!({
+            "inventory_files": acc.inventory_files,
+            "ledgered_files": acc.ledgered_files,
+            "files_walked": files_scanned,
+            "missing_from_ledger": missing_files,
+            "content_hash_mismatches": acc.hash_mismatches,
+            "changed_during_scan": acc.changed_during_scan,
+            "has_independent_inventory": acc.has_inventory,
+        }),
     };
 
-    // --- 2. Source-line accounting coverage (interval-validated) ---
-    let acc = validate_line_accounting(connection, project_id, run_id)?;
-    let line_unresolved = acc.total_lines.saturating_sub(acc.cleanly_accounted);
-    // If walked files are missing from the ledger, their line counts are unknown,
-    // so the true total is unknowable — report a count, never a false 100%.
-    // Otherwise, with every walked file present, the ledger total is a trustworthy
-    // denominator.
-    let line_value = if missing_files > 0 {
-        CoverageValue::CountOnly {
-            numerator: acc.cleanly_accounted,
-        }
-    } else if acc.total_lines == 0 {
+    // --- 2. Source-line accounting coverage (validated vs independent inventory) ---
+    let line_value = if !acc.has_inventory {
+        CoverageValue::unmeasured(
+            "no independent scan inventory for this run (predates scan_file_inventory)",
+        )
+    } else if acc.inventory_lines == 0 {
         CoverageValue::unmeasured("no source lines in scope for this run")
     } else {
-        CoverageValue::ratio(acc.cleanly_accounted, acc.total_lines)
+        // Denominator is the INDEPENDENT inventory line total, so a missing file
+        // genuinely lowers coverage below 100%.
+        CoverageValue::ratio(acc.cleanly_accounted, acc.inventory_lines)
     };
     let line_accounting = CoverageMetric {
         id: "source_line_accounting".into(),
         name: "Source-line accounting coverage".into(),
         value: line_value,
         scope: "this index run".into(),
-        method: "lines in files whose intervals exactly tile [1, total] / total lines; denominator is trustworthy only when every walked file is ledgered".into(),
-        unresolved: line_unresolved + missing_files,
-        notes: "Intervals are validated for gaps, overlaps, and duplicates. If any walked file is missing from the ledger its lines are unknown, so the metric is reported as a count (unknown total), never a false 100%. Blank/comment/blocked/partial lines are accounted for but not semantically verified.".into(),
+        method: "lines in files that match the inventory (present, hash ok, count ok, intervals tile [1,total]) / independent inventory line total".into(),
+        unresolved: acc.inventory_lines.saturating_sub(acc.cleanly_accounted),
+        notes: "Validated against the independent scan inventory: detects missing files, content-hash mismatches, line-count mismatches, files changed during the scan, and interval gaps/overlaps/duplicates. A missing file cannot read 100%.".into(),
         details: serde_json::json!({
+            "inventory_lines": acc.inventory_lines,
+            "cleanly_accounted": acc.cleanly_accounted,
+            "missing_from_ledger": acc.missing_from_ledger,
+            "content_hash_mismatches": acc.hash_mismatches,
+            "line_count_mismatches": acc.count_mismatches,
             "files_with_missing_intervals": acc.missing_interval_files,
             "files_with_overlaps": acc.overlapping_files,
-            "walked_files_missing_from_ledger": missing_files,
+            "changed_during_scan": acc.changed_during_scan,
         }),
     };
 
@@ -305,7 +377,7 @@ pub fn compute(
         method: "unmeasured; structural AST line count provided for context".into(),
         unresolved: 0,
         notes: "Semantic (data-flow) analysis is not yet implemented, so it is reported as unmeasured rather than approximated from native parser tiers.".into(),
-        details: serde_json::json!({ "structural_ast_lines": native_lines, "total_lines": acc.total_lines }),
+        details: serde_json::json!({ "structural_ast_lines": native_lines, "inventory_lines": acc.inventory_lines }),
     };
 
     // --- 5. Route discovery coverage (denominator genuinely unknown) ---
@@ -494,14 +566,21 @@ mod tests {
             }
             other => panic!("expected ratio, got {other:?}"),
         }
-        // Line accounting must NOT read 100%: with a walked file missing from the
-        // ledger its line count is unknown, so the total is reported as a count.
+        // Line accounting must NOT read 100%: the independent inventory still
+        // knows the missing file's lines, so coverage drops below 100%.
         let lines = metric(&metrics, "source_line_accounting");
-        assert!(
-            matches!(lines.value, CoverageValue::CountOnly { .. }),
-            "missing file => unknown line total (CountOnly), got {:?}",
-            lines.value
-        );
+        match lines.value {
+            CoverageValue::Ratio {
+                numerator,
+                denominator,
+                percentage,
+            } => {
+                assert!(numerator < denominator, "missing file must lower line coverage");
+                assert!(percentage < 100.0);
+            }
+            other => panic!("expected ratio against the independent inventory, got {other:?}"),
+        }
+        assert!(lines.details["missing_from_ledger"].as_u64().unwrap() >= 1);
     }
 
     #[test]
