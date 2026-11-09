@@ -94,18 +94,41 @@ and counted into `files_scanned` in `persistent_index.rs`.
 Verified by `cargo test -p source-indexer` — **66 unit + 2 integration tests
 pass**, including `inventories_unsupported_language_files_instead_of_dropping`.
 
+### ✅ Verified — Persisted per-source-line ledger, populated during real scans (§4, §13)
+
+Migration `0060_source_line_ledger` adds two tables: `source_line_ledger`
+(compact run-length interval rows keyed by scan run + file) and
+`source_line_ledger_file` (per-file roll-up), with indexes and CHECK
+constraints. The `line_ledger` service records (idempotently per
+project/run/file) and reads coverage back (`coverage_for_run`).
+
+Crucially, this is **wired into the real scan**: `ProjectIndexService`, after
+the index transaction commits, runs the lexical fallback over every file
+inventoried without a native parser and persists its per-line ledger
+(`record_unparsed_coverage`, size-guarded at 2 MB, best-effort so a single file
+never fails the index).
+
+Verified by:
+- `cargo test -p codetwin-core --lib line_ledger::` → 4 tests (record/read-back,
+  idempotent re-record, compact intervals, blocked-binary recorded not lost).
+- `cargo test -p codetwin-core --lib persistent_index::` → 12 tests, including
+  `index_records_line_ledger_for_unparsed_files` (a real `index_project`
+  line-accounts an unsupported-language `.rb` file).
+
 ### 🟡 Partial / 🔴 Remaining (not claimed as done)
 
 | Item | Status | Note |
 |---|---|---|
-| P0 #2 persisted per-line ledger (DB) | 🟡 Partial | `lexical_scan` produces the ledger; persisting it to a DB table (migration) and attaching lexical findings to the scan is **not yet wired**. Currently in-memory/returnable only. |
+| P0 #2 persisted per-line ledger (DB) | ✅ Verified | Migration 0060 + `line_ledger` service + populated during real indexing (see above). |
+| Per-line ledger for **native** files | 🟡 Partial | The ledger is populated for unparsed (lexical-tier) files today. Native-parsed files (TS/JS/Py/Rust/Go/C/C++/Java/PHP) get symbol/route analysis but not yet a per-line disposition row — a follow-up. |
+| Lexical findings in reports/UI | 🔴 Not started | `lexical_scan` produces CWE findings; they are not yet inserted into the findings store / SARIF / desktop UI. |
 | P0 #1 native parsers for new languages | 🔴 Not started | New languages are at `Lexical` tier; no new tree-sitter grammars added. Tier labels are honest about this. |
-| `project-discovery` detection | 🔴 Not started | Still 9-language (leaf crate; cannot depend on `codetwin-core`). The canonical registry lives in `codetwin-core`; `project-discovery` not yet migrated. |
+| `project-discovery` detection | 🔴 Not started | Still 9-language (leaf crate; cannot depend on `codetwin-core`). Needs the registry extracted to a shared leaf crate. |
 | P1 live file/line progress (§12) | 🔴 Not started | `assessment_stream.rs` still lacks current_file/line/function fields. |
-| P1 seven coverage metrics (§13) | 🔴 Not started | Still a check-level ledger. |
+| P1 seven coverage metrics (§13) | 🔴 Not started | Line-coverage metric now computable from the ledger (`coverage_for_run`); the other six not yet assembled into one report. |
 | P2 cross-language / FFI edges (§6) | 🔴 Not started | — |
 | P2 additional route frameworks (§5) | 🔴 Not started | NestJS/Spring/ASP.NET/Rails/Gin not added. |
-| Agent + dataset wiring to new modules | 🔴 Not started | Registry/lexical not yet consumed by specialist workers or the orchestrator. |
+| Agent + dataset wiring to new modules | 🔴 Not started | Registry/lexical not yet consumed by specialist workers or the dataset subsystem. |
 
 ### Preserved (not touched)
 
@@ -123,8 +146,15 @@ pass**, including `inventories_unsupported_language_files_instead_of_dropping`.
 |---|---|
 | `cargo test -p codetwin-core --lib language_registry::` | 11 passed |
 | `cargo test -p codetwin-core --lib lexical_scan::` | 10 passed |
+| `cargo test -p codetwin-core --lib line_ledger::` | 4 passed |
+| `cargo test -p codetwin-core --lib persistent_index::` | 12 passed |
+| `cargo test -p codetwin-core --lib` (whole crate) | 375 passed |
 | `cargo test -p source-indexer` | 66 + 2 passed |
+| `cargo clippy -p codetwin-core --lib --tests -- -D warnings` | clean |
+| `cargo clippy -p source-indexer --lib --tests -- -D warnings` | clean |
+| `cargo check -p codetwin-desktop` | compiles |
 
-Not yet run on this branch: full workspace `cargo test`, Clippy `-D warnings`,
-desktop build, frontend checks, Linux target. These remain before the branch is
-merge-ready.
+Not yet run on this branch: full **workspace** `cargo test` / clippy (all 19
+crates), Tauri desktop **production build** (`tauri build`), frontend `tsc` +
+vitest, and the Linux target. CI is reported as billing-blocked, so those
+remain to validate before merge.
