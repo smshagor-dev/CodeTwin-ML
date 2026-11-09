@@ -17,6 +17,7 @@ qa-analyzer = { path = "../qa-analyzer" }
 qa-execution = { path = "../qa-execution" }
 rusqlite.workspace = true
 ring = "0.17.14"
+regex.workspace = true
 reqwest.workspace = true
 research-retrieval = { path = "../research-retrieval" }
 runtime-analyzer = { path = "../runtime-analyzer" }
