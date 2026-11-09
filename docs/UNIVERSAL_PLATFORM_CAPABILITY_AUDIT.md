@@ -129,7 +129,7 @@ Verified by:
 | P2 cross-language / FFI edges (§6) | 🔴 Not started | — |
 | P2 additional route frameworks (§5) | 🔴 Not started | NestJS/Spring/ASP.NET/Rails/Gin not added. |
 | Agent coverage/context wiring (P0.5) | ✅ Verified | New read-only agent tool `coverage.summary` exposes the per-line ledger + per-language analysis tiers + limitations; lexical findings already reach the agent `findings` tool (P0.3). Test `language_coverage_and_latest_run_id_expose_per_language_tiers`. |
-| Dataset ↔ agent evidence wiring (P0.5) | 🔴 Not started | `dataset-benchmark` exists with integrity/provenance; retrieval-into-agent-investigation not yet wired. |
+| Dataset ↔ agent retrieval (P0.5) | ✅ Verified | `dataset-benchmark::retrieval::retrieve_by_cwe` (offline-first, SHA-256 integrity gating, provenance, "reference not project findings / not training" disclaimer) + agent tool `dataset.examples` with `CoreToolRuntime::with_datasets_root`. Tests: retrieval provenance/integrity, integrity-skip, offline-graceful. **Desktop one-liner** (`.with_datasets_root(default_datasets_root())` in `workflow_commands.rs`) deferred — that file holds the uncommitted `data_dir` refactor; applying it there avoids entangling that preserved change. |
 | Per-language capability matrix (P0.6) | ✅ Verified | `language_capabilities()` reports, per language, detection/native_parsing/structural/semantic_dataflow(false everywhere)/lexical_fallback/native_security_rules/tier — honest, no relabeling. Test `capability_matrix_is_honest`. |
 | New **native** grammars (P0.6) | 🔴 Env-gated | Adding real tree-sitter grammars (Ruby/C#/Swift/…) needs new C-compiled deps; this environment has documented `cc`/RAM build fragility and CI is billing-blocked, so new grammars are deferred. Tiers remain honest (lexical) rather than relabeled. |
 
@@ -177,9 +177,10 @@ branch `universal-platform-gaps`, base `scan-report-exports`.
 selection; its inventory already records unparsed files). Wiring it is a small
 follow-up if richer `inventoried_unparsed` language labels are wanted.
 
-**Done through P0.6-reporting** (commit `3b709c1`). P0.5 agent coverage context
-(`coverage.summary` tool) and P0.6 capability matrix are in. **Remaining:**
-- P0.5 dataset→agent evidence wiring (retrieval + provenance into investigations).
+**Done through P0.5 (complete)** incl. dataset retrieval (commit `101e168`) and
+P0.6 capability-matrix reporting (`3b709c1`). **Remaining:**
+- Desktop one-liner to enable `dataset.examples` (`.with_datasets_root(...)` in
+  `workflow_commands.rs` — apply alongside the uncommitted data_dir refactor).
 - P0.6 real native grammars (env-gated — needs new C deps; see table).
 - **P0.7/P0.8** — mixed-language acceptance fixture (frontend/API/DB + payment/
   refund/cashback + C/C++/Rust/Go/Py/JS/TS/Assembly + unknown files), run the
