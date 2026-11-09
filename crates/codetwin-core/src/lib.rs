@@ -55,7 +55,7 @@ pub mod guided_security;
 pub mod identity;
 pub mod impact_analysis;
 pub mod import_resolver;
-pub mod language_registry;
+pub use codetwin_lang::registry as language_registry;
 pub mod lexical_findings;
 pub mod lexical_scan;
 pub mod line_ledger;

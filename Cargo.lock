@@ -753,6 +753,7 @@ dependencies = [
  "candle-core",
  "candle-nn",
  "candle-transformers",
+ "codetwin-lang",
  "database-analyzer",
  "dependency-audit",
  "lsp-enrichment",
@@ -807,6 +808,13 @@ dependencies = [
  "web-security-testing",
  "windows-service",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "codetwin-lang"
+version = "0.1.0"
+dependencies = [
+ "serde",
 ]
 
 [[package]]
@@ -4156,6 +4164,7 @@ dependencies = [
 name = "project-discovery"
 version = "0.1.0"
 dependencies = [
+ "codetwin-lang",
  "serde",
  "tempfile",
  "thiserror 2.0.21",
