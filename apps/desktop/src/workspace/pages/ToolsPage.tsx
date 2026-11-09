@@ -8,6 +8,7 @@ import { useWorkspace } from "../WorkspaceContext";
 
 import { AssessmentPanel } from "../AssessmentPanel";
 import { CoveragePanel } from "../CoveragePanel";
+import { ScanProgressPanel } from "../ScanProgressPanel";
 
 export function ToolsPage() {
   const { projects, activeProjectId, setActiveProjectId } = useWorkspace();
@@ -109,6 +110,7 @@ export function ToolsPage() {
   return <div>
     <PageHeader eyebrow="CYBERSECURITY WORKFLOWS" title="Tool Library" description="Find supported workflows, inspect their prerequisites and see what is still planned. Opening a workflow does not start a scan." actions={<button className="ws-button ws-button-secondary" disabled={loading} onClick={() => setRefresh(value => value + 1)}>Refresh availability</button>}/>
     {activeProjectId && <AssessmentPanel key={activeProjectId} projectId={activeProjectId} projectName={projects.find(project => project.id === activeProjectId)?.display_name ?? activeProjectId}/>}
+    {activeProjectId && <ScanProgressPanel key={`scan-${activeProjectId}`} projectId={activeProjectId}/>}
     {activeProjectId && <CoveragePanel key={`cov-${activeProjectId}`} projectId={activeProjectId}/>}
     <div className="ws-tool-filters">
       <ProjectSelect projects={projects} value={activeProjectId} onChange={setActiveProjectId}/>

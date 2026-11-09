@@ -167,6 +167,35 @@ pub fn page(
     })
 }
 
+/// The most recent source-index run for a project — lets the UI discover the
+/// run to poll (the active one while a scan is in flight, or the last one).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct LatestScanRun {
+    pub run_id: String,
+    pub status: String,
+}
+
+/// The newest `source_index` run for a project, or `None` if never scanned.
+pub fn latest_run(
+    connection: &Connection,
+    project_id: &str,
+) -> Result<Option<LatestScanRun>, rusqlite::Error> {
+    connection
+        .query_row(
+            "SELECT id, status FROM analysis_runs \
+             WHERE project_id = ?1 AND run_kind = 'source_index' \
+             ORDER BY rowid DESC LIMIT 1",
+            [project_id],
+            |row| {
+                Ok(LatestScanRun {
+                    run_id: row.get(0)?,
+                    status: row.get(1)?,
+                })
+            },
+        )
+        .optional()
+}
+
 /// The latest single event for a run — the current progress snapshot.
 pub fn latest(
     connection: &Connection,

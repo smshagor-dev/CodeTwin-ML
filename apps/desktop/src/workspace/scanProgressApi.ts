@@ -1,0 +1,159 @@
+import { invoke } from "@tauri-apps/api/core";
+
+/** One persisted scan progress event (mirrors Rust `ScanProgressEvent`). */
+export interface ScanProgressEvent {
+  seq: number;
+  phase: string;
+  relative_path: string | null;
+  language: string | null;
+  disposition: string | null;
+  detail: string | null;
+  symbols: number | null;
+  routes: number | null;
+  files_processed: number;
+  bytes_processed: number;
+  created_ms: number;
+}
+
+export interface ScanProgressPage {
+  run_id: string;
+  events: ScanProgressEvent[];
+  next_cursor: number;
+  has_more: boolean;
+}
+
+export interface LatestScanRun {
+  run_id: string;
+  status: string;
+}
+
+export const scanProgressApi = {
+  /** The newest source-index run for a project (active or last), or null. */
+  latestRun: (projectId: string) =>
+    invoke<LatestScanRun | null>("latest_scan_run", { projectId }),
+  /** A page of events with seq > afterSeq (cursor), run- and project-scoped. */
+  page: (projectId: string, runId: string, afterSeq: number, limit = 500) =>
+    invoke<ScanProgressPage>("scan_progress_page", { projectId, runId, afterSeq, limit }),
+};
+
+/** Orchestrator terminal phases. A scan is done only at one of these. */
+export const TERMINAL_PHASES = new Set(["run_completed", "run_failed"]);
+
+export function isTerminal(phase: string): boolean {
+  return TERMINAL_PHASES.has(phase);
+}
+
+/** Human label for a phase string. */
+export function phaseLabel(phase: string): string {
+  const map: Record<string, string> = {
+    discovery: "Discovering files",
+    file_indexed: "Parsed",
+    file_unchanged: "Unchanged (reused)",
+    file_unparsed: "No native parser",
+    file_skipped: "Skipped",
+    enumeration_error: "Enumeration error",
+    completed: "Walk complete",
+    inventory_persisted: "Inventory persisted",
+    ledger_persisted: "Line ledger persisted",
+    route_snapshot_persisted: "Routes persisted",
+    coverage_validated: "Coverage validated",
+    run_completed: "Completed",
+    run_failed: "Failed",
+  };
+  return map[phase] ?? phase;
+}
+
+export type ScanState = "idle" | "scanning" | "completed" | "failed";
+
+/** A derived, honest snapshot of scan progress from the accumulated events. */
+export interface ScanSnapshot {
+  state: ScanState;
+  /** Known total is not available mid-walk, so this is a count, not a percentage. */
+  filesProcessed: number;
+  indexed: number;
+  unchanged: number;
+  unparsed: number;
+  skipped: number;
+  enumerationErrors: number;
+  routes: number;
+  currentFile: string | null;
+  currentLanguage: string | null;
+  currentPhase: string | null;
+  lastEventMs: number | null;
+}
+
+/**
+ * Fold events into a snapshot. Counts come from real per-file dispositions; the
+ * total is never invented, so callers must render a count (not a percentage)
+ * until a terminal event. Reused (unchanged) files are tracked separately from
+ * freshly indexed ones.
+ */
+export function summarize(events: ScanProgressEvent[]): ScanSnapshot {
+  const snap: ScanSnapshot = {
+    state: "idle",
+    filesProcessed: 0,
+    indexed: 0,
+    unchanged: 0,
+    unparsed: 0,
+    skipped: 0,
+    enumerationErrors: 0,
+    routes: 0,
+    currentFile: null,
+    currentLanguage: null,
+    currentPhase: null,
+    lastEventMs: null,
+  };
+  for (const event of events) {
+    snap.currentPhase = event.phase;
+    snap.lastEventMs = event.created_ms;
+    if (event.files_processed > snap.filesProcessed) snap.filesProcessed = event.files_processed;
+    if (event.relative_path) snap.currentFile = event.relative_path;
+    if (event.language) snap.currentLanguage = event.language;
+    switch (event.phase) {
+      case "file_indexed":
+        snap.indexed += 1;
+        snap.routes += event.routes ?? 0;
+        break;
+      case "file_unchanged":
+        snap.unchanged += 1;
+        break;
+      case "file_unparsed":
+        snap.unparsed += 1;
+        break;
+      case "file_skipped":
+        snap.skipped += 1;
+        break;
+      case "enumeration_error":
+        snap.enumerationErrors += 1;
+        break;
+      case "run_completed":
+        snap.state = "completed";
+        break;
+      case "run_failed":
+        snap.state = "failed";
+        break;
+      default:
+        break;
+    }
+    if (snap.state === "idle" && !isTerminal(event.phase)) snap.state = "scanning";
+  }
+  return snap;
+}
+
+/**
+ * Append newer events to the current list, deduplicated by `seq` and bounded to
+ * `cap` so a long scan cannot grow memory without limit. Returns the same array
+ * instance when nothing new arrived (stable identity for React).
+ */
+export function appendEvents(
+  current: ScanProgressEvent[],
+  incoming: ScanProgressEvent[],
+  cap = 5000,
+): ScanProgressEvent[] {
+  if (!incoming.length) return current;
+  const lastSeq = current.length ? current[current.length - 1].seq : 0;
+  const fresh = incoming.filter((e) => e.seq > lastSeq);
+  if (!fresh.length) return current;
+  const merged = current.concat(fresh);
+  return merged.length > cap ? merged.slice(merged.length - cap) : merged;
+}

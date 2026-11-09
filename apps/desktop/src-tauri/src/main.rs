@@ -482,6 +482,42 @@ fn cancel_project_index(state: tauri::State<'_, AppState>) -> bool {
     running
 }
 
+/// The newest source-index run for a project (active while a scan is in flight,
+/// or the last one), so the UI can discover the run to poll for live progress.
+#[tauri::command]
+fn latest_scan_run(
+    project_id: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<Option<codetwin_core::scan_progress::LatestScanRun>, String> {
+    with_database(&state, |database| {
+        codetwin_core::scan_progress::latest_run(database.connection(), &project_id)
+            .map_err(|e| e.to_string())
+    })
+}
+
+/// A page of live scan progress events for a run, with `seq > after_seq`
+/// (cursor). Scoped by project AND run, so one scan's progress never leaks into
+/// another's and a run from another project cannot be read.
+#[tauri::command]
+fn scan_progress_page(
+    project_id: String,
+    run_id: String,
+    after_seq: i64,
+    limit: Option<i64>,
+    state: tauri::State<'_, AppState>,
+) -> Result<codetwin_core::scan_progress::ScanProgressPage, String> {
+    with_database(&state, |database| {
+        codetwin_core::scan_progress::page(
+            database.connection(),
+            &project_id,
+            &run_id,
+            after_seq,
+            limit.unwrap_or(500),
+        )
+        .map_err(|e| e.to_string())
+    })
+}
+
 #[tauri::command]
 fn list_project_files(
     project_id: String,
@@ -1231,6 +1267,8 @@ fn main() {
             discover_project,
             index_project,
             cancel_project_index,
+            latest_scan_run,
+            scan_progress_page,
             list_project_files,
             get_file,
             list_file_symbols,

@@ -1,0 +1,138 @@
+import { useEffect, useRef, useState } from "react";
+import {
+  appendEvents,
+  isTerminal,
+  phaseLabel,
+  scanProgressApi,
+  summarize,
+  type ScanProgressEvent,
+} from "./scanProgressApi";
+import { EmptyState, Panel } from "./ui";
+
+/** How many recent events to render (bounded, newest last). */
+const RENDER_TAIL = 200;
+
+/**
+ * Live, evidence-backed scanning view for a project's source-index run. Polls
+ * the persisted progress events (cursor-based) and folds them into an honest
+ * snapshot: real per-file counts, no fabricated percentage, reused files shown
+ * as reused, and a terminal state that a failed/cancelled scan cannot fake.
+ */
+export function ScanProgressPanel({ projectId }: { projectId: string }) {
+  const [runId, setRunId] = useState<string | null>(null);
+  const [status, setStatus] = useState<string | null>(null);
+  const [events, setEvents] = useState<ScanProgressEvent[]>([]);
+  const [error, setError] = useState<string | null>(null);
+  const cursor = useRef(0);
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+
+  // Reset when the project changes.
+  useEffect(() => {
+    setRunId(null);
+    setStatus(null);
+    setEvents([]);
+    cursor.current = 0;
+  }, [projectId]);
+
+  // Discover the newest run, then poll its events incrementally until terminal.
+  useEffect(() => {
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    async function tick() {
+      try {
+        const latest = await scanProgressApi.latestRun(projectId);
+        if (cancelled || !mounted.current) return;
+        if (!latest) {
+          timer = setTimeout(() => void tick(), 1500);
+          return;
+        }
+        // A new run resets the cursor and the accumulated events.
+        if (latest.run_id !== runId) {
+          setRunId(latest.run_id);
+          setEvents([]);
+          cursor.current = 0;
+        }
+        setStatus(latest.status);
+        const page = await scanProgressApi.page(projectId, latest.run_id, cursor.current);
+        if (cancelled || !mounted.current) return;
+        if (page.events.length) {
+          cursor.current = page.next_cursor;
+          setEvents((current) => appendEvents(current, page.events));
+        }
+        setError(null);
+      } catch (e) {
+        if (!cancelled && mounted.current) setError(String(e));
+      }
+      // Poll faster while a scan is active, slower once it is terminal.
+      const terminal = events.length > 0 && isTerminal(events[events.length - 1].phase);
+      timer = setTimeout(() => void tick(), terminal ? 4000 : 700);
+    }
+    void tick();
+    return () => {
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+    };
+    // `events` intentionally excluded: polling owns its own cadence via cursor.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [projectId, runId]);
+
+  if (!runId) {
+    return (
+      <Panel title="Live scan">
+        <EmptyState title="No scan yet" description="Index this project to see live scanning progress." />
+      </Panel>
+    );
+  }
+
+  const snap = summarize(events);
+  const tail = events.slice(Math.max(0, events.length - RENDER_TAIL));
+  const stateLabel =
+    snap.state === "completed"
+      ? "Completed"
+      : snap.state === "failed"
+        ? "Failed"
+        : status === "running"
+          ? "Scanning…"
+          : status ?? "Scanning…";
+
+  return (
+    <Panel title="Live scan">
+      {error && <p className="ws-error">{error}</p>}
+      <dl className="ws-scan-meta">
+        <div><dt>State</dt><dd className={`ws-scan-state ws-scan-${snap.state}`}>{stateLabel}</dd></div>
+        <div><dt>Phase</dt><dd>{snap.currentPhase ? phaseLabel(snap.currentPhase) : "—"}</dd></div>
+        <div><dt>Current file</dt><dd className="mono">{snap.currentFile ?? "—"}</dd></div>
+        <div><dt>Language</dt><dd>{snap.currentLanguage ?? "—"}</dd></div>
+        {/* Count, never a percentage — the total file count is unknown mid-walk. */}
+        <div><dt>Files processed</dt><dd>{snap.filesProcessed}</dd></div>
+        <div><dt>Parsed</dt><dd>{snap.indexed}</dd></div>
+        <div><dt>Unchanged (reused)</dt><dd>{snap.unchanged}</dd></div>
+        <div><dt>No native parser</dt><dd>{snap.unparsed}</dd></div>
+        <div><dt>Skipped</dt><dd>{snap.skipped}</dd></div>
+        <div><dt>Routes found</dt><dd>{snap.routes}</dd></div>
+        <div><dt>Enumeration errors</dt><dd>{snap.enumerationErrors}</dd></div>
+      </dl>
+
+      <div className="ws-scan-log" role="log" aria-live="polite">
+        {tail.map((event) => (
+          <div key={event.seq} className={`ws-scan-line ws-scan-${event.phase}`}>
+            <span className="ws-scan-phase">{phaseLabel(event.phase)}</span>
+            {event.relative_path && <span className="mono">{event.relative_path}</span>}
+            {event.language && <span className="ws-scan-lang">{event.language}</span>}
+            {event.detail && <span className="ws-scan-detail">{event.detail}</span>}
+          </div>
+        ))}
+      </div>
+      <p className="ws-form-help">
+        Counts are real per-file results; the total is unknown until completion, so no percentage is shown.
+        “Parsed” is structural/native extraction — not semantic data-flow verification.
+      </p>
+    </Panel>
+  );
+}
