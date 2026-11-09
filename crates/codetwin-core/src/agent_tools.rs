@@ -266,6 +266,41 @@ impl CoreToolRuntime {
                     "last_indexed_at": p.last_indexed_at, "graph_nodes": graph.node_count, "graph_edges": graph.edge_count,
                 }))
             }
+            "coverage.summary" => {
+                let Some(run_id) =
+                    crate::line_ledger::latest_run_id(db.connection(), project_id)
+                        .map_err(|e| e.to_string())?
+                else {
+                    return Ok(json!({
+                        "available": false,
+                        "reason": "no coverage ledger yet; index the project first",
+                    }));
+                };
+                let coverage =
+                    crate::line_ledger::coverage_for_run(db.connection(), project_id, &run_id)
+                        .map_err(|e| e.to_string())?;
+                let languages =
+                    crate::line_ledger::language_coverage(db.connection(), project_id, &run_id)
+                        .map_err(|e| e.to_string())?;
+                Ok(json!({
+                    "available": true,
+                    "run_id": run_id,
+                    "files": coverage.files,
+                    "total_lines": coverage.total_lines,
+                    "analyzed_lines": coverage.analyzed_lines,
+                    "blank_lines": coverage.blank_lines,
+                    "comment_lines": coverage.comment_lines,
+                    "not_applicable_lines": coverage.not_applicable_lines,
+                    "blocked_lines": coverage.blocked_lines,
+                    "fully_accounted": coverage.is_fully_accounted(),
+                    "languages": languages.iter().map(|l| json!({
+                        "language": l.language, "analysis_tier": l.analysis_tier,
+                        "files": l.files, "total_lines": l.total_lines,
+                        "analyzed_lines": l.analyzed_lines, "blocked_lines": l.blocked_lines,
+                    })).collect::<Vec<_>>(),
+                    "limitations": "Tiers below native/structural are lexical or unresolved; lexical findings are potential leads, not confirmed vulnerabilities.",
+                }))
+            }
             "git.status" => {
                 let root = self.project_root(&db, project_id)?;
                 match crate::review_git_status(&root) {
@@ -661,6 +696,14 @@ impl ToolRuntime for CoreToolRuntime {
             descriptor(
                 "project.overview",
                 "Indexed project metadata and graph size",
+                Capability::ReadProject,
+                obj(json!({}), &[]),
+                ok(),
+                &[],
+            ),
+            descriptor(
+                "coverage.summary",
+                "Per-line coverage ledger and per-language analysis tiers for the latest scan (what was natively/lexically analyzed vs blocked; analysis limitations)",
                 Capability::ReadProject,
                 obj(json!({}), &[]),
                 ok(),

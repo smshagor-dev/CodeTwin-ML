@@ -198,6 +198,67 @@ pub fn interval_count(
     )? as u64)
 }
 
+/// Per-language, per-tier coverage roll-up for one run — the analysis-limitation
+/// view the AI agents consume to understand what was and was not deeply analyzed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LanguageCoverage {
+    pub language: String,
+    pub analysis_tier: String,
+    pub files: u64,
+    pub total_lines: u64,
+    pub analyzed_lines: u64,
+    pub blocked_lines: u64,
+}
+
+/// The most recent run id that has a persisted line ledger for this project.
+pub fn latest_run_id(
+    connection: &Connection,
+    project_id: &str,
+) -> Result<Option<String>, rusqlite::Error> {
+    connection
+        .query_row(
+            "SELECT run_id FROM source_line_ledger_file WHERE project_id = ?1 \
+             ORDER BY created_at DESC, run_id DESC LIMIT 1",
+            params![project_id],
+            |row| row.get::<_, String>(0),
+        )
+        .map(Some)
+        .or_else(|error| match error {
+            rusqlite::Error::QueryReturnedNoRows => Ok(None),
+            other => Err(other),
+        })
+}
+
+/// Coverage grouped by language and analysis tier, so a caller can see, e.g.,
+/// "Rust: native, 40 files" versus "COBOL: lexical, 3 files" — the per-language
+/// semantic-analysis limitation, not a single misleading percentage.
+pub fn language_coverage(
+    connection: &Connection,
+    project_id: &str,
+    run_id: &str,
+) -> Result<Vec<LanguageCoverage>, rusqlite::Error> {
+    let mut statement = connection.prepare(
+        "SELECT language, analysis_tier, COUNT(*), \
+                COALESCE(SUM(total_lines), 0), COALESCE(SUM(analyzed_lines), 0), \
+                COALESCE(SUM(blocked_lines), 0) \
+         FROM source_line_ledger_file \
+         WHERE project_id = ?1 AND run_id = ?2 \
+         GROUP BY language, analysis_tier \
+         ORDER BY SUM(total_lines) DESC, language",
+    )?;
+    let rows = statement.query_map(params![project_id, run_id], |row| {
+        Ok(LanguageCoverage {
+            language: row.get(0)?,
+            analysis_tier: row.get(1)?,
+            files: row.get::<_, i64>(2)? as u64,
+            total_lines: row.get::<_, i64>(3)? as u64,
+            analyzed_lines: row.get::<_, i64>(4)? as u64,
+            blocked_lines: row.get::<_, i64>(5)? as u64,
+        })
+    })?;
+    rows.collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -277,5 +338,55 @@ mod tests {
         assert_eq!(coverage.blocked_lines, coverage.total_lines);
         assert!(coverage.is_fully_accounted());
         assert_eq!(coverage.analyzed_lines, 0);
+    }
+
+    #[test]
+    fn language_coverage_and_latest_run_id_expose_per_language_tiers() {
+        let db = Database::open_in_memory().expect("db");
+        let rb = LedgerContext {
+            project_id: "p".into(),
+            run_id: "r1".into(),
+            file_id: "f1".into(),
+            relative_path: "a.rb".into(),
+            content_hash: "h1".into(),
+            language: "Ruby".into(),
+            analysis_tier: AnalysisTier::Lexical,
+            analyzer_id: "lexical_scan".into(),
+            analyzer_version: "1".into(),
+        };
+        let ts = LedgerContext {
+            project_id: "p".into(),
+            run_id: "r1".into(),
+            file_id: "f2".into(),
+            relative_path: "b.ts".into(),
+            content_hash: "h2".into(),
+            language: "TypeScript".into(),
+            analysis_tier: AnalysisTier::Native,
+            analyzer_id: "source_indexer".into(),
+            analyzer_version: "1".into(),
+        };
+        let rb_scan = scan_lexical("x = 1\n", &detect_by_path("a.rb"));
+        record_file_ledger(db.connection(), &rb, &rb_scan.ledger).expect("rb");
+        let ts_ledger = crate::lexical_scan::classify_lines(
+            "const x = 1;\n",
+            crate::language_registry::CommentStyle::CFamily,
+            false,
+            crate::lexical_scan::LineDisposition::StructurallyAnalyzed,
+        );
+        record_file_ledger(db.connection(), &ts, &ts_ledger).expect("ts");
+
+        assert_eq!(
+            latest_run_id(db.connection(), "p").expect("latest").as_deref(),
+            Some("r1")
+        );
+
+        let coverage = language_coverage(db.connection(), "p", "r1").expect("language coverage");
+        assert_eq!(coverage.len(), 2);
+        assert!(coverage
+            .iter()
+            .any(|c| c.language == "Ruby" && c.analysis_tier == "lexical" && c.files == 1));
+        assert!(coverage
+            .iter()
+            .any(|c| c.language == "TypeScript" && c.analysis_tier == "native" && c.files == 1));
     }
 }
