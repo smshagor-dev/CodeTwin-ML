@@ -54,6 +54,16 @@ impl CoverageValue {
             reason: reason.to_string(),
         }
     }
+
+    /// A ratio, but an empty scope (denominator 0) is `Unmeasured`, never a
+    /// misleading 0%/100% on zero items.
+    fn ratio_or_empty(numerator: u64, denominator: u64, empty_reason: &str) -> Self {
+        if denominator == 0 {
+            CoverageValue::unmeasured(empty_reason)
+        } else {
+            CoverageValue::ratio(numerator, denominator)
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -196,7 +206,11 @@ pub fn compute(
     let file_inventory = CoverageMetric {
         id: "file_inventory".into(),
         name: "File inventory coverage".into(),
-        value: CoverageValue::ratio(files_ledgered, inventory_denominator),
+        value: CoverageValue::ratio_or_empty(
+            files_ledgered,
+            inventory_denominator,
+            "no files were in scope for this run",
+        ),
         scope: "this index run".into(),
         method: "files with a persisted per-line disposition / files the indexer walked (files_scanned)".into(),
         unresolved: missing_files,
@@ -207,14 +221,27 @@ pub fn compute(
     // --- 2. Source-line accounting coverage (interval-validated) ---
     let acc = validate_line_accounting(connection, project_id, run_id)?;
     let line_unresolved = acc.total_lines.saturating_sub(acc.cleanly_accounted);
+    // If walked files are missing from the ledger, their line counts are unknown,
+    // so the true total is unknowable — report a count, never a false 100%.
+    // Otherwise, with every walked file present, the ledger total is a trustworthy
+    // denominator.
+    let line_value = if missing_files > 0 {
+        CoverageValue::CountOnly {
+            numerator: acc.cleanly_accounted,
+        }
+    } else if acc.total_lines == 0 {
+        CoverageValue::unmeasured("no source lines in scope for this run")
+    } else {
+        CoverageValue::ratio(acc.cleanly_accounted, acc.total_lines)
+    };
     let line_accounting = CoverageMetric {
         id: "source_line_accounting".into(),
         name: "Source-line accounting coverage".into(),
-        value: CoverageValue::ratio(acc.cleanly_accounted, acc.total_lines),
+        value: line_value,
         scope: "this index run".into(),
-        method: "lines in files whose intervals exactly tile [1, total] / total ledgered lines".into(),
-        unresolved: line_unresolved,
-        notes: "Intervals are validated for gaps, overlaps, and duplicates; files with missing files or broken tiling reduce coverage. Blank/comment/blocked/partial lines are accounted for but not semantically verified.".into(),
+        method: "lines in files whose intervals exactly tile [1, total] / total lines; denominator is trustworthy only when every walked file is ledgered".into(),
+        unresolved: line_unresolved + missing_files,
+        notes: "Intervals are validated for gaps, overlaps, and duplicates. If any walked file is missing from the ledger its lines are unknown, so the metric is reported as a count (unknown total), never a false 100%. Blank/comment/blocked/partial lines are accounted for but not semantically verified.".into(),
         details: serde_json::json!({
             "files_with_missing_intervals": acc.missing_interval_files,
             "files_with_overlaps": acc.overlapping_files,
@@ -244,7 +271,11 @@ pub fn compute(
     let analyzer_execution = CoverageMetric {
         id: "analyzer_execution".into(),
         name: "Analyzer execution coverage".into(),
-        value: CoverageValue::ratio(completed_files, inventory_denominator),
+        value: CoverageValue::ratio_or_empty(
+            completed_files,
+            inventory_denominator,
+            "no files were in scope for this run",
+        ),
         scope: "this index run".into(),
         method: "files with analyzed lines and no blocked content / files walked".into(),
         unresolved: inventory_denominator.saturating_sub(completed_files),
@@ -316,32 +347,35 @@ pub fn compute(
         "SELECT COUNT(*) FROM findings WHERE project_id = ?1",
         &[project_id],
     )?;
-    // A finding is verified only when it has a concrete review verdict.
-    let confirmed = count(
-        connection,
-        "SELECT COUNT(DISTINCT finding_id) FROM security_finding_reviews \
-         WHERE project_id = ?1 AND verdict = 'confirmed'",
-        &[project_id],
-    )?;
-    let false_positive = count(
-        connection,
-        "SELECT COUNT(DISTINCT finding_id) FROM security_finding_reviews \
-         WHERE project_id = ?1 AND verdict = 'false_positive'",
-        &[project_id],
-    )?;
-    let needs_review = count(
-        connection,
-        "SELECT COUNT(DISTINCT finding_id) FROM security_finding_reviews \
-         WHERE project_id = ?1 AND verdict = 'needs_review'",
-        &[project_id],
-    )?;
-    let verified = confirmed + false_positive;
+    // Use the LATEST review verdict per finding so a finding with historical
+    // confirmed + false_positive reviews is counted once, under its current state.
+    let latest_verdict = |verdict: &str| -> Result<u64, rusqlite::Error> {
+        count(
+            connection,
+            "SELECT COUNT(*) FROM ( \
+               SELECT finding_id, verdict, \
+                      ROW_NUMBER() OVER (PARTITION BY finding_id ORDER BY id DESC) AS rn \
+               FROM security_finding_reviews WHERE project_id = ?1 \
+             ) WHERE rn = 1 AND verdict = ?2",
+            &[project_id, verdict],
+        )
+    };
+    let confirmed = latest_verdict("confirmed")?;
+    let false_positive = latest_verdict("false_positive")?;
+    let needs_review = latest_verdict("needs_review")?;
+    // verified counts each reviewed finding at most once and can never exceed
+    // the number of findings.
+    let verified = (confirmed + false_positive).min(total_findings);
     let verification = CoverageMetric {
         id: "vulnerability_verification".into(),
         name: "Vulnerability verification coverage".into(),
-        value: CoverageValue::ratio(verified, total_findings),
+        value: CoverageValue::ratio_or_empty(
+            verified,
+            total_findings,
+            "no findings to verify",
+        ),
         scope: "project (cumulative across runs)".into(),
-        method: "findings with a review verdict of confirmed or false_positive / total findings".into(),
+        method: "findings whose LATEST review verdict is confirmed or false_positive / total findings".into(),
         unresolved: total_findings.saturating_sub(verified),
         notes: "Uses real review evidence (security_finding_reviews), not a finding's status: a resolved/closed finding is NOT counted as verified. 'confirmed' (a verified vulnerability) is reported separately from the overall verified-disposition rate.".into(),
         details: serde_json::json!({
@@ -459,6 +493,64 @@ mod tests {
                 assert!(inv.unresolved >= 1);
             }
             other => panic!("expected ratio, got {other:?}"),
+        }
+        // Line accounting must NOT read 100%: with a walked file missing from the
+        // ledger its line count is unknown, so the total is reported as a count.
+        let lines = metric(&metrics, "source_line_accounting");
+        assert!(
+            matches!(lines.value, CoverageValue::CountOnly { .. }),
+            "missing file => unknown line total (CountOnly), got {:?}",
+            lines.value
+        );
+    }
+
+    #[test]
+    fn verification_uses_latest_verdict_without_double_counting() {
+        let (db, project_id, run_id) = fixture();
+        // One real finding, reviewed twice: confirmed then (latest) false_positive.
+        db.connection()
+            .execute(
+                "INSERT INTO findings(id, project_id, run_id, category, severity, title, description, status, fingerprint) \
+                 VALUES ('f1', ?1, ?2, 'security', 'high', 't', 'd', 'open', 'fp1')",
+                params![project_id, run_id],
+            )
+            .unwrap();
+        for verdict in ["confirmed", "false_positive"] {
+            db.connection()
+                .execute(
+                    "INSERT INTO security_finding_reviews(finding_id, project_id, scan_run_id, verdict, note) \
+                     VALUES ('f1', ?1, ?2, ?3, 'n')",
+                    params![project_id, run_id, verdict],
+                )
+                .unwrap();
+        }
+        let metrics = compute(db.connection(), &project_id, &run_id).unwrap();
+        let v = metric(&metrics, "vulnerability_verification");
+        // Latest verdict is false_positive; confirmed must be 0, verified counts once.
+        assert_eq!(v.details["confirmed_vulnerabilities"].as_u64().unwrap(), 0);
+        assert_eq!(v.details["false_positive"].as_u64().unwrap(), 1);
+        if let CoverageValue::Ratio { numerator, denominator, .. } = v.value {
+            assert_eq!(numerator, 1, "counted once");
+            assert!(numerator <= denominator, "verified never exceeds findings");
+        } else {
+            panic!("expected ratio");
+        }
+    }
+
+    #[test]
+    fn empty_project_metrics_are_unmeasured_not_zero_or_hundred() {
+        let dir = tempdir().expect("tempdir");
+        // No source files at all.
+        let db = Database::open_in_memory().expect("db");
+        let summary = ProjectIndexService::new(&db)
+            .index_project(dir.path())
+            .expect("index");
+        let metrics = compute(db.connection(), &summary.project_id, &summary.run_id).unwrap();
+        for id in ["file_inventory", "analyzer_execution", "vulnerability_verification"] {
+            assert!(
+                matches!(metric(&metrics, id).value, CoverageValue::Unmeasured { .. }),
+                "{id} must be Unmeasured for an empty project, not 0%/100%"
+            );
         }
     }
 
