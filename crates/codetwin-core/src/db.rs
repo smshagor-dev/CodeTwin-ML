@@ -109,10 +109,14 @@ const DOWN_MIGRATIONS: &[(i64, &str)] = &[
         65,
         include_str!("../migrations/0065_coverage_snapshots.down.sql"),
     ),
+    (
+        66,
+        include_str!("../migrations/0066_scan_progress_events.down.sql"),
+    ),
 ];
 
 /// Highest schema version this build applies.
-pub const LATEST_SCHEMA_VERSION: i64 = 65;
+pub const LATEST_SCHEMA_VERSION: i64 = 66;
 /// Pre-migration backups retained next to the database file.
 const MIGRATION_BACKUPS_KEPT: usize = 3;
 
@@ -360,6 +364,10 @@ impl Database {
         self.apply_migration(
             65,
             include_str!("../migrations/0065_coverage_snapshots.sql"),
+        )?;
+        self.apply_migration(
+            66,
+            include_str!("../migrations/0066_scan_progress_events.sql"),
         )?;
         Ok(())
     }

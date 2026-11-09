@@ -195,20 +195,45 @@ impl<'a> ProjectIndexService<'a> {
             ],
         )?;
 
-        let index_result = match cancelled {
-            Some(cancelled) => {
-                source_indexer::index_project_with_cancel(&root, &known_hashes, cancelled)
-            }
-            None => source_indexer::index_project(&root, &known_hashes),
+        // Index with a live progress callback. The indexer invokes it from real
+        // execution points during the walk; we persist each event to
+        // scan_progress_events (autocommit) so the desktop can page progress live
+        // over WAL. A dummy cancel flag covers the no-cancel path.
+        let local_cancel = AtomicBool::new(false);
+        let cancel_flag = cancelled.unwrap_or(&local_cancel);
+        let progress_seq = std::cell::Cell::new(0i64);
+        let index_result = {
+            let conn = self.database.connection();
+            let mut recorder = |event: source_indexer::ScanProgress| {
+                let seq = progress_seq.get() + 1;
+                progress_seq.set(seq);
+                // Progress is observability: a write failure never fails the scan.
+                let _ = crate::scan_progress::record_indexer_event(
+                    conn, &project.id, &run_id, seq, &event,
+                );
+            };
+            source_indexer::index_project_with_cancel_and_progress(
+                &root,
+                &known_hashes,
+                cancel_flag,
+                &mut recorder,
+            )
         };
         let result = match index_result {
             Ok(result) => result,
             Err(error) => {
-                let _ = mark_run_failed(
-                    self.database.connection(),
+                let conn = self.database.connection();
+                let seq = progress_seq.get() + 1;
+                let _ = crate::scan_progress::record_phase_event(
+                    conn,
+                    &project.id,
                     &run_id,
-                    started.elapsed().as_millis(),
+                    seq,
+                    crate::scan_progress::PHASE_FAILED,
+                    Some(&error.to_string()),
+                    progress_seq.get().max(0) as u64,
                 );
+                let _ = mark_run_failed(conn, &run_id, started.elapsed().as_millis());
                 return Err(error.into());
             }
         };
@@ -236,25 +261,50 @@ impl<'a> ProjectIndexService<'a> {
                 // persistence sees 'running', never a transient 'completed', and a
                 // failed pipeline is never published as a successful completion.
                 let conn = self.database.connection();
-                let coverage = build_scan_inventory(conn, &project, &run_id, &result)
-                    .and_then(|()| {
-                        record_coverage_ledger(conn, &project, &run_id, &result, &known_hashes)
-                    })
-                    .and_then(|()| record_route_snapshot(conn, &project.id, &run_id))
-                    .and_then(|()| validate_run_integrity(conn, &project.id, &run_id));
+                let files = summary.delta.files_scanned as u64;
+                let mut seq = progress_seq.get();
+                // Emit an orchestrator phase event and advance the run's sequence.
+                macro_rules! phase {
+                    ($p:expr, $detail:expr) => {{
+                        seq += 1;
+                        let _ = crate::scan_progress::record_phase_event(
+                            conn, &project.id, &run_id, seq, $p, $detail, files,
+                        );
+                    }};
+                }
+                let coverage: Result<(), IndexServiceError> = (|| {
+                    build_scan_inventory(conn, &project, &run_id, &result)?;
+                    phase!(crate::scan_progress::PHASE_INVENTORY, None);
+                    record_coverage_ledger(conn, &project, &run_id, &result, &known_hashes)?;
+                    phase!(crate::scan_progress::PHASE_LEDGER, None);
+                    record_route_snapshot(conn, &project.id, &run_id)?;
+                    phase!(crate::scan_progress::PHASE_ROUTES, None);
+                    validate_run_integrity(conn, &project.id, &run_id)?;
+                    phase!(crate::scan_progress::PHASE_COVERAGE, None);
+                    Ok(())
+                })();
                 if let Err(error) = coverage {
+                    phase!(crate::scan_progress::PHASE_FAILED, Some(&error.to_string()));
                     let _ = mark_run_failed(conn, &run_id, started.elapsed().as_millis());
                     return Err(error);
                 }
                 finalize_run_completed(conn, &run_id, started.elapsed().as_millis())?;
+                phase!(crate::scan_progress::PHASE_COMPLETED, None);
                 Ok(summary)
             }
             Err(error) => {
-                let _ = mark_run_failed(
-                    self.database.connection(),
+                let conn = self.database.connection();
+                let seq = progress_seq.get() + 1;
+                let _ = crate::scan_progress::record_phase_event(
+                    conn,
+                    &project.id,
                     &run_id,
-                    started.elapsed().as_millis(),
+                    seq,
+                    crate::scan_progress::PHASE_FAILED,
+                    Some(&error.to_string()),
+                    progress_seq.get().max(0) as u64,
                 );
+                let _ = mark_run_failed(conn, &run_id, started.elapsed().as_millis());
                 Err(error)
             }
         }
