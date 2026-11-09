@@ -45,6 +45,11 @@ pub struct AssessmentJob {
     pub created_at: String,
     pub started_at: Option<String>,
     pub finished_at: Option<String>,
+    /// The specific completed index run (source snapshot) this assessment was
+    /// pinned to at start. `None` for a not-yet-started plan or a legacy job.
+    pub index_run_id: Option<String>,
+    /// Content hash of the pinned source snapshot, captured at pin time.
+    pub source_snapshot_hash: Option<String>,
     pub steps: Vec<AssessmentStep>,
 }
 
@@ -116,8 +121,8 @@ impl<'a> AssessmentJobs<'a> {
 
     pub fn get(&self, id: &str) -> Result<AssessmentJob, String> {
         let mut job = self.database.connection().query_row(
-            "SELECT j.id,j.project_id,j.scope_revision,s.root_path,s.input_hash,s.file_count,s.max_files,s.budget_seconds,j.definition_version,j.status,j.cancel_requested,j.message,j.created_at,j.started_at,j.finished_at FROM assessment_jobs j JOIN assessment_scopes s ON s.project_id=j.project_id AND s.revision=j.scope_revision WHERE j.id=?1", [id],
-            |r| Ok(AssessmentJob { id:r.get(0)?,project_id:r.get(1)?,scope_revision:r.get(2)?,root_path:r.get(3)?,input_hash:r.get(4)?,file_count:r.get(5)?,max_files:r.get(6)?,budget_seconds:r.get(7)?,definition_version:r.get(8)?,status:r.get(9)?,cancel_requested:r.get(10)?,message:r.get(11)?,created_at:r.get(12)?,started_at:r.get(13)?,finished_at:r.get(14)?,steps:vec![] }),
+            "SELECT j.id,j.project_id,j.scope_revision,s.root_path,s.input_hash,s.file_count,s.max_files,s.budget_seconds,j.definition_version,j.status,j.cancel_requested,j.message,j.created_at,j.started_at,j.finished_at,j.index_run_id,j.source_snapshot_hash FROM assessment_jobs j JOIN assessment_scopes s ON s.project_id=j.project_id AND s.revision=j.scope_revision WHERE j.id=?1", [id],
+            |r| Ok(AssessmentJob { id:r.get(0)?,project_id:r.get(1)?,scope_revision:r.get(2)?,root_path:r.get(3)?,input_hash:r.get(4)?,file_count:r.get(5)?,max_files:r.get(6)?,budget_seconds:r.get(7)?,definition_version:r.get(8)?,status:r.get(9)?,cancel_requested:r.get(10)?,message:r.get(11)?,created_at:r.get(12)?,started_at:r.get(13)?,finished_at:r.get(14)?,index_run_id:r.get(15)?,source_snapshot_hash:r.get(16)?,steps:vec![] }),
         ).optional().map_err(err)?.ok_or("assessment not found")?;
         let mut statement = self.database.connection().prepare("SELECT position,tool_id,status,run_id,coverage_complete FROM assessment_steps WHERE job_id=?1 ORDER BY position").map_err(err)?;
         job.steps = statement
@@ -176,10 +181,26 @@ impl<'a> AssessmentJobs<'a> {
             self.fail_planned(id, &error)?;
             return self.get(id);
         }
-        let claimed = self.database.connection().execute("UPDATE assessment_jobs SET status='running',started_at=CURRENT_TIMESTAMP WHERE id=?1 AND status='planned' AND cancel_requested=0 AND scope_revision=(SELECT MAX(revision) FROM assessment_scopes WHERE project_id=assessment_jobs.project_id)", [id]).map_err(err)?;
+        // Resolve the source snapshot this assessment will be pinned to: the
+        // latest COMPLETED index run at this moment. 'completed' now guarantees
+        // coverage was fully persisted (atomic completion), so this is a stable,
+        // specific snapshot. It is pinned ONCE here (atomically with the claim)
+        // and never re-resolved to "latest" by any later metric/report.
+        let Some((index_run_id, snapshot_hash)) =
+            self.latest_completed_index_run(&job.project_id)?
+        else {
+            self.fail_planned(
+                id,
+                "no completed source index run to assess; index the project first",
+            )?;
+            return self.get(id);
+        };
+        let claimed = self.database.connection().execute("UPDATE assessment_jobs SET status='running',started_at=CURRENT_TIMESTAMP,index_run_id=?2,source_snapshot_hash=?3 WHERE id=?1 AND status='planned' AND cancel_requested=0 AND index_run_id IS NULL AND scope_revision=(SELECT MAX(revision) FROM assessment_scopes WHERE project_id=assessment_jobs.project_id)", params![id, index_run_id, snapshot_hash]).map_err(err)?;
         if claimed != 1 {
             return Err("assessment scope or state changed before start".into());
         }
+        // Re-read so the job carries its pinned snapshot for the run below.
+        let job = self.get(id)?;
         let started = Instant::now();
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             self.execute_steps(&job, started)
@@ -194,7 +215,86 @@ impl<'a> AssessmentJobs<'a> {
         self.get(id)
     }
 
+    /// The latest completed source-index run for a project and its content
+    /// snapshot hash. Used ONCE at pin time and for staleness comparison — never
+    /// for reconstructing a historical assessment's metrics.
+    fn latest_completed_index_run(
+        &self,
+        project_id: &str,
+    ) -> Result<Option<(String, String)>, String> {
+        let run_id: Option<String> = self
+            .database
+            .connection()
+            .query_row(
+                "SELECT id FROM analysis_runs \
+                 WHERE project_id=?1 AND run_kind='source_index' AND status='completed' \
+                 ORDER BY rowid DESC LIMIT 1",
+                [project_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(err)?;
+        let Some(run_id) = run_id else {
+            return Ok(None);
+        };
+        let hash = self.source_snapshot_hash(project_id, &run_id)?;
+        Ok(Some((run_id, hash)))
+    }
+
+    /// A content-addressable identity for an index run's source snapshot: a
+    /// digest over every inventoried file's path + content hash. Two runs with
+    /// identical source content produce the same hash; any file change alters it.
+    fn source_snapshot_hash(&self, project_id: &str, run_id: &str) -> Result<String, String> {
+        let mut statement = self
+            .database
+            .connection()
+            .prepare(
+                "SELECT relative_path, content_hash FROM scan_file_inventory \
+                 WHERE project_id=?1 AND run_id=?2 ORDER BY relative_path",
+            )
+            .map_err(err)?;
+        let mut digest = Sha256::new();
+        let mut any = false;
+        let rows = statement
+            .query_map(params![project_id, run_id], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })
+            .map_err(err)?;
+        for row in rows {
+            let (path, hash) = row.map_err(err)?;
+            any = true;
+            digest.update((path.len() as u64).to_le_bytes());
+            digest.update(path.as_bytes());
+            digest.update(hash.as_bytes());
+        }
+        if !any {
+            // Legacy run with no independent inventory: fall back to run identity
+            // rather than inventing content (reported honestly as its own hash).
+            digest.update(run_id.as_bytes());
+        }
+        Ok(format!("{:x}", digest.finalize()))
+    }
+
+    /// Before executing security analysis, confirm the pinned source snapshot is
+    /// still the project's current indexed revision. If the project was
+    /// re-indexed to a different snapshot after pinning, the assessment is stale
+    /// and fails explicitly rather than mixing a stale snapshot with current code.
+    fn validate_snapshot_compatibility(&self, job: &AssessmentJob) -> Result<(), String> {
+        let Some(pinned) = job.source_snapshot_hash.as_deref() else {
+            return Ok(()); // legacy/unpinned job: nothing to validate
+        };
+        match self.latest_completed_index_run(&job.project_id)? {
+            Some((_, current)) if current != pinned => Err(
+                "source snapshot changed since the assessment was pinned; create a new assessment"
+                    .into(),
+            ),
+            Some(_) => Ok(()),
+            None => Err("pinned source index run is no longer available".into()),
+        }
+    }
+
     fn execute_steps(&self, job: &AssessmentJob, started: Instant) -> Result<(), String> {
+        self.validate_snapshot_compatibility(job)?;
         for step in &job.steps {
             self.boundary(job, started)?;
             self.database.connection().execute("UPDATE assessment_steps SET status='running',started_at=CURRENT_TIMESTAMP WHERE job_id=?1 AND position=?2 AND status='pending'", params![job.id,step.position]).map_err(err)?;

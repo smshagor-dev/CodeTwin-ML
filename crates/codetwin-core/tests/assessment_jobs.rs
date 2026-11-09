@@ -201,6 +201,71 @@ fn changed_quality_graph_and_incomplete_index_invalidate_plans() {
 }
 
 #[test]
+fn assessment_pins_the_completed_index_run_and_snapshot_hash() {
+    let (_root, db, project) = fixture();
+    let jobs = AssessmentJobs::new(&db);
+    let plan = jobs.create_plan(request(&project)).unwrap();
+    // Before start the plan is unpinned.
+    assert!(plan.index_run_id.is_none());
+    let job = jobs.execute(&plan.id).unwrap();
+    assert_eq!(job.status, "completed");
+
+    // The assessment is pinned to the actual completed source_index run — not an
+    // implicitly re-resolved "latest" — with a non-empty content snapshot hash.
+    let index_run: String = db
+        .connection()
+        .query_row(
+            "SELECT id FROM analysis_runs WHERE project_id=?1 AND run_kind='source_index' AND status='completed' ORDER BY rowid DESC LIMIT 1",
+            [&project],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(job.index_run_id.as_deref(), Some(index_run.as_str()));
+    assert!(job.source_snapshot_hash.as_deref().is_some_and(|h| h.len() == 64));
+}
+
+#[test]
+fn pinned_index_run_binding_is_immutable_after_start() {
+    let (_root, db, project) = fixture();
+    let jobs = AssessmentJobs::new(&db);
+    let plan = jobs.create_plan(request(&project)).unwrap();
+    let job = jobs.execute(&plan.id).unwrap();
+    assert!(job.index_run_id.is_some());
+    // Reassigning the pinned index run must be rejected by the immutability trigger.
+    let reassigned = db.connection().execute(
+        "UPDATE assessment_jobs SET index_run_id='some-other-run' WHERE id=?1",
+        [&plan.id],
+    );
+    assert!(
+        reassigned.is_err(),
+        "a pinned index-run binding must be immutable"
+    );
+}
+
+#[test]
+fn distinct_revisions_pin_distinct_snapshots() {
+    let (root, db, project) = fixture();
+    let jobs = AssessmentJobs::new(&db);
+    let first = jobs.execute(&jobs.create_plan(request(&project)).unwrap().id).unwrap();
+
+    // Change the source and reindex → a new snapshot revision.
+    fs::write(
+        root.path().join("app.ts"),
+        "export function run(source: string) { return Number(source) + 1; }",
+    )
+    .unwrap();
+    ProjectIndexService::new(&db)
+        .index_project(root.path())
+        .unwrap();
+    let second = jobs.execute(&jobs.create_plan(request(&project)).unwrap().id).unwrap();
+
+    // Each assessment pins its own revision: different index runs AND different
+    // content snapshot hashes — the foundation for per-snapshot isolation.
+    assert_ne!(first.index_run_id, second.index_run_id);
+    assert_ne!(first.source_snapshot_hash, second.source_snapshot_hash);
+}
+
+#[test]
 fn file_count_and_non_regular_inputs_are_bounded_before_execution() {
     let (root, db, project) = fixture();
     fs::write(root.path().join("b.ts"), "export const b=1;").unwrap();
