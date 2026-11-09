@@ -19,6 +19,7 @@ rusqlite.workspace = true
 ring = "0.17.14"
 regex.workspace = true
 codetwin-lang = { path = "../codetwin-lang" }
+dataset-benchmark = { path = "../dataset-benchmark" }
 reqwest.workspace = true
 research-retrieval = { path = "../research-retrieval" }
 runtime-analyzer = { path = "../runtime-analyzer" }

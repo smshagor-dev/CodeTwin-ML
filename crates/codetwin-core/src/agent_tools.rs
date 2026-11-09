@@ -36,6 +36,8 @@ pub struct CoreToolRuntime {
     /// consented local fallback).
     models: Option<ModelAccess>,
     search: Option<SearchAccess>,
+    /// Local root of installed security datasets; enables `dataset.examples`.
+    datasets_root: Option<PathBuf>,
 }
 
 /// Sentence of `text` that mentions `term`, for a citation quote.
@@ -118,12 +120,19 @@ impl CoreToolRuntime {
             research,
             models,
             search: None,
+            datasets_root: None,
         }
     }
 
     /// Enable `research.search` (effective only when research is enabled).
     pub fn with_search(mut self, search: Option<SearchAccess>) -> Self {
         self.search = search;
+        self
+    }
+
+    /// Point `dataset.examples` at the local installed-datasets root.
+    pub fn with_datasets_root(mut self, datasets_root: Option<PathBuf>) -> Self {
+        self.datasets_root = datasets_root;
         self
     }
 
@@ -300,6 +309,26 @@ impl CoreToolRuntime {
                     })).collect::<Vec<_>>(),
                     "limitations": "Tiers below native/structural are lexical or unresolved; lexical findings are potential leads, not confirmed vulnerabilities.",
                 }))
+            }
+            "dataset.examples" => {
+                let Some(root) = &self.datasets_root else {
+                    return Ok(json!({
+                        "available": false,
+                        "reason": "no local security datasets configured for this session",
+                    }));
+                };
+                let cwe = args.get("cwe").and_then(Value::as_str).unwrap_or_default();
+                if cwe.is_empty() {
+                    return Err("cwe is required".into());
+                }
+                let language = args.get("language").and_then(Value::as_str);
+                let limit = Self::limit(args, 5, 20);
+                let catalog =
+                    dataset_benchmark::Catalog::embedded().map_err(|e| e.to_string())?;
+                let result = dataset_benchmark::retrieval::retrieve_by_cwe(
+                    &catalog, root, cwe, language, limit,
+                );
+                serde_json::to_value(&result).map_err(|e| e.to_string())
             }
             "git.status" => {
                 let root = self.project_root(&db, project_id)?;
@@ -691,6 +720,11 @@ impl ToolRuntime for CoreToolRuntime {
             (None, _) => Err("web research not enabled for this project".into()),
             (_, None) => Err("no search provider configured".into()),
         };
+        let datasets = if self.datasets_root.is_some() {
+            Ok(())
+        } else {
+            Err("no local security datasets installed or configured".into())
+        };
         let id_field = json!({"type": "string", "maxLength": 64});
         vec![
             descriptor(
@@ -707,6 +741,21 @@ impl ToolRuntime for CoreToolRuntime {
                 Capability::ReadProject,
                 obj(json!({}), &[]),
                 ok(),
+                &[],
+            ),
+            descriptor(
+                "dataset.examples",
+                "Retrieve labeled example code for a CWE (optionally by language) from local security datasets, with provenance and SHA-256 integrity. Reference examples only, not project findings; retrieval is not model training.",
+                Capability::ReadProject,
+                obj(
+                    json!({
+                        "cwe": {"type": "string", "maxLength": 16},
+                        "language": {"type": "string", "maxLength": 40},
+                        "limit": limit
+                    }),
+                    &["cwe"],
+                ),
+                datasets,
                 &[],
             ),
             descriptor(

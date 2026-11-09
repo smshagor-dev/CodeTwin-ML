@@ -755,6 +755,7 @@ dependencies = [
  "candle-transformers",
  "codetwin-lang",
  "database-analyzer",
+ "dataset-benchmark",
  "dependency-audit",
  "lsp-enrichment",
  "model-gateway",
