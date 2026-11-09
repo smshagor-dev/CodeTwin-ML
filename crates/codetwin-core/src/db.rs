@@ -113,10 +113,14 @@ const DOWN_MIGRATIONS: &[(i64, &str)] = &[
         66,
         include_str!("../migrations/0066_scan_progress_events.down.sql"),
     ),
+    (
+        67,
+        include_str!("../migrations/0067_cross_language_edges.down.sql"),
+    ),
 ];
 
 /// Highest schema version this build applies.
-pub const LATEST_SCHEMA_VERSION: i64 = 66;
+pub const LATEST_SCHEMA_VERSION: i64 = 67;
 /// Pre-migration backups retained next to the database file.
 const MIGRATION_BACKUPS_KEPT: usize = 3;
 
@@ -368,6 +372,10 @@ impl Database {
         self.apply_migration(
             66,
             include_str!("../migrations/0066_scan_progress_events.sql"),
+        )?;
+        self.apply_migration(
+            67,
+            include_str!("../migrations/0067_cross_language_edges.sql"),
         )?;
         Ok(())
     }

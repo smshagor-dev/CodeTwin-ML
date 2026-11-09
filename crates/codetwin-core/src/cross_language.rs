@@ -1,0 +1,470 @@
+//! Cross-language / FFI relationship analysis (migration 0067).
+//!
+//! Phase 3A implements the Rust ↔ C/C++ boundary: Rust `extern "C"` imports of C
+//! symbols, and Rust `#[no_mangle] extern "C"` exports. Resolution is explicit
+//! and evidence-backed — a Rust import is `resolved` only when exactly one
+//! in-project C/C++ definition of the symbol exists; multiple definitions are
+//! `ambiguous`, a header-only declaration is a `candidate`, and no match is
+//! `unresolved`. Target symbols are never invented.
+//!
+//! The extractor is a pure function over source text (fixture-tested); the
+//! persistence layer stores edges snapshot-scoped to an index run.
+
+use crate::identity::deterministic_id;
+use regex::Regex;
+use rusqlite::{params, Connection};
+use serde::Serialize;
+use std::collections::BTreeMap;
+
+pub const ANALYZER_ID: &str = "cross_language_ffi";
+pub const ANALYZER_VERSION: &str = "rust-c-ffi-v1";
+
+pub const STATE_RESOLVED: &str = "resolved";
+pub const STATE_CANDIDATE: &str = "candidate";
+pub const STATE_AMBIGUOUS: &str = "ambiguous";
+pub const STATE_UNRESOLVED: &str = "unresolved";
+
+/// A source file handed to the pure analyzer.
+#[derive(Debug, Clone)]
+pub struct SourceFile<'a> {
+    pub relative_path: &'a str,
+    /// Language name as the indexer reports it: "Rust" | "C" | "C++" | …
+    pub language: &'a str,
+    pub content: &'a str,
+    pub content_hash: &'a str,
+}
+
+/// One cross-language relationship with explicit resolution and evidence.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct CrossLanguageEdge {
+    pub source_relative_path: String,
+    pub source_language: String,
+    pub source_symbol: Option<String>,
+    pub source_start_line: Option<i64>,
+    pub source_content_hash: String,
+    pub target_relative_path: Option<String>,
+    pub target_language: Option<String>,
+    /// NULL/`None` unless a concrete target symbol was resolved — never invented.
+    pub target_symbol: Option<String>,
+    pub boundary_type: String,
+    pub trust_boundary: String,
+    pub resolution_state: String,
+    pub resolution_detail: Option<String>,
+    pub confidence: f64,
+    pub evidence: String,
+}
+
+fn is_c_like(language: &str) -> bool {
+    matches!(language, "C" | "C++")
+}
+
+/// 1-based line number of a byte offset in `text`.
+fn line_of(text: &str, offset: usize) -> i64 {
+    (text[..offset.min(text.len())].bytes().filter(|&b| b == b'\n').count() + 1) as i64
+}
+
+/// A C/C++ function definition or declaration found in the corpus.
+#[derive(Debug, Clone)]
+struct CSymbol {
+    relative_path: String,
+    language: String,
+    is_definition: bool, // true = defined (has a body); false = header declaration only
+}
+
+const C_KEYWORDS: &[&str] = &[
+    "if", "for", "while", "switch", "return", "sizeof", "do", "else", "case", "typedef", "struct",
+    "union", "enum", "static_assert",
+];
+
+/// Collect C/C++ exported function definitions and header declarations, keyed by
+/// symbol name. A `static` function is file-local and never an FFI target.
+fn collect_c_symbols(files: &[SourceFile]) -> BTreeMap<String, Vec<CSymbol>> {
+    // A function signature: a name followed by a (...) argument list, then either
+    // a body `{` (definition) or `;` (declaration). `[^;{()]` in the lead avoids
+    // spanning a previous statement.
+    let def = Regex::new(
+        r"(?m)^[ \t]*(?P<lead>[A-Za-z_][A-Za-z0-9_\*\s]*?)\b(?P<name>[A-Za-z_][A-Za-z0-9_]*)[ \t]*\([^;{]*\)[ \t\r\n]*\{",
+    )
+    .expect("c def regex");
+    let decl = Regex::new(
+        r"(?m)^[ \t]*(?P<lead>[A-Za-z_][A-Za-z0-9_\*\s]*?)\b(?P<name>[A-Za-z_][A-Za-z0-9_]*)[ \t]*\([^;{]*\)[ \t]*;",
+    )
+    .expect("c decl regex");
+
+    let mut symbols: BTreeMap<String, Vec<CSymbol>> = BTreeMap::new();
+    for file in files.iter().filter(|f| is_c_like(f.language)) {
+        let mut record = |name: &str, lead: &str, is_definition: bool| {
+            if C_KEYWORDS.contains(&name) {
+                return;
+            }
+            // `static` = file-local linkage, not an exported FFI symbol.
+            if lead.split_whitespace().any(|w| w == "static") {
+                return;
+            }
+            symbols.entry(name.to_string()).or_default().push(CSymbol {
+                relative_path: file.relative_path.to_string(),
+                language: file.language.to_string(),
+                is_definition,
+            });
+        };
+        for caps in def.captures_iter(file.content) {
+            record(&caps["name"], &caps["lead"], true);
+        }
+        for caps in decl.captures_iter(file.content) {
+            record(&caps["name"], &caps["lead"], false);
+        }
+    }
+    symbols
+}
+
+/// Extract the Rust side of the Rust↔C boundary and resolve it against the C/C++
+/// symbol table. Returns edges in deterministic order.
+pub fn analyze_rust_c_ffi(files: &[SourceFile]) -> Vec<CrossLanguageEdge> {
+    let c_symbols = collect_c_symbols(files);
+
+    // Rust `extern "C" { ... }` / `extern { ... }` blocks (imports of C symbols).
+    let extern_block = Regex::new(r#"(?s)extern\s*(?:"C"\s*)?\{(?P<body>.*?)\}"#).expect("extern block");
+    let extern_fn = Regex::new(r"(?m)fn\s+(?P<name>[A-Za-z_][A-Za-z0-9_]*)\s*\(").expect("extern fn");
+    // Rust `#[no_mangle] ... extern "C" fn NAME` (export to C/native callers).
+    let export = Regex::new(
+        r#"(?s)#\[\s*(?:unsafe\s*\(\s*)?no_mangle[\s\S]{0,120}?(?:pub\s+)?(?:unsafe\s+)?extern\s*"C"\s+fn\s+(?P<name>[A-Za-z_][A-Za-z0-9_]*)"#,
+    )
+    .expect("export regex");
+    // `#[link(name = "lib")]` preceding/within a file, used as evidence.
+    let link = Regex::new(r#"#\[\s*link\s*\(\s*name\s*=\s*"(?P<lib>[^"]+)""#).expect("link regex");
+
+    let mut edges = Vec::new();
+    for file in files.iter().filter(|f| f.language == "Rust") {
+        let linked_libs: Vec<&str> = link
+            .captures_iter(file.content)
+            .filter_map(|c| c.name("lib").map(|m| m.as_str()))
+            .collect();
+        let link_note = if linked_libs.is_empty() {
+            String::new()
+        } else {
+            format!(" [#[link]: {}]", linked_libs.join(", "))
+        };
+
+        // Imports: fn declarations inside extern blocks.
+        for block in extern_block.captures_iter(file.content) {
+            let body = block.name("body").expect("body");
+            let block_offset = body.start();
+            for caps in extern_fn.captures_iter(body.as_str()) {
+                let name = caps["name"].to_string();
+                let line = line_of(file.content, block_offset + caps.get(0).unwrap().start());
+                let (state, detail, target_path, target_lang, target_symbol, confidence) =
+                    resolve_import(&name, &c_symbols);
+                edges.push(CrossLanguageEdge {
+                    source_relative_path: file.relative_path.to_string(),
+                    source_language: "Rust".to_string(),
+                    source_symbol: Some(name.clone()),
+                    source_start_line: Some(line),
+                    source_content_hash: file.content_hash.to_string(),
+                    target_relative_path: target_path,
+                    target_language: target_lang,
+                    target_symbol,
+                    boundary_type: "rust_c_import".to_string(),
+                    trust_boundary: "managed_to_native".to_string(),
+                    resolution_state: state.to_string(),
+                    resolution_detail: detail,
+                    confidence,
+                    evidence: format!("Rust extern \"C\" import of `{name}`{link_note}"),
+                });
+            }
+        }
+
+        // Exports: #[no_mangle] extern "C" fn — an entrypoint exposed to native callers.
+        for caps in export.captures_iter(file.content) {
+            let name = caps["name"].to_string();
+            let line = line_of(file.content, caps.get(0).unwrap().start());
+            edges.push(CrossLanguageEdge {
+                source_relative_path: file.relative_path.to_string(),
+                source_language: "Rust".to_string(),
+                source_symbol: Some(name.clone()),
+                source_start_line: Some(line),
+                source_content_hash: file.content_hash.to_string(),
+                target_relative_path: None,
+                target_language: Some("C".to_string()),
+                // The exported symbol itself is the concrete, resolved entrypoint;
+                // its external callers are outside the source and not invented.
+                target_symbol: Some(name.clone()),
+                boundary_type: "rust_c_export".to_string(),
+                trust_boundary: "exposes_native_entrypoint".to_string(),
+                resolution_state: STATE_RESOLVED.to_string(),
+                resolution_detail: Some("exported symbol; external callers are outside the source".to_string()),
+                confidence: 0.6,
+                evidence: format!("Rust `#[no_mangle] extern \"C\" fn {name}` exported to native callers"),
+            });
+        }
+    }
+
+    edges.sort_by(|a, b| {
+        (
+            &a.source_relative_path,
+            &a.boundary_type,
+            a.source_start_line,
+            &a.source_symbol,
+        )
+            .cmp(&(
+                &b.source_relative_path,
+                &b.boundary_type,
+                b.source_start_line,
+                &b.source_symbol,
+            ))
+    });
+    edges
+}
+
+type Resolution = (
+    &'static str,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    f64,
+);
+
+/// Resolve a Rust-imported C symbol against the C/C++ symbol table.
+fn resolve_import(name: &str, c_symbols: &BTreeMap<String, Vec<CSymbol>>) -> Resolution {
+    let Some(matches) = c_symbols.get(name) else {
+        return (
+            STATE_UNRESOLVED,
+            Some("no in-project C/C++ definition or declaration".to_string()),
+            None,
+            None,
+            None,
+            0.0,
+        );
+    };
+    let definitions: Vec<&CSymbol> = matches.iter().filter(|s| s.is_definition).collect();
+    match definitions.len() {
+        1 => {
+            let target = definitions[0];
+            (
+                STATE_RESOLVED,
+                None,
+                Some(target.relative_path.clone()),
+                Some(target.language.clone()),
+                Some(name.to_string()),
+                0.8,
+            )
+        }
+        0 => {
+            // Only header declaration(s) — a candidate, defined elsewhere.
+            let header = &matches[0];
+            (
+                STATE_CANDIDATE,
+                Some("only a header declaration found; no in-project definition".to_string()),
+                Some(header.relative_path.clone()),
+                Some(header.language.clone()),
+                Some(name.to_string()),
+                0.3,
+            )
+        }
+        n => (
+            STATE_AMBIGUOUS,
+            Some(format!("{n} in-project C/C++ definitions of `{name}`")),
+            None,
+            None,
+            Some(name.to_string()),
+            0.4,
+        ),
+    }
+}
+
+/// Persist edges snapshot-scoped to an index run (idempotent per edge identity).
+pub fn persist(
+    connection: &Connection,
+    project_id: &str,
+    run_id: &str,
+    edges: &[CrossLanguageEdge],
+) -> Result<(), rusqlite::Error> {
+    for edge in edges {
+        let id = deterministic_id(
+            "cross-lang-edge",
+            &[
+                project_id,
+                run_id,
+                &edge.source_relative_path,
+                edge.source_symbol.as_deref().unwrap_or(""),
+                &edge.boundary_type,
+                &edge.source_start_line.unwrap_or(0).to_string(),
+            ],
+        );
+        connection.execute(
+            "INSERT INTO cross_language_edges( \
+               id, project_id, run_id, source_relative_path, source_language, source_symbol, \
+               source_start_line, source_content_hash, target_relative_path, target_language, \
+               target_symbol, boundary_type, trust_boundary, resolution_state, resolution_detail, \
+               confidence, evidence, analyzer_id, analyzer_version \
+             ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19) \
+             ON CONFLICT(project_id, run_id, source_relative_path, source_symbol, boundary_type, source_start_line) \
+             DO UPDATE SET resolution_state=excluded.resolution_state, resolution_detail=excluded.resolution_detail, \
+               target_relative_path=excluded.target_relative_path, target_language=excluded.target_language, \
+               target_symbol=excluded.target_symbol, confidence=excluded.confidence, evidence=excluded.evidence, \
+               source_content_hash=excluded.source_content_hash",
+            params![
+                id,
+                project_id,
+                run_id,
+                edge.source_relative_path,
+                edge.source_language,
+                edge.source_symbol,
+                edge.source_start_line,
+                edge.source_content_hash,
+                edge.target_relative_path,
+                edge.target_language,
+                edge.target_symbol,
+                edge.boundary_type,
+                edge.trust_boundary,
+                edge.resolution_state,
+                edge.resolution_detail,
+                edge.confidence,
+                edge.evidence,
+                ANALYZER_ID,
+                ANALYZER_VERSION,
+            ],
+        )?;
+    }
+    Ok(())
+}
+
+/// Read the cross-language edges for an index run (deterministic order).
+pub fn list_edges(
+    connection: &Connection,
+    project_id: &str,
+    run_id: &str,
+) -> Result<Vec<CrossLanguageEdge>, rusqlite::Error> {
+    let mut statement = connection.prepare(
+        "SELECT source_relative_path, source_language, source_symbol, source_start_line, \
+                source_content_hash, target_relative_path, target_language, target_symbol, \
+                boundary_type, trust_boundary, resolution_state, resolution_detail, confidence, evidence \
+         FROM cross_language_edges WHERE project_id = ?1 AND run_id = ?2 \
+         ORDER BY source_relative_path, boundary_type, source_start_line, source_symbol",
+    )?;
+    let rows = statement.query_map(params![project_id, run_id], |row| {
+        Ok(CrossLanguageEdge {
+            source_relative_path: row.get(0)?,
+            source_language: row.get(1)?,
+            source_symbol: row.get(2)?,
+            source_start_line: row.get(3)?,
+            source_content_hash: row.get(4)?,
+            target_relative_path: row.get(5)?,
+            target_language: row.get(6)?,
+            target_symbol: row.get(7)?,
+            boundary_type: row.get(8)?,
+            trust_boundary: row.get(9)?,
+            resolution_state: row.get(10)?,
+            resolution_detail: row.get(11)?,
+            confidence: row.get(12)?,
+            evidence: row.get(13)?,
+        })
+    })?;
+    rows.collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::Database;
+
+    fn file<'a>(path: &'a str, lang: &'a str, content: &'a str) -> SourceFile<'a> {
+        SourceFile { relative_path: path, language: lang, content, content_hash: "hash" }
+    }
+
+    #[test]
+    fn resolves_rust_import_to_single_c_definition() {
+        let rust = r#"
+#[link(name = "crypto")]
+extern "C" {
+    fn encrypt(input: *const u8, len: usize) -> i32;
+}
+"#;
+        let c = "int encrypt(const unsigned char* input, unsigned long len) {\n  return 0;\n}\n";
+        let edges = analyze_rust_c_ffi(&[file("src/lib.rs", "Rust", rust), file("native/crypto.c", "C", c)]);
+        let import = edges.iter().find(|e| e.boundary_type == "rust_c_import").expect("import edge");
+        assert_eq!(import.resolution_state, STATE_RESOLVED);
+        assert_eq!(import.source_symbol.as_deref(), Some("encrypt"));
+        assert_eq!(import.target_relative_path.as_deref(), Some("native/crypto.c"));
+        assert_eq!(import.target_symbol.as_deref(), Some("encrypt"));
+        assert!(import.evidence.contains("#[link]: crypto"));
+        assert_eq!(import.trust_boundary, "managed_to_native");
+    }
+
+    #[test]
+    fn unresolved_import_keeps_null_target_never_invented() {
+        let rust = "extern \"C\" {\n    fn missing_symbol(x: i32) -> i32;\n}\n";
+        let edges = analyze_rust_c_ffi(&[file("src/lib.rs", "Rust", rust)]);
+        let edge = &edges[0];
+        assert_eq!(edge.resolution_state, STATE_UNRESOLVED);
+        assert!(edge.target_symbol.is_none(), "target symbol must not be invented");
+        assert!(edge.resolution_detail.as_deref().unwrap().contains("no in-project"));
+    }
+
+    #[test]
+    fn multiple_c_definitions_are_ambiguous() {
+        let rust = "extern \"C\" { fn dup() -> i32; }\n";
+        let c1 = "int dup() { return 1; }\n";
+        let c2 = "int dup() { return 2; }\n";
+        let edges = analyze_rust_c_ffi(&[
+            file("src/lib.rs", "Rust", rust),
+            file("a.c", "C", c1),
+            file("b.c", "C", c2),
+        ]);
+        let edge = &edges[0];
+        assert_eq!(edge.resolution_state, STATE_AMBIGUOUS);
+        assert!(edge.resolution_detail.as_deref().unwrap().contains("2 in-project"));
+    }
+
+    #[test]
+    fn header_only_declaration_is_a_candidate() {
+        let rust = "extern \"C\" { fn declared_only(x: i32) -> i32; }\n";
+        let header = "int declared_only(int x);\n";
+        let edges = analyze_rust_c_ffi(&[file("src/lib.rs", "Rust", rust), file("api.h", "C", header)]);
+        let edge = &edges[0];
+        assert_eq!(edge.resolution_state, STATE_CANDIDATE);
+        assert_eq!(edge.target_relative_path.as_deref(), Some("api.h"));
+    }
+
+    #[test]
+    fn static_c_function_is_not_an_ffi_target() {
+        let rust = "extern \"C\" { fn helper() -> i32; }\n";
+        let c = "static int helper() { return 0; }\n";
+        let edges = analyze_rust_c_ffi(&[file("src/lib.rs", "Rust", rust), file("a.c", "C", c)]);
+        assert_eq!(edges[0].resolution_state, STATE_UNRESOLVED, "a static fn is file-local, not exported");
+    }
+
+    #[test]
+    fn rust_export_is_a_resolved_native_entrypoint() {
+        let rust = "#[no_mangle]\npub extern \"C\" fn rust_entry(x: i32) -> i32 { x + 1 }\n";
+        let edges = analyze_rust_c_ffi(&[file("src/lib.rs", "Rust", rust)]);
+        let export = edges.iter().find(|e| e.boundary_type == "rust_c_export").expect("export edge");
+        assert_eq!(export.resolution_state, STATE_RESOLVED);
+        assert_eq!(export.source_symbol.as_deref(), Some("rust_entry"));
+        assert_eq!(export.trust_boundary, "exposes_native_entrypoint");
+    }
+
+    #[test]
+    fn persist_and_list_round_trip_is_run_scoped() {
+        let db = Database::open_in_memory().unwrap();
+        db.connection()
+            .execute_batch(
+                "INSERT INTO projects(id,root_path,display_name) VALUES ('p','/p','p');
+                 INSERT INTO analysis_runs(id,project_id,status,analyzer_version,run_kind) \
+                   VALUES ('r','p','completed','v','source_index');",
+            )
+            .unwrap();
+        let rust = "extern \"C\" { fn f() -> i32; }\n";
+        let c = "int f() { return 0; }\n";
+        let edges = analyze_rust_c_ffi(&[file("src/lib.rs", "Rust", rust), file("a.c", "C", c)]);
+        persist(db.connection(), "p", "r", &edges).unwrap();
+        // Idempotent re-persist does not duplicate.
+        persist(db.connection(), "p", "r", &edges).unwrap();
+
+        let listed = list_edges(db.connection(), "p", "r").unwrap();
+        assert_eq!(listed.len(), edges.len());
+        assert!(listed.iter().any(|e| e.resolution_state == STATE_RESOLVED && e.target_symbol.as_deref() == Some("f")));
+        // Another run has no edges (run-scoped).
+        assert!(list_edges(db.connection(), "p", "other").unwrap().is_empty());
+    }
+}
