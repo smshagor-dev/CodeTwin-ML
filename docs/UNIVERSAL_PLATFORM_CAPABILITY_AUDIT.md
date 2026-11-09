@@ -125,7 +125,7 @@ Verified by:
 | P0 #1 native parsers for new languages | 🔴 Not started | New languages are at `Lexical` tier; no new tree-sitter grammars added. Tier labels are honest about this. |
 | `project-discovery` detection (P0.4) | ✅ Verified | Registry extracted to new leaf crate `codetwin-lang`; `codetwin-core` re-exports it; `project-discovery` detects 60+ languages + `Unknown` (no silent `return`). Tests `codetwin-lang` (11) + `detects_many_languages_and_records_unknown`. Desktop compiles; clippy clean. |
 | P1 live file/line progress (§12) | 🔴 Not started | `assessment_stream.rs` still lacks current_file/line/function fields. |
-| P1 seven coverage metrics (§13) | 🔴 Not started | Line-coverage metric now computable from the ledger (`coverage_for_run`); the other six not yet assembled into one report. |
+| P1.1 seven coverage metrics | ✅ Verified | `coverage_metrics::compute` returns all 7 (file inventory, source-line accounting, analyzer execution, semantic-analysis [native-tier only; data-flow NOT implemented → nothing counted semantic], route discovery [denominator **unknown**, not 100%], route security [0, honestly untracked], vuln verification [status!='open']) with numerator + optional denominator + meaningful-only percentage. Agent tool `coverage.metrics` (JSON). Test `computes_seven_metrics_with_honest_denominators`. **Remaining:** embed in SARIF/HTML report (index-run vs assessment-run id plumbing) + a persisted metrics table + desktop panel. |
 | P2 cross-language / FFI edges (§6) | 🔴 Not started | — |
 | P2 additional route frameworks (§5) | 🔴 Not started | NestJS/Spring/ASP.NET/Rails/Gin not added. |
 | Agent coverage/context wiring (P0.5) | ✅ Verified | New read-only agent tool `coverage.summary` exposes the per-line ledger + per-language analysis tiers + limitations; lexical findings already reach the agent `findings` tool (P0.3). Test `language_coverage_and_latest_run_id_expose_per_language_tiers`. |
@@ -178,9 +178,11 @@ branch `universal-platform-gaps`, base `scan-report-exports`.
 selection; its inventory already records unparsed files). Wiring it is a small
 follow-up if richer `inventoried_unparsed` language labels are wanted.
 
-**Done through P0.5 + P0.7/P0.8 core** (parse-error case `8b94704`). **Next: P1.**
+**Done through P1.1 (seven coverage metrics, `f5f963f`).** **Next: P1.2 live progress.**
 
-**P1 plan (live progress + seven coverage metrics):**
+**P1.2 plan (live file/line progress):** the indexer (`source-indexer::index_project_with_cancel`) is synchronous and returns a summary; it does not emit per-file events. Add an **optional progress callback** threaded through the walk loop (alongside the existing cancel flag) emitting `(phase, current_file, files_processed, total_discovered)`; surface aggregated + precise events through `assessment_stream.rs`; bind the React/Tauri terminal UI. Keep events aggregated (not one-per-line) with bounded buffering. The React binding is not unit-testable in this env (frontend harness not run here) — verify the backend event emission with an integration test, and document the UI wiring. Then P2.
+
+**Earlier P1 plan (seven coverage metrics):**
 - Seven metrics are mostly computable from existing persisted data: (1) file
   inventory = `files` rows; (2) source-line accounting = `line_ledger`
   `coverage_for_run` (already built); (3) analyzer execution = per-analyzer run
