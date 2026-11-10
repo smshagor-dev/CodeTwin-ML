@@ -2245,23 +2245,38 @@ fn record_cross_language_edges(
         }
     }
 
+    if candidates.is_empty() {
+        // No FFI-relevant files: the analyzer is unavailable for this snapshot.
+        return crate::cross_language::record_run(
+            connection,
+            &project.id,
+            run_id,
+            crate::cross_language::RUN_UNAVAILABLE,
+            0,
+            0,
+            0,
+            Some("no FFI-relevant source files in this snapshot"),
+        )
+        .map_err(Into::into);
+    }
+
     let mut owned: Vec<(String, String, String, String)> = Vec::new();
+    let mut skipped = 0u64;
     for (path, language, expected_hash) in candidates {
         let Ok(content) = fs::read_to_string(root.join(&path)) else {
             // Unreadable file: excluded from FFI evidence (not attached to the snapshot).
+            skipped += 1;
             continue;
         };
         let hash = crate::collaboration::sha256_hex(content.as_bytes());
         if let Some(expected) = &expected_hash {
             if expected != &hash {
                 // Changed during the scan: do not attach its edges to this snapshot.
+                skipped += 1;
                 continue;
             }
         }
         owned.push((path, language, content, hash));
-    }
-    if owned.is_empty() {
-        return Ok(());
     }
     let files: Vec<crate::cross_language::SourceFile> = owned
         .iter()
@@ -2273,7 +2288,49 @@ fn record_cross_language_edges(
         })
         .collect();
     let edges = crate::cross_language::analyze(&files);
-    crate::cross_language::persist(connection, &project.id, run_id, &edges).map_err(Into::into)
+    match crate::cross_language::persist(connection, &project.id, run_id, &edges) {
+        Ok(()) => {
+            // `partial` when some files were changed/unreadable and excluded,
+            // else `completed`. The FFI record is honest regardless of the index
+            // run's own (completed) status.
+            let (state, reason) = if skipped > 0 {
+                (
+                    crate::cross_language::RUN_PARTIAL,
+                    Some(format!(
+                        "{skipped} file(s) changed during scan or unreadable; excluded from FFI evidence"
+                    )),
+                )
+            } else {
+                (crate::cross_language::RUN_COMPLETED, None)
+            };
+            crate::cross_language::record_run(
+                connection,
+                &project.id,
+                run_id,
+                state,
+                owned.len() as u64,
+                skipped,
+                edges.len() as u64,
+                reason.as_deref(),
+            )
+            .map_err(Into::into)
+        }
+        Err(error) => {
+            // Persistence failed: FFI is never advertised as completed. Record
+            // the failure explicitly, then propagate.
+            let _ = crate::cross_language::record_run(
+                connection,
+                &project.id,
+                run_id,
+                crate::cross_language::RUN_FAILED,
+                owned.len() as u64,
+                skipped,
+                0,
+                Some(&error.to_string()),
+            );
+            Err(error.into())
+        }
+    }
 }
 
 /// The FFI analyzer's language name for a source language, or `None` if the

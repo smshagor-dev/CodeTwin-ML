@@ -73,10 +73,31 @@ pub extern "C" fn rust_entry(x: i32) -> i32 { x + 1 }
     assert!(py.target_symbol.is_none());
     assert_eq!(py.source_language, "Python");
 
+    // The FFI analyzer execution record reports a real, completed outcome.
+    let ffi_run = cross_language::load_run(db.connection(), &run.project_id, &run.run_id)
+        .unwrap()
+        .expect("FFI analysis execution record");
+    assert_eq!(ffi_run.state, "completed");
+    assert!(ffi_run.files_analyzed >= 2, "Rust + C + Python files analyzed");
+    assert!(ffi_run.edges_found >= 3);
+
     // Snapshot isolation: another run has no edges.
     assert!(cross_language::list_edges(db.connection(), &run.project_id, "other-run")
         .unwrap()
         .is_empty());
+}
+
+#[test]
+fn project_with_no_ffi_files_records_unavailable() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("app.ts"), "export const x = 1;\n").unwrap();
+    let db = Database::open_in_memory().unwrap();
+    let run = ProjectIndexService::new(&db).index_project(dir.path()).unwrap();
+    let ffi_run = cross_language::load_run(db.connection(), &run.project_id, &run.run_id)
+        .unwrap()
+        .expect("record even when no FFI files");
+    assert_eq!(ffi_run.state, "unavailable");
+    assert_eq!(ffi_run.edges_found, 0);
 }
 
 #[test]

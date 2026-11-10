@@ -12,7 +12,7 @@
 
 use crate::identity::deterministic_id;
 use regex::Regex;
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
 use std::collections::BTreeMap;
 
@@ -607,6 +607,92 @@ pub fn persist(
     Ok(())
 }
 
+pub const RUN_COMPLETED: &str = "completed";
+pub const RUN_PARTIAL: &str = "partial";
+pub const RUN_FAILED: &str = "failed";
+pub const RUN_UNAVAILABLE: &str = "unavailable";
+
+/// The FFI analyzer's execution outcome for one index run (snapshot identity).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct FfiAnalysisRun {
+    pub run_id: String,
+    pub project_id: String,
+    pub state: String,
+    pub files_analyzed: i64,
+    pub files_skipped: i64,
+    pub edges_found: i64,
+    pub reason: Option<String>,
+    pub analyzer_id: String,
+    pub analyzer_version: String,
+    pub created_at: String,
+}
+
+/// Record (or update) the FFI analyzer's execution state for a run, so the
+/// result is never silently assumed completed.
+#[allow(clippy::too_many_arguments)]
+pub fn record_run(
+    connection: &Connection,
+    project_id: &str,
+    run_id: &str,
+    state: &str,
+    files_analyzed: u64,
+    files_skipped: u64,
+    edges_found: u64,
+    reason: Option<&str>,
+) -> Result<(), rusqlite::Error> {
+    connection.execute(
+        "INSERT INTO ffi_analysis_runs( \
+           run_id, project_id, state, files_analyzed, files_skipped, edges_found, reason, \
+           analyzer_id, analyzer_version \
+         ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9) \
+         ON CONFLICT(run_id) DO UPDATE SET state=excluded.state, \
+           files_analyzed=excluded.files_analyzed, files_skipped=excluded.files_skipped, \
+           edges_found=excluded.edges_found, reason=excluded.reason",
+        params![
+            run_id,
+            project_id,
+            state,
+            files_analyzed as i64,
+            files_skipped as i64,
+            edges_found as i64,
+            reason,
+            ANALYZER_ID,
+            ANALYZER_VERSION,
+        ],
+    )?;
+    Ok(())
+}
+
+/// Read the FFI analyzer execution record for a run, if any.
+pub fn load_run(
+    connection: &Connection,
+    project_id: &str,
+    run_id: &str,
+) -> Result<Option<FfiAnalysisRun>, rusqlite::Error> {
+    connection
+        .query_row(
+            "SELECT run_id, project_id, state, files_analyzed, files_skipped, edges_found, reason, \
+                    analyzer_id, analyzer_version, created_at \
+             FROM ffi_analysis_runs WHERE project_id = ?1 AND run_id = ?2",
+            params![project_id, run_id],
+            |row| {
+                Ok(FfiAnalysisRun {
+                    run_id: row.get(0)?,
+                    project_id: row.get(1)?,
+                    state: row.get(2)?,
+                    files_analyzed: row.get(3)?,
+                    files_skipped: row.get(4)?,
+                    edges_found: row.get(5)?,
+                    reason: row.get(6)?,
+                    analyzer_id: row.get(7)?,
+                    analyzer_version: row.get(8)?,
+                    created_at: row.get(9)?,
+                })
+            },
+        )
+        .optional()
+}
+
 /// Read the cross-language edges for an index run (deterministic order).
 pub fn list_edges(
     connection: &Connection,
@@ -804,6 +890,31 @@ fn real() {}
     fn non_cgo_go_file_produces_no_edges() {
         let go = "package main\nfunc main() { println(\"hi\") }\n";
         assert!(analyze_go_cgo(&[file("main.go", "Go", go)]).is_empty());
+    }
+
+    #[test]
+    fn ffi_execution_record_round_trips_with_state_and_reason() {
+        let db = Database::open_in_memory().unwrap();
+        db.connection()
+            .execute_batch(
+                "INSERT INTO projects(id,root_path,display_name) VALUES ('p','/p','p');
+                 INSERT INTO analysis_runs(id,project_id,status,analyzer_version,run_kind) \
+                   VALUES ('r','p','completed','v','source_index');",
+            )
+            .unwrap();
+        record_run(db.connection(), "p", "r", RUN_PARTIAL, 3, 1, 5, Some("1 file changed")).unwrap();
+        let rec = load_run(db.connection(), "p", "r").unwrap().unwrap();
+        assert_eq!(rec.state, RUN_PARTIAL);
+        assert_eq!(rec.files_analyzed, 3);
+        assert_eq!(rec.files_skipped, 1);
+        assert_eq!(rec.edges_found, 5);
+        assert_eq!(rec.reason.as_deref(), Some("1 file changed"));
+        assert_eq!(rec.analyzer_id, ANALYZER_ID);
+        // A later write updates the same run record (e.g. failed → never completed silently).
+        record_run(db.connection(), "p", "r", RUN_FAILED, 3, 1, 0, Some("db error")).unwrap();
+        assert_eq!(load_run(db.connection(), "p", "r").unwrap().unwrap().state, RUN_FAILED);
+        // Unknown run has no record.
+        assert!(load_run(db.connection(), "p", "missing").unwrap().is_none());
     }
 
     #[test]
