@@ -2616,8 +2616,11 @@ fn record_service_boundary_edges(
         |l: &str| matches!(l, "JavaScript" | "TypeScript" | "Python" | "Go" | "Rust" | "Java");
     let is_grpc =
         |l: &str| matches!(l, "Protobuf" | "JavaScript" | "TypeScript" | "Python" | "Go" | "Java");
+    let is_ipc =
+        |l: &str| matches!(l, "JavaScript" | "TypeScript" | "Python" | "Go" | "Rust" | "Java");
     let has_rest = owned.iter().any(|(_, l, _, _)| is_rest(l));
     let has_grpc = owned.iter().any(|(_, l, _, _)| is_grpc(l));
+    let has_ipc = owned.iter().any(|(_, l, _, _)| is_ipc(l));
     let analyzed = owned.len() as u64;
 
     let rest = run_service_category(
@@ -2640,7 +2643,17 @@ fn record_service_boundary_edges(
         analyzed,
         || crate::service_boundary::analyze_grpc(&files),
     );
-    rest.and(grpc)
+    let ipc = run_service_category(
+        connection,
+        &project.id,
+        run_id,
+        crate::service_boundary::CATEGORY_IPC,
+        has_ipc,
+        skipped,
+        analyzed,
+        || crate::service_boundary::analyze_ipc(&files),
+    );
+    rest.and(grpc).and(ipc)
 }
 
 /// Run one service-boundary category with the standard lifecycle: publish

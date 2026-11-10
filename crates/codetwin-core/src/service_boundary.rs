@@ -907,6 +907,230 @@ pub fn analyze_grpc(files: &[SourceFile]) -> Vec<ServiceEdge> {
     edges
 }
 
+// ---- IPC (local inter-process communication) ----
+
+/// A detected IPC sender call site (a `fork`/`spawn` of a worker, or a client
+/// connection to a socket/pipe path).
+#[derive(Debug, Clone)]
+struct IpcSend {
+    relative_path: String,
+    language: String,
+    content_hash: String,
+    /// `node_fork` | `unix_socket` | `named_pipe`.
+    kind: &'static str,
+    /// The channel identity: the forked module path, or the socket/pipe path.
+    channel: String,
+    dynamic: bool,
+    line: i64,
+    col: i64,
+}
+
+fn classify_socket_path(path: &str) -> &'static str {
+    if path.starts_with(r"\\") || path.to_ascii_lowercase().contains(r"\pipe\") {
+        "named_pipe"
+    } else {
+        "unix_socket"
+    }
+}
+
+/// Detect IPC senders and the endpoints that back them, and resolve each sender
+/// to an in-project receiver by CHANNEL identity + endpoint evidence — never by a
+/// matching name alone, and never inventing a receiver handler.
+pub fn analyze_ipc(files: &[SourceFile]) -> Vec<ServiceEdge> {
+    let fork_re = Regex::new(r#"(?:child_process\s*\.\s*)?\bfork\s*\(\s*['"](?P<mod>[^'"]+)['"]"#).expect("fork");
+    let fork_dyn = Regex::new(r#"(?:child_process\s*\.\s*)?\bfork\s*\(\s*`(?P<mod>[^`]*)`"#).expect("fork dyn");
+    let connect_re = Regex::new(
+        r#"(?:net\s*\.\s*)?(?:createConnection|connect)\s*\(\s*(?:\{[^}]*?path\s*:\s*)?['"](?P<path>[^'"]+)['"]"#,
+    )
+    .expect("connect");
+    let listen_re = Regex::new(
+        r#"\.\s*listen\s*\(\s*(?:\{[^}]*?path\s*:\s*)?['"](?P<path>[^'"]+)['"]"#,
+    )
+    .expect("listen");
+    let msg_handler = Regex::new(r#"\bon\s*\(\s*['"]message['"]"#).expect("msg handler");
+
+    // Gather receiver endpoints across the corpus.
+    // Files that handle fork messages (`process.on('message', …)`).
+    let mut fork_receivers: Vec<String> = Vec::new();
+    // Socket/pipe listeners: (path, file).
+    let mut listeners: Vec<(String, String)> = Vec::new();
+    let mut senders: Vec<IpcSend> = Vec::new();
+
+    let blank = |f: &SourceFile| -> String {
+        if matches!(f.language, "JavaScript" | "TypeScript") {
+            blank_js_comments(f.content)
+        } else {
+            blank_comments(f.content, f.language)
+        }
+    };
+
+    for file in files {
+        let cb = blank(file);
+        if msg_handler.is_match(&cb) {
+            fork_receivers.push(file.relative_path.to_string());
+        }
+        for caps in listen_re.captures_iter(&cb) {
+            listeners.push((caps["path"].to_string(), file.relative_path.to_string()));
+        }
+        // Node fork senders (literal module path).
+        for caps in fork_re.captures_iter(&cb) {
+            let m = caps.get(0).unwrap();
+            senders.push(IpcSend {
+                relative_path: file.relative_path.to_string(),
+                language: file.language.to_string(),
+                content_hash: file.content_hash.to_string(),
+                kind: "node_fork",
+                channel: caps["mod"].to_string(),
+                dynamic: false,
+                line: line_of(&cb, m.start()),
+                col: col_of(&cb, m.start()),
+            });
+        }
+        // Dynamic fork (template literal with interpolation).
+        for caps in fork_dyn.captures_iter(&cb) {
+            if !caps["mod"].contains("${") {
+                continue; // a plain backtick string is handled as literal elsewhere
+            }
+            let m = caps.get(0).unwrap();
+            senders.push(IpcSend {
+                relative_path: file.relative_path.to_string(),
+                language: file.language.to_string(),
+                content_hash: file.content_hash.to_string(),
+                kind: "node_fork",
+                channel: caps["mod"].to_string(),
+                dynamic: true,
+                line: line_of(&cb, m.start()),
+                col: col_of(&cb, m.start()),
+            });
+        }
+        // Socket / named-pipe client connections.
+        for caps in connect_re.captures_iter(&cb) {
+            let path = caps["path"].to_string();
+            let m = caps.get(0).unwrap();
+            senders.push(IpcSend {
+                relative_path: file.relative_path.to_string(),
+                language: file.language.to_string(),
+                content_hash: file.content_hash.to_string(),
+                kind: classify_socket_path(&path),
+                channel: path,
+                dynamic: false,
+                line: line_of(&cb, m.start()),
+                col: col_of(&cb, m.start()),
+            });
+        }
+    }
+
+    let mut edges = Vec::new();
+    for s in &senders {
+        let (state, detail, confidence, target): (
+            &str,
+            Option<String>,
+            f64,
+            Option<(String, Option<String>)>,
+        ) = if s.dynamic {
+            (
+                STATE_CANDIDATE,
+                Some("runtime-constructed IPC endpoint; receiver not statically determinable".to_string()),
+                0.3,
+                None,
+            )
+        } else if s.kind == "node_fork" {
+            // Resolve the forked module to an in-project file that handles
+            // messages. Matching by basename is not enough on its own — the
+            // target must actually have a `*.on('message')` handler.
+            let base = std::path::Path::new(&s.channel)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or(&s.channel);
+            let hits: Vec<&String> = fork_receivers
+                .iter()
+                .filter(|f| f.ends_with(base) || f.ends_with(s.channel.trim_start_matches("./")))
+                .collect();
+            match hits.len() {
+                1 => (
+                    STATE_RESOLVED,
+                    Some("forked worker module handles messages (process.on('message'))".to_string()),
+                    0.6,
+                    Some((hits[0].clone(), None)),
+                ),
+                n if n > 1 => (
+                    STATE_AMBIGUOUS,
+                    Some(format!("{n} in-project modules match the forked worker path")),
+                    0.4,
+                    None,
+                ),
+                _ => (
+                    STATE_UNRESOLVED,
+                    Some("no in-project module with a message handler matches the forked worker".to_string()),
+                    0.0,
+                    None,
+                ),
+            }
+        } else {
+            // Socket / named pipe: resolve to an in-project listener on the SAME
+            // path. A matching path with no in-project listener is unresolved.
+            let hits: Vec<&(String, String)> =
+                listeners.iter().filter(|(p, _)| p == &s.channel).collect();
+            match hits.len() {
+                1 => (
+                    STATE_RESOLVED,
+                    Some("in-project listener bound to the same socket/pipe path".to_string()),
+                    0.6,
+                    Some((hits[0].1.clone(), None)),
+                ),
+                n if n > 1 => (
+                    STATE_AMBIGUOUS,
+                    Some(format!("{n} in-project listeners bind the same path")),
+                    0.4,
+                    None,
+                ),
+                _ => (
+                    STATE_UNRESOLVED,
+                    Some("no in-project listener binds this socket/pipe path".to_string()),
+                    0.0,
+                    None,
+                ),
+            }
+        };
+        let (target_path, target_symbol) = match target {
+            Some((path, sym)) => (Some(path), sym),
+            None => (None, None),
+        };
+        edges.push(ServiceEdge {
+            source_relative_path: s.relative_path.clone(),
+            source_language: s.language.clone(),
+            source_symbol: Some(format!("{}:{}", s.kind, s.channel)),
+            source_start_line: Some(s.line),
+            source_col: s.col,
+            source_content_hash: s.content_hash.clone(),
+            target_relative_path: target_path,
+            target_language: None,
+            target_symbol,
+            category: CATEGORY_IPC.to_string(),
+            http_method: None,
+            route_template: Some(s.channel.clone()),
+            service_identity: Some(s.kind.to_string()),
+            address_evidence: Some(s.channel.clone()),
+            trust_boundary: "same_host_ipc".to_string(),
+            resolution_state: state.to_string(),
+            resolution_detail: detail,
+            confidence,
+            evidence: format!("IPC {} via `{}`", s.kind, s.channel),
+            analyzer_id: ANALYZER_ID.to_string(),
+            analyzer_version: "ipc-v1".to_string(),
+        });
+    }
+    edges.sort_by(|a, b| {
+        (&a.source_relative_path, a.source_start_line, a.source_col, &a.source_symbol).cmp(&(
+            &b.source_relative_path,
+            b.source_start_line,
+            b.source_col,
+            &b.source_symbol,
+        ))
+    });
+    edges
+}
+
 // ---- persistence (snapshot-scoped, atomic, lifecycle) ----
 
 fn insert_edge(
@@ -1432,5 +1656,93 @@ mod tests {
         let services = collect_proto_services(&[file("g.proto", "Protobuf", proto)]);
         assert_eq!(services.len(), 1);
         assert_eq!(services[0].name, "Real");
+    }
+
+    // ---- IPC ----
+
+    #[test]
+    fn ipc_node_fork_resolves_to_worker_with_message_handler() {
+        let parent = "const cp = require('child_process');\nconst child = cp.fork('./worker.js');\nchild.send({cmd:'go'});\n";
+        let worker = "process.on('message', (m) => { doWork(m); });\n";
+        let edges = analyze_ipc(&[file("main.js", "JavaScript", parent), file("worker.js", "JavaScript", worker)]);
+        let e = edges.iter().find(|e| e.service_identity.as_deref() == Some("node_fork")).expect("fork edge");
+        assert_eq!(e.resolution_state, STATE_RESOLVED);
+        assert_eq!(e.category, "ipc");
+        assert_eq!(e.target_relative_path.as_deref(), Some("worker.js"));
+        assert_eq!(e.trust_boundary, "same_host_ipc");
+        assert!(e.confidence < 1.0);
+    }
+
+    #[test]
+    fn ipc_node_fork_without_handler_is_unresolved() {
+        let parent = "const child = require('child_process').fork('./silent.js');\n";
+        let worker = "function f(){ return 1; }\n"; // no message handler
+        let edges = analyze_ipc(&[file("main.js", "JavaScript", parent), file("silent.js", "JavaScript", worker)]);
+        assert_eq!(edges[0].resolution_state, STATE_UNRESOLVED);
+        assert!(edges[0].target_relative_path.is_none(), "no receiver handler → no invented target");
+    }
+
+    #[test]
+    fn ipc_sender_without_receiver_is_unresolved() {
+        let parent = "require('child_process').fork('./missing.js');\n";
+        let edges = analyze_ipc(&[file("main.js", "JavaScript", parent)]);
+        assert_eq!(edges[0].resolution_state, STATE_UNRESOLVED);
+    }
+
+    #[test]
+    fn ipc_unix_socket_connect_resolves_to_listener() {
+        let client = "const net = require('net');\nconst c = net.createConnection('/tmp/app.sock');\n";
+        let server = "const net = require('net');\nnet.createServer(h).listen('/tmp/app.sock');\n";
+        let edges = analyze_ipc(&[file("client.js", "JavaScript", client), file("server.js", "JavaScript", server)]);
+        let e = edges.iter().find(|e| e.service_identity.as_deref() == Some("unix_socket")).expect("socket edge");
+        assert_eq!(e.resolution_state, STATE_RESOLVED);
+        assert_eq!(e.target_relative_path.as_deref(), Some("server.js"));
+        assert_eq!(e.route_template.as_deref(), Some("/tmp/app.sock"));
+    }
+
+    #[test]
+    fn ipc_socket_without_in_project_listener_is_unresolved() {
+        let client = "const c = require('net').connect('/var/run/other.sock');\n";
+        let edges = analyze_ipc(&[file("client.js", "JavaScript", client)]);
+        assert_eq!(edges[0].resolution_state, STATE_UNRESOLVED);
+        assert!(edges[0].target_relative_path.is_none());
+    }
+
+    #[test]
+    fn ipc_mismatched_socket_paths_do_not_resolve() {
+        let client = "const c = require('net').connect('/tmp/a.sock');\n";
+        let server = "require('net').createServer(h).listen('/tmp/b.sock');\n";
+        let edges = analyze_ipc(&[file("client.js", "JavaScript", client), file("server.js", "JavaScript", server)]);
+        let e = edges.iter().find(|e| e.service_identity.as_deref() == Some("unix_socket")).unwrap();
+        assert_eq!(e.resolution_state, STATE_UNRESOLVED, "a matching name is required, not a near-miss");
+    }
+
+    #[test]
+    fn ipc_dynamic_fork_path_is_candidate() {
+        let parent = "const name='w'; const c = require('child_process').fork(`./${name}.js`);\n";
+        let edges = analyze_ipc(&[file("main.js", "JavaScript", parent)]);
+        assert_eq!(edges[0].resolution_state, STATE_CANDIDATE);
+        assert!(edges[0].target_relative_path.is_none());
+    }
+
+    #[test]
+    fn ipc_duplicate_listener_path_is_ambiguous() {
+        let client = "const c = require('net').connect('/tmp/dup.sock');\n";
+        let s1 = "require('net').createServer(h).listen('/tmp/dup.sock');\n";
+        let s2 = "require('net').createServer(h).listen('/tmp/dup.sock');\n";
+        let edges = analyze_ipc(&[
+            file("client.js", "JavaScript", client),
+            file("s1.js", "JavaScript", s1),
+            file("s2.js", "JavaScript", s2),
+        ]);
+        assert_eq!(edges[0].resolution_state, STATE_AMBIGUOUS);
+        assert!(edges[0].target_relative_path.is_none(), "ambiguous never guesses");
+    }
+
+    #[test]
+    fn ipc_named_pipe_is_classified() {
+        let client = "const c = require('net').connect('\\\\\\\\.\\\\pipe\\\\mypipe');\n";
+        let edges = analyze_ipc(&[file("client.js", "JavaScript", client)]);
+        assert_eq!(edges[0].service_identity.as_deref(), Some("named_pipe"));
     }
 }

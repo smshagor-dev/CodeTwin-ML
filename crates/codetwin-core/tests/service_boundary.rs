@@ -144,6 +144,59 @@ fn real_scan_resolves_go_grpc_client_to_proto_service() {
 }
 
 #[test]
+fn real_scan_resolves_node_ipc_fork_to_worker() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("main.js"),
+        "const cp = require('child_process');\nconst child = cp.fork('./worker.js');\nchild.send({ task: 'run' });\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("worker.js"),
+        "process.on('message', (m) => {\n  console.log(m.task);\n});\n",
+    )
+    .unwrap();
+
+    let db = Database::open_in_memory().unwrap();
+    let service = ProjectIndexService::new(&db);
+    let a = service.index_project(dir.path()).unwrap();
+
+    let ipc: Vec<_> = service_boundary::list_edges(db.connection(), &a.project_id, &a.run_id)
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.category == "ipc")
+        .collect();
+    assert_eq!(ipc.len(), 1, "one IPC fork edge");
+    assert_eq!(ipc[0].resolution_state, "resolved");
+    assert_eq!(ipc[0].target_relative_path.as_deref(), Some("worker.js"));
+    assert_eq!(ipc[0].trust_boundary, "same_host_ipc");
+    assert!(ipc[0].confidence < 1.0, "structural, not a confirmed vuln");
+
+    let run = service_boundary::load_run(db.connection(), &a.project_id, &a.run_id, "ipc")
+        .unwrap()
+        .expect("ipc execution record");
+    assert_eq!(run.state, "completed");
+
+    // Rescan B: remove the worker's message handler; the sender is unchanged.
+    fs::write(dir.path().join("worker.js"), "function noop(){}\n").unwrap();
+    let b = service.index_project(dir.path()).unwrap();
+    let ipc_b: Vec<_> = service_boundary::list_edges(db.connection(), &b.project_id, &b.run_id)
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.category == "ipc")
+        .collect();
+    assert_eq!(ipc_b[0].resolution_state, "unresolved", "removed receiver → unchanged sender unresolved");
+
+    // Historical A immutable.
+    let ipc_a_again: Vec<_> = service_boundary::list_edges(db.connection(), &a.project_id, &a.run_id)
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.category == "ipc")
+        .collect();
+    assert_eq!(ipc_a_again[0].resolution_state, "resolved", "A's history is immutable");
+}
+
+#[test]
 fn project_without_http_clients_records_unavailable_rest() {
     let dir = tempfile::tempdir().unwrap();
     fs::write(dir.path().join("README.md"), "# docs\n").unwrap();
