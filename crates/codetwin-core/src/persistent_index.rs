@@ -2224,18 +2224,41 @@ fn record_cross_language_edges(
     result: &IndexResult,
 ) -> Result<(), IndexServiceError> {
     let root = Path::new(&project.root_path);
-    let mut owned: Vec<(String, String, String, String)> = Vec::new();
+    // The COMPLETE current snapshot of FFI-relevant files — indexed (new/changed)
+    // AND unchanged. Cross-language resolution is cross-file (a changed C file
+    // re-resolves callers in unchanged Rust files), so the whole snapshot must be
+    // analyzed together, not only the changed files. Edges are persisted under
+    // this run's id, so a rescan produces a fresh, complete, non-stale set.
+    let mut candidates: Vec<(String, String, Option<String>)> = Vec::new();
     for indexed in &result.indexed_files {
-        if matches!(indexed.language.as_str(), "Rust" | "C" | "C++" | "Python" | "Go") {
-            if let Ok(content) = fs::read_to_string(root.join(&indexed.relative_path)) {
-                owned.push((
-                    indexed.relative_path.clone(),
-                    indexed.language.clone(),
-                    content,
-                    indexed.content_hash.clone(),
-                ));
+        if ffi_language_name(&indexed.language).is_some() {
+            candidates.push((
+                indexed.relative_path.clone(),
+                indexed.language.clone(),
+                Some(indexed.content_hash.clone()),
+            ));
+        }
+    }
+    for path in &result.unchanged_files {
+        if let Some(language) = ffi_language_for_path(path) {
+            candidates.push((path.clone(), language.to_string(), None));
+        }
+    }
+
+    let mut owned: Vec<(String, String, String, String)> = Vec::new();
+    for (path, language, expected_hash) in candidates {
+        let Ok(content) = fs::read_to_string(root.join(&path)) else {
+            // Unreadable file: excluded from FFI evidence (not attached to the snapshot).
+            continue;
+        };
+        let hash = crate::collaboration::sha256_hex(content.as_bytes());
+        if let Some(expected) = &expected_hash {
+            if expected != &hash {
+                // Changed during the scan: do not attach its edges to this snapshot.
+                continue;
             }
         }
+        owned.push((path, language, content, hash));
     }
     if owned.is_empty() {
         return Ok(());
@@ -2251,6 +2274,36 @@ fn record_cross_language_edges(
         .collect();
     let edges = crate::cross_language::analyze(&files);
     crate::cross_language::persist(connection, &project.id, run_id, &edges).map_err(Into::into)
+}
+
+/// The FFI analyzer's language name for a source language, or `None` if the
+/// language has no cross-language adapter.
+fn ffi_language_name(language: &str) -> Option<&'static str> {
+    match language {
+        "Rust" => Some("Rust"),
+        "C" => Some("C"),
+        "C++" => Some("C++"),
+        "Python" => Some("Python"),
+        "Go" => Some("Go"),
+        _ => None,
+    }
+}
+
+/// The FFI language for an unchanged file (classified by extension, since the
+/// index result carries only its path).
+fn ffi_language_for_path(relative_path: &str) -> Option<&'static str> {
+    let ext = Path::new(relative_path)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase)?;
+    match ext.as_str() {
+        "rs" => Some("Rust"),
+        "c" | "h" => Some("C"),
+        "cc" | "cpp" | "cxx" | "hpp" | "hh" => Some("C++"),
+        "py" => Some("Python"),
+        "go" => Some("Go"),
+        _ => None,
+    }
 }
 
 /// Record this index run's route snapshot: the exact set of currently-active

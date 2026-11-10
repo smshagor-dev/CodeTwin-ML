@@ -78,3 +78,49 @@ pub extern "C" fn rust_entry(x: i32) -> i32 { x + 1 }
         .unwrap()
         .is_empty());
 }
+
+#[test]
+fn incremental_rescan_reresolves_unchanged_caller_against_changed_target() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir_all(dir.path().join("src")).unwrap();
+    fs::create_dir_all(dir.path().join("native")).unwrap();
+    // The Rust caller is UNCHANGED across both scans.
+    fs::write(
+        dir.path().join("src/lib.rs"),
+        "extern \"C\" {\n    fn encrypt(x: i32) -> i32;\n}\n",
+    )
+    .unwrap();
+    fs::write(dir.path().join("native/crypto.c"), "int encrypt(int x) { return x; }\n").unwrap();
+
+    let db = Database::open_in_memory().unwrap();
+    let service = ProjectIndexService::new(&db);
+    let a = service.index_project(dir.path()).unwrap();
+
+    let import_state = |edges: &[cross_language::CrossLanguageEdge]| {
+        edges
+            .iter()
+            .filter(|e| e.boundary_type == "rust_c_import" && e.source_symbol.as_deref() == Some("encrypt"))
+            .map(|e| e.resolution_state.clone())
+            .collect::<Vec<_>>()
+    };
+    let edges_a = cross_language::list_edges(db.connection(), &a.project_id, &a.run_id).unwrap();
+    assert_eq!(import_state(&edges_a), vec!["resolved".to_string()], "A resolves encrypt");
+
+    // Change ONLY the C file: `encrypt` disappears. The Rust file is unchanged.
+    fs::write(dir.path().join("native/crypto.c"), "int other(int x) { return x; }\n").unwrap();
+    let b = service.index_project(dir.path()).unwrap();
+    assert_ne!(a.run_id, b.run_id);
+
+    let edges_b = cross_language::list_edges(db.connection(), &b.project_id, &b.run_id).unwrap();
+    // The unchanged Rust caller is re-analyzed against the new snapshot and its
+    // now-removed target makes the import UNRESOLVED — exactly once (no dup/stale).
+    assert_eq!(
+        import_state(&edges_b),
+        vec!["unresolved".to_string()],
+        "B re-resolves the unchanged caller against the changed C file"
+    );
+
+    // Historical A is unchanged.
+    let edges_a_again = cross_language::list_edges(db.connection(), &a.project_id, &a.run_id).unwrap();
+    assert_eq!(import_state(&edges_a_again), vec!["resolved".to_string()], "A's history is immutable");
+}

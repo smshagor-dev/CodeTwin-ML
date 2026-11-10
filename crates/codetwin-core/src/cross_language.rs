@@ -63,6 +63,84 @@ fn line_of(text: &str, offset: usize) -> i64 {
     (text[..offset.min(text.len())].bytes().filter(|&b| b == b'\n').count() + 1) as i64
 }
 
+/// Replace comment content with spaces (newlines preserved), so FFI-looking
+/// syntax inside a `//`, `/* */` or `#` comment is not matched as a real edge.
+/// String literals are preserved (real extraction needs them, e.g. `#[link]`).
+/// Internally consistent for line numbering: matches live in non-comment regions,
+/// which are unchanged, and newline positions are kept. The CGo preamble is a
+/// comment and must be read from the RAW text before blanking.
+fn blank_comments(content: &str, language: &str) -> String {
+    let block_comments = language != "Python";
+    let chars: Vec<char> = content.chars().collect();
+    let mut out = String::with_capacity(content.len());
+    let mut i = 0usize;
+    #[derive(PartialEq)]
+    enum S {
+        Normal,
+        Str,
+        Line,
+        Block,
+    }
+    let mut state = S::Normal;
+    while i < chars.len() {
+        let c = chars[i];
+        let next = chars.get(i + 1).copied();
+        match state {
+            S::Normal => {
+                let line_start = if language == "Python" {
+                    c == '#'
+                } else {
+                    c == '/' && next == Some('/')
+                };
+                if c == '"' {
+                    state = S::Str;
+                    out.push(c);
+                } else if line_start {
+                    state = S::Line;
+                    out.push(' ');
+                } else if block_comments && c == '/' && next == Some('*') {
+                    state = S::Block;
+                    out.push(' ');
+                } else {
+                    out.push(c);
+                }
+            }
+            S::Str => {
+                out.push(c);
+                if c == '\\' {
+                    // Keep the escaped char verbatim.
+                    if let Some(n) = next {
+                        out.push(n);
+                        i += 2;
+                        continue;
+                    }
+                } else if c == '"' {
+                    state = S::Normal;
+                }
+            }
+            S::Line => {
+                if c == '\n' {
+                    out.push('\n');
+                    state = S::Normal;
+                } else {
+                    out.push(' ');
+                }
+            }
+            S::Block => {
+                if c == '*' && next == Some('/') {
+                    out.push_str("  ");
+                    i += 2;
+                    state = S::Normal;
+                    continue;
+                }
+                out.push(if c == '\n' { '\n' } else { ' ' });
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
 /// A C/C++ function definition or declaration found in the corpus.
 #[derive(Debug, Clone)]
 struct CSymbol {
@@ -107,10 +185,11 @@ fn collect_c_symbols(files: &[SourceFile]) -> BTreeMap<String, Vec<CSymbol>> {
                 is_definition,
             });
         };
-        for caps in def.captures_iter(file.content) {
+        let blanked = blank_comments(file.content, file.language);
+        for caps in def.captures_iter(&blanked) {
             record(&caps["name"], &caps["lead"], true);
         }
-        for caps in decl.captures_iter(file.content) {
+        for caps in decl.captures_iter(&blanked) {
             record(&caps["name"], &caps["lead"], false);
         }
     }
@@ -135,9 +214,11 @@ pub fn analyze_rust_c_ffi(files: &[SourceFile]) -> Vec<CrossLanguageEdge> {
 
     let mut edges = Vec::new();
     for file in files.iter().filter(|f| f.language == "Rust") {
-        let linked_libs: Vec<&str> = link
-            .captures_iter(file.content)
-            .filter_map(|c| c.name("lib").map(|m| m.as_str()))
+        // Blank comments so FFI-looking syntax inside a comment is not matched.
+        let content = blank_comments(file.content, "Rust");
+        let linked_libs: Vec<String> = link
+            .captures_iter(&content)
+            .filter_map(|c| c.name("lib").map(|m| m.as_str().to_string()))
             .collect();
         let link_note = if linked_libs.is_empty() {
             String::new()
@@ -146,12 +227,12 @@ pub fn analyze_rust_c_ffi(files: &[SourceFile]) -> Vec<CrossLanguageEdge> {
         };
 
         // Imports: fn declarations inside extern blocks.
-        for block in extern_block.captures_iter(file.content) {
+        for block in extern_block.captures_iter(&content) {
             let body = block.name("body").expect("body");
             let block_offset = body.start();
             for caps in extern_fn.captures_iter(body.as_str()) {
                 let name = caps["name"].to_string();
-                let line = line_of(file.content, block_offset + caps.get(0).unwrap().start());
+                let line = line_of(&content, block_offset + caps.get(0).unwrap().start());
                 let (state, detail, target_path, target_lang, target_symbol, confidence) =
                     resolve_import(&name, &c_symbols);
                 edges.push(CrossLanguageEdge {
@@ -174,9 +255,9 @@ pub fn analyze_rust_c_ffi(files: &[SourceFile]) -> Vec<CrossLanguageEdge> {
         }
 
         // Exports: #[no_mangle] extern "C" fn — an entrypoint exposed to native callers.
-        for caps in export.captures_iter(file.content) {
+        for caps in export.captures_iter(&content) {
             let name = caps["name"].to_string();
-            let line = line_of(file.content, caps.get(0).unwrap().start());
+            let line = line_of(&content, caps.get(0).unwrap().start());
             edges.push(CrossLanguageEdge {
                 source_relative_path: file.relative_path.to_string(),
                 source_language: "Rust".to_string(),
@@ -233,10 +314,11 @@ pub fn analyze_python_native(files: &[SourceFile]) -> Vec<CrossLanguageEdge> {
 
     let mut edges = Vec::new();
     for file in files.iter().filter(|f| f.language == "Python") {
+        let content = blank_comments(file.content, "Python");
         for loader in &loaders {
-            for caps in loader.captures_iter(file.content) {
+            for caps in loader.captures_iter(&content) {
                 let lib = caps["lib"].to_string();
-                let line = line_of(file.content, caps.get(0).unwrap().start());
+                let line = line_of(&content, caps.get(0).unwrap().start());
                 // A load referring to an in-project path hints at a local native
                 // artifact; still a candidate (symbols resolve at runtime).
                 let looks_local = lib.starts_with("./") || lib.starts_with("../") || lib.contains('/');
@@ -298,7 +380,9 @@ pub fn analyze_go_cgo(files: &[SourceFile]) -> Vec<CrossLanguageEdge> {
         if !import_c.is_match(file.content) {
             continue;
         }
-        // Preamble C symbols for this file.
+        // The CGo preamble IS a comment, so read it from the RAW text; blank the
+        // rest so `C.foo()` written inside a Go comment is not matched.
+        let blanked = blank_comments(file.content, "Go");
         let mut pre_defined: BTreeMap<String, ()> = BTreeMap::new();
         let mut pre_declared: BTreeMap<String, ()> = BTreeMap::new();
         if let Some(caps) = preamble.captures(file.content) {
@@ -317,9 +401,9 @@ pub fn analyze_go_cgo(files: &[SourceFile]) -> Vec<CrossLanguageEdge> {
 
         // One edge per distinct C.<name> call site (first occurrence's line).
         let mut seen: BTreeMap<String, i64> = BTreeMap::new();
-        for caps in c_call.captures_iter(file.content) {
+        for caps in c_call.captures_iter(&blanked) {
             let name = caps["name"].to_string();
-            let line = line_of(file.content, caps.get(0).unwrap().start());
+            let line = line_of(&blanked, caps.get(0).unwrap().start());
             seen.entry(name).or_insert(line);
         }
         for (name, line) in seen {
@@ -691,6 +775,29 @@ func main() {
         let undef = edges.iter().find(|e| e.source_symbol.as_deref() == Some("undefined_sym")).unwrap();
         assert!(undef.target_symbol.is_none(), "unresolved target never invented");
         assert!(edges.iter().all(|e| e.boundary_type == "go_cgo"));
+    }
+
+    #[test]
+    fn fake_ffi_in_comments_is_not_matched() {
+        // Both the import and a bogus export live inside comments → no edges.
+        let rust = r#"
+// extern "C" { fn fake_import(); }
+/* #[no_mangle] pub extern "C" fn fake_export() {} */
+fn real() {}
+"#;
+        assert!(analyze_rust_c_ffi(&[file("src/lib.rs", "Rust", rust)]).is_empty());
+
+        // A real import is still found alongside a commented decoy.
+        let rust2 = "extern \"C\" {\n    // fn decoy();\n    fn real_sym();\n}\n";
+        let edges = analyze_rust_c_ffi(&[file("src/lib.rs", "Rust", rust2)]);
+        assert_eq!(edges.len(), 1);
+        assert_eq!(edges[0].source_symbol.as_deref(), Some("real_sym"));
+
+        // Go: `C.commented()` inside a line comment is ignored.
+        let go = "package main\n/*\nint f(void){return 0;}\n*/\nimport \"C\"\nfunc main(){\n// _ = C.commented()\n_ = C.f()\n}\n";
+        let go_edges = analyze_go_cgo(&[file("main.go", "Go", go)]);
+        assert_eq!(go_edges.len(), 1);
+        assert_eq!(go_edges[0].source_symbol.as_deref(), Some("f"));
     }
 
     #[test]
