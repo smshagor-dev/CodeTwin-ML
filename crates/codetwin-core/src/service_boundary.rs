@@ -933,6 +933,48 @@ fn classify_socket_path(path: &str) -> &'static str {
     }
 }
 
+/// Normalize a relative path, collapsing `.`/`..` and unifying separators.
+fn normalize_rel(path: &str) -> String {
+    let mut parts: Vec<&str> = Vec::new();
+    for seg in path.split(['/', '\\']) {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            s => parts.push(s),
+        }
+    }
+    parts.join("/")
+}
+
+/// Resolve a Node `fork(module)` target to the set of candidate in-project file
+/// paths it could denote — the module path resolved RELATIVE TO THE SENDER's
+/// directory (not by bare basename, which would cross-match unrelated files in
+/// other directories), with Node's implicit `.js`/`.mjs`/`.cjs`/`/index.js`.
+fn resolve_fork_targets(sender_relative_path: &str, module: &str) -> Vec<String> {
+    let dir = std::path::Path::new(sender_relative_path)
+        .parent()
+        .and_then(|p| p.to_str())
+        .unwrap_or("");
+    let joined = if module.starts_with('/') {
+        module.trim_start_matches('/').to_string()
+    } else if dir.is_empty() {
+        module.to_string()
+    } else {
+        format!("{dir}/{module}")
+    };
+    let base = normalize_rel(&joined);
+    let mut out = vec![base.clone()];
+    if std::path::Path::new(&base).extension().is_none() {
+        for ext in ["js", "mjs", "cjs"] {
+            out.push(format!("{base}.{ext}"));
+        }
+        out.push(format!("{base}/index.js"));
+    }
+    out
+}
+
 /// Detect IPC senders and the endpoints that back them, and resolve each sender
 /// to an in-project receiver by CHANNEL identity + endpoint evidence — never by a
 /// matching name alone, and never inventing a receiver handler.
@@ -947,7 +989,12 @@ pub fn analyze_ipc(files: &[SourceFile]) -> Vec<ServiceEdge> {
         r#"\.\s*listen\s*\(\s*(?:\{[^}]*?path\s*:\s*)?['"](?P<path>[^'"]+)['"]"#,
     )
     .expect("listen");
-    let msg_handler = Regex::new(r#"\bon\s*\(\s*['"]message['"]"#).expect("msg handler");
+    // A fork-IPC receiver is specifically `process.on('message', …)` (or
+    // addListener/once) — NOT an arbitrary EventEmitter's `.on('message')` (e.g.
+    // a WebSocket or custom emitter), which would be a false positive.
+    let msg_handler =
+        Regex::new(r#"\bprocess\s*\.\s*(?:on|addListener|once)\s*\(\s*['"]message['"]"#)
+            .expect("msg handler");
 
     // Gather receiver endpoints across the corpus.
     // Files that handle fork messages (`process.on('message', …)`).
@@ -1035,16 +1082,16 @@ pub fn analyze_ipc(files: &[SourceFile]) -> Vec<ServiceEdge> {
                 None,
             )
         } else if s.kind == "node_fork" {
-            // Resolve the forked module to an in-project file that handles
-            // messages. Matching by basename is not enough on its own — the
-            // target must actually have a `*.on('message')` handler.
-            let base = std::path::Path::new(&s.channel)
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or(&s.channel);
+            // Resolve the forked module to an in-project file (relative to the
+            // sender's directory, with Node's implicit extensions) that actually
+            // handles process messages — never by bare basename alone.
+            let targets = resolve_fork_targets(&s.relative_path, &s.channel);
             let hits: Vec<&String> = fork_receivers
                 .iter()
-                .filter(|f| f.ends_with(base) || f.ends_with(s.channel.trim_start_matches("./")))
+                .filter(|f| {
+                    let norm = normalize_rel(f);
+                    targets.contains(&norm)
+                })
                 .collect();
             match hits.len() {
                 1 => (
@@ -1737,6 +1784,36 @@ mod tests {
         ]);
         assert_eq!(edges[0].resolution_state, STATE_AMBIGUOUS);
         assert!(edges[0].target_relative_path.is_none(), "ambiguous never guesses");
+    }
+
+    #[test]
+    fn ipc_unrelated_event_emitter_on_message_is_not_a_fork_receiver() {
+        // `ws.on('message')` is a WebSocket/EventEmitter handler, NOT process IPC.
+        let parent = "require('child_process').fork('./ws.js');\n";
+        let ws = "const ws = new WebSocket(url);\nws.on('message', (m) => handle(m));\n";
+        let edges = analyze_ipc(&[file("main.js", "JavaScript", parent), file("ws.js", "JavaScript", ws)]);
+        assert_eq!(edges[0].resolution_state, STATE_UNRESOLVED, "arbitrary .on('message') is not a fork receiver");
+    }
+
+    #[test]
+    fn ipc_fork_does_not_cross_match_same_basename_in_other_dir() {
+        // fork('./worker.js') from a/main.js must resolve to a/worker.js, never
+        // b/worker.js in an unrelated directory (no bare-basename matching).
+        let main = "require('child_process').fork('./worker.js');\n";
+        let other = "process.on('message', () => {});\n";
+        let edges = analyze_ipc(&[
+            file("a/main.js", "JavaScript", main),
+            file("b/worker.js", "JavaScript", other),
+        ]);
+        assert_eq!(edges[0].resolution_state, STATE_UNRESOLVED, "basename in another dir is not the fork target");
+
+        // The correctly-located receiver resolves.
+        let edges2 = analyze_ipc(&[
+            file("a/main.js", "JavaScript", main),
+            file("a/worker.js", "JavaScript", other),
+        ]);
+        assert_eq!(edges2[0].resolution_state, STATE_RESOLVED);
+        assert_eq!(edges2[0].target_relative_path.as_deref(), Some("a/worker.js"));
     }
 
     #[test]
