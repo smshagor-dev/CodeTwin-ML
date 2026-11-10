@@ -16,6 +16,7 @@
 //! confirmed vulnerability (it is a mitigated / secure control).
 
 use crate::identity::deterministic_id;
+use crate::service_boundary::blank_js_comments;
 use regex::Regex;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
@@ -32,7 +33,9 @@ pub const ANALYZER_ID: &str = "security_flow";
 // evidence (placeholder query + separate params), else rung-4/rung-3 honest.
 // v5: taint clears on reassignment to a clean value; RHS references read from a
 // string-interior-blanked expression (a var name inside a string is not a ref).
-pub const ANALYZER_VERSION: &str = "py-taint-v5";
+// v6: multi-language — JS/TS taint (`analyze_js`) added alongside Python, sharing
+// the evidence/persistence model (hence the `py-` prefix is dropped).
+pub const ANALYZER_VERSION: &str = "taint-v6";
 
 pub const RUN_PENDING: &str = "pending";
 pub const RUN_RUNNING: &str = "running";
@@ -346,6 +349,7 @@ fn non_command_sanitized(
 #[allow(clippy::too_many_arguments)]
 fn make_flow(
     file: &SourceFile,
+    lang: &str,
     t: &Taint,
     var: &str,
     sink_kind: &str,
@@ -366,7 +370,7 @@ fn make_flow(
         sink_kind: sink_kind.to_string(),
         sink_symbol: Some(sink_symbol.to_string()),
         tainted_symbol: Some(var.to_string()),
-        language: "Python".to_string(),
+        language: lang.to_string(),
         source_content_hash: file.content_hash.to_string(),
         confidence_rung: rung,
         sanitized,
@@ -586,7 +590,7 @@ pub fn analyze_python(files: &[SourceFile]) -> Vec<SecurityFlow> {
                                 let (sanitized, evidence, rung) =
                                     non_command_sanitized(kind, &t, &raw_arg, m.as_str(), line);
                                 flows.push(make_flow(
-                                    file, &t, m.as_str(), kind, &sink_symbol, cwe, lineno,
+                                    file, "Python", &t, m.as_str(), kind, &sink_symbol, cwe, lineno,
                                     sanitized, evidence, rung,
                                 ));
                                 break;
@@ -630,6 +634,179 @@ pub fn analyze_python(files: &[SourceFile]) -> Vec<SecurityFlow> {
                         );
                     } else {
                         // Reassigned to a value with no tainted input → taint clears.
+                        tainted.remove(&var);
+                    }
+                }
+            }
+        }
+    }
+
+    flows.sort_by(|a, b| {
+        (&a.sink_relative_path, a.sink_line, &a.tainted_symbol).cmp(&(
+            &b.sink_relative_path,
+            b.sink_line,
+            &b.tainted_symbol,
+        ))
+    });
+    flows.dedup();
+    flows
+}
+
+/// Byte ranges of JS/TS function bodies (named functions and arrow functions),
+/// brace-matched on comment+string-blanked code, so each function is an isolated
+/// taint scope. Class-method shorthand is not isolated (processed in the
+/// enclosing scope) — a known limitation.
+fn js_function_ranges(struct_code: &str) -> Vec<(usize, usize)> {
+    let header = Regex::new(r"\bfunction\b[^{};]*?\)\s*\{|=>\s*\{").expect("js fn header");
+    let bytes = struct_code.as_bytes();
+    let mut ranges = Vec::new();
+    for m in header.find_iter(struct_code) {
+        let open = m.end() - 1; // the `{`
+        let mut depth = 0usize;
+        let mut close = struct_code.len();
+        for (idx, &b) in bytes[open..].iter().enumerate() {
+            if b == b'{' {
+                depth += 1;
+            } else if b == b'}' {
+                depth -= 1;
+                if depth == 0 {
+                    close = open + idx;
+                    break;
+                }
+            }
+        }
+        ranges.push((open + 1, close));
+    }
+    ranges
+}
+
+/// Analyze JS/TS files for request→sink data flows (command/eval/fs/SQL), with
+/// the same evidence model, scope isolation, reassignment-clearing and
+/// string-literal-safe reference scanning as the Python analyzer.
+pub fn analyze_js(files: &[SourceFile]) -> Vec<SecurityFlow> {
+    let source_re = Regex::new(
+        r"(?:const|let|var)\s+(?P<var>[A-Za-z_$][\w$]*)\s*=\s*(?:req|request)\s*\.\s*(?P<field>query|body|params|cookies|headers)\b",
+    )
+    .expect("js source");
+    let assign_re =
+        Regex::new(r"^\s*(?:(?:const|let|var)\s+)?(?P<var>[A-Za-z_$][\w$]*)\s*=\s*(?P<rhs>.+)$")
+            .expect("js assign");
+    let word = Regex::new(r"[A-Za-z_$][\w$]*").expect("js word");
+    let cmd_re = Regex::new(r"(?P<sink>child_process\.exec|cp\.exec|child_process\.execSync|execSync|\.exec)\s*\(\s*(?P<arg>.*)$").expect("js cmd");
+    let eval_re = Regex::new(r"(?P<sink>\beval)\s*\(\s*(?P<arg>.*)$").expect("js eval");
+    let fs_re = Regex::new(r"(?P<sink>fs\.(?:readFile|readFileSync|writeFile|writeFileSync|unlink|unlinkSync|createReadStream|createWriteStream))\s*\(\s*(?P<arg>.*)$").expect("js fs");
+    let sql_re = Regex::new(r"(?P<sink>\.query)\s*\(\s*(?P<arg>.*)$").expect("js sql");
+    let sinks: [(&Regex, &str, &str); 4] = [
+        (&cmd_re, "os_command", "CWE-78"),
+        (&eval_re, "dynamic_code", "CWE-94"),
+        (&fs_re, "filesystem", "CWE-22"),
+        (&sql_re, "sql_query", "CWE-89"),
+    ];
+
+    let mut flows = Vec::new();
+    for file in files
+        .iter()
+        .filter(|f| matches!(f.language, "JavaScript" | "TypeScript"))
+    {
+        let cb = blank_js_comments(file.content);
+        let struct_code = blank_str_interiors(&cb);
+        let lines: Vec<&str> = cb.lines().collect();
+        // Byte offset at the start of each line (in cb / struct_code, same layout).
+        let mut line_start = Vec::with_capacity(lines.len());
+        let mut off = 0usize;
+        for l in &lines {
+            line_start.push(off);
+            off += l.len() + 1; // +1 for the '\n'
+        }
+        let ranges = js_function_ranges(&struct_code);
+        // Assign each line to its innermost containing function range; lines in
+        // none form the module scope. Scope key: Some(range index) or None.
+        let scope_of = |li: usize| -> Option<usize> {
+            let start = line_start[li];
+            ranges
+                .iter()
+                .enumerate()
+                .filter(|(_, (a, b))| start >= *a && start < *b)
+                .min_by_key(|(_, (a, b))| b - a)
+                .map(|(idx, _)| idx)
+        };
+        let mut scope_lines: BTreeMap<Option<usize>, Vec<usize>> = BTreeMap::new();
+        for li in 0..lines.len() {
+            scope_lines.entry(scope_of(li)).or_default().push(li);
+        }
+
+        for (_scope, line_idxs) in scope_lines {
+            let mut tainted: BTreeMap<String, Taint> = BTreeMap::new();
+            for li in line_idxs {
+                let line = lines[li];
+                let lineno = (li + 1) as i64;
+
+                if let Some(caps) = source_re.captures(line) {
+                    tainted.insert(
+                        caps["var"].to_string(),
+                        Taint {
+                            source_kind: format!("http_request_{}", &caps["field"]),
+                            source_symbol: format!("req.{}", &caps["field"]),
+                            source_line: lineno,
+                            sanitized: false,
+                            sanitizer: None,
+                            string_built: false,
+                        },
+                    );
+                    continue;
+                }
+
+                for (re, kind, cwe) in sinks {
+                    if let Some(caps) = re.captures(line) {
+                        let raw_arg = caps["arg"].to_string();
+                        let arg = blank_str_interiors(&raw_arg);
+                        let sink_symbol = caps["sink"].trim_start_matches('.').to_string();
+                        for m in word.find_iter(&arg) {
+                            if let Some(t) = tainted.get(m.as_str()).cloned() {
+                                let (sanitized, evidence, rung) =
+                                    non_command_sanitized(kind, &t, &raw_arg, m.as_str(), line);
+                                flows.push(make_flow(
+                                    file,
+                                    file.language,
+                                    &t,
+                                    m.as_str(),
+                                    kind,
+                                    &sink_symbol,
+                                    cwe,
+                                    lineno,
+                                    sanitized,
+                                    evidence,
+                                    rung,
+                                ));
+                                break;
+                            }
+                        }
+                    }
+                }
+
+                if let Some(caps) = assign_re.captures(line) {
+                    let rhs = &caps["rhs"];
+                    let rhs_code = blank_str_interiors(rhs);
+                    let refs: Vec<Taint> = word
+                        .find_iter(&rhs_code)
+                        .filter_map(|m| tainted.get(m.as_str()).cloned())
+                        .collect();
+                    let var = caps["var"].to_string();
+                    if let Some(first) = refs.first().cloned() {
+                        let built = first.string_built
+                            || rhs.contains('+')
+                            || rhs.contains("${")
+                            || rhs.contains(".concat");
+                        tainted.insert(
+                            var,
+                            Taint {
+                                sanitized: refs.iter().all(|t| t.sanitized),
+                                sanitizer: refs.iter().find_map(|t| t.sanitizer.clone()),
+                                string_built: built,
+                                ..first
+                            },
+                        );
+                    } else {
                         tainted.remove(&var);
                     }
                 }
@@ -1058,6 +1235,62 @@ mod tests {
             analyze_python(&[file("a.py", py)]).is_empty(),
             "a var name inside a string literal is not a taint reference"
         );
+    }
+
+    // ---- Stage 5.3: JS/TS taint ----
+
+    fn jsfile<'a>(path: &'a str, content: &'a str) -> SourceFile<'a> {
+        SourceFile { relative_path: path, language: "JavaScript", content, content_hash: "h" }
+    }
+
+    #[test]
+    fn js_req_query_to_exec_is_cwe_78() {
+        let js = "const cp = require('child_process');\nfunction handler(req, res) {\n  const name = req.query.name;\n  const cmd = 'ping ' + name;\n  cp.exec(cmd);\n}\n";
+        let flows = analyze_js(&[jsfile("app.js", js)]);
+        let f = flows.iter().find(|f| f.sink_kind == "os_command").expect("cmd flow");
+        assert_eq!(f.cwe.as_deref(), Some("CWE-78"));
+        assert!(!f.sanitized);
+        assert_eq!(f.source_symbol.as_deref(), Some("req.query"));
+        assert_eq!(f.language, "JavaScript");
+    }
+
+    #[test]
+    fn js_eval_of_req_body_is_cwe_94() {
+        let js = "function h(req, res) {\n  const code = req.body.code;\n  eval(code);\n}\n";
+        let flows = analyze_js(&[jsfile("e.js", js)]);
+        let f = flows.iter().find(|f| f.sink_kind == "dynamic_code").expect("eval flow");
+        assert_eq!(f.cwe.as_deref(), Some("CWE-94"));
+    }
+
+    #[test]
+    fn js_function_scopes_are_isolated() {
+        let js = "function a(req) {\n  const x = req.query.x;\n}\nfunction b() {\n  cp.exec(x);\n}\n";
+        assert!(analyze_js(&[jsfile("s.js", js)]).is_empty(), "taint does not leak across JS functions");
+    }
+
+    #[test]
+    fn js_taint_clears_on_reassignment() {
+        let js = "function h(req) {\n  let x = req.query.x;\n  x = 'safe';\n  cp.exec(x);\n}\n";
+        assert!(analyze_js(&[jsfile("r.js", js)]).is_empty());
+    }
+
+    #[test]
+    fn js_fs_path_is_cwe_22_unless_basename() {
+        let vuln = "function h(req) {\n  const p = req.query.p;\n  fs.readFile(p);\n}\n";
+        let fv = analyze_js(&[jsfile("p.js", vuln)]);
+        let f = fv.iter().find(|f| f.sink_kind == "filesystem").expect("fs flow");
+        assert_eq!(f.cwe.as_deref(), Some("CWE-22"));
+        assert!(!f.sanitized);
+
+        let safe = "function h(req) {\n  const p = req.query.p;\n  fs.readFile(path.basename(p));\n}\n";
+        let fs2 = analyze_js(&[jsfile("p.js", safe)]);
+        assert!(fs2.iter().find(|f| f.sink_kind == "filesystem").unwrap().sanitized, "basename mitigates");
+    }
+
+    #[test]
+    fn js_constant_command_is_not_a_flow() {
+        let js = "function h() {\n  cp.exec('ls -la');\n}\n";
+        assert!(analyze_js(&[jsfile("c.js", js)]).is_empty());
     }
 
     #[test]

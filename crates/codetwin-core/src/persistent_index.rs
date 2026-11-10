@@ -2711,19 +2711,32 @@ fn analyze_and_persist_security(
 ) -> Result<(), IndexServiceError> {
     let root = Path::new(&project.root_path);
     // Python candidate files (the languages this slice analyzes).
+    // Languages this analyzer supports (Python + JS/TS), by extension.
+    let lang_of = |p: &str| -> Option<&'static str> {
+        let ext = Path::new(p)
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(str::to_ascii_lowercase)?;
+        match ext.as_str() {
+            "py" => Some("Python"),
+            "js" | "mjs" | "cjs" | "jsx" => Some("JavaScript"),
+            "ts" | "mts" | "cts" | "tsx" => Some("TypeScript"),
+            _ => None,
+        }
+    };
     let mut candidates: Vec<String> = Vec::new();
     for indexed in &result.indexed_files {
-        if indexed.relative_path.ends_with(".py") {
+        if lang_of(&indexed.relative_path).is_some() {
             candidates.push(indexed.relative_path.clone());
         }
     }
     for path in &result.unchanged_files {
-        if path.ends_with(".py") {
+        if lang_of(path).is_some() {
             candidates.push(path.clone());
         }
     }
     for entry in &result.inventoried_unparsed {
-        if entry.relative_path.ends_with(".py") {
+        if lang_of(&entry.relative_path).is_some() {
             candidates.push(entry.relative_path.clone());
         }
     }
@@ -2736,15 +2749,19 @@ fn analyze_and_persist_security(
             0,
             0,
             0,
-            Some("no files in a language this analyzer supports (Python) in this snapshot"),
+            Some("no files in a language this analyzer supports (Python/JS/TS) in this snapshot"),
         )
         .map_err(Into::into);
     }
 
     let pinned = load_inventory_hashes(connection, &project.id, run_id)?;
-    let mut owned: Vec<(String, String)> = Vec::new();
+    let mut owned: Vec<(String, &'static str, String)> = Vec::new();
     let mut skipped = 0u64;
     for path in candidates {
+        let Some(language) = lang_of(&path) else {
+            skipped += 1;
+            continue;
+        };
         let Some(pinned_hash) = pinned.get(&path) else {
             skipped += 1;
             continue;
@@ -2762,18 +2779,20 @@ fn analyze_and_persist_security(
             skipped += 1;
             continue;
         };
-        owned.push((path, content));
+        owned.push((path, language, content));
     }
     let files: Vec<crate::security_flow::SourceFile> = owned
         .iter()
-        .map(|(path, content)| crate::security_flow::SourceFile {
+        .map(|(path, language, content)| crate::security_flow::SourceFile {
             relative_path: path,
-            language: "Python",
+            language,
             content,
             content_hash: pinned.get(path).map(String::as_str).unwrap_or(""),
         })
         .collect();
-    let flows = crate::security_flow::analyze_python(&files);
+    // Each analyzer filters to its own languages; run both and combine.
+    let mut flows = crate::security_flow::analyze_python(&files);
+    flows.extend(crate::security_flow::analyze_js(&files));
 
     let (state, reason) = if skipped > 0 {
         (

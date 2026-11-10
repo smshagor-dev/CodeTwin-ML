@@ -60,6 +60,28 @@ fn real_scan_detects_python_request_to_os_system_flow() {
 }
 
 #[test]
+fn real_scan_detects_js_request_to_exec_flow() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("app.js"),
+        "const cp = require('child_process');\nfunction handler(req, res) {\n  const name = req.query.name;\n  cp.exec('ping ' + name);\n}\nmodule.exports = handler;\n",
+    )
+    .unwrap();
+    let db = Database::open_in_memory().unwrap();
+    let run = ProjectIndexService::new(&db).index_project(dir.path()).unwrap();
+    let flows = security_flow::list_flows(db.connection(), &run.project_id, &run.run_id).unwrap();
+    let js: Vec<_> = flows.iter().filter(|f| f.language == "JavaScript").collect();
+    assert_eq!(js.len(), 1, "one JS command-injection flow");
+    assert_eq!(js[0].cwe.as_deref(), Some("CWE-78"));
+    assert!(!js[0].sanitized);
+    assert_eq!(js[0].source_symbol.as_deref(), Some("req.query"));
+    let rec = security_flow::load_run(db.connection(), &run.project_id, &run.run_id)
+        .unwrap()
+        .expect("security-flow record");
+    assert_eq!(rec.state, "completed");
+}
+
+#[test]
 fn project_without_python_records_unavailable_security_flow() {
     let dir = tempfile::tempdir().unwrap();
     fs::write(dir.path().join("README.md"), "# docs\n").unwrap();

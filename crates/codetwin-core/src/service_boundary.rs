@@ -119,7 +119,7 @@ fn col_of(text: &str, offset: usize) -> i64 {
 /// `blank_comments` only recognizes `"` strings, so a `//` inside a `'…'` or
 /// backtick URL (e.g. `'https://…'`) would be wrongly treated as a comment and
 /// the URL lost. Length and newlines are preserved.
-fn blank_js_comments(content: &str) -> String {
+pub(crate) fn blank_js_comments(content: &str) -> String {
     let chars: Vec<char> = content.chars().collect();
     let mut out = String::with_capacity(content.len());
     let mut i = 0usize;
