@@ -618,6 +618,10 @@ struct GrpcCall {
     language: String,
     content_hash: String,
     service_hint: String,
+    /// The package/module qualifier on the stub-creation expression (e.g. the
+    /// `demo` in `demo.NewGreeterClient`), used to disambiguate same-named
+    /// services in different Protobuf packages. Empty when none was captured.
+    package_hint: String,
     method: String,
     line: i64,
     col: i64,
@@ -683,10 +687,10 @@ fn collect_proto_services(files: &[SourceFile]) -> Vec<ProtoService> {
 /// are the RPC call sites — so a bare method name is never matched on its own.
 fn collect_grpc_calls(files: &[SourceFile]) -> Vec<GrpcCall> {
     // Stub creations per language → (var, serviceHint).
-    let go_stub = Regex::new(r"(?P<var>[A-Za-z_][A-Za-z0-9_]*)\s*:?=\s*[A-Za-z_][A-Za-z0-9_.]*New(?P<svc>[A-Za-z_][A-Za-z0-9_]*?)Client\s*\(").expect("go stub");
-    let py_stub = Regex::new(r"(?P<var>[A-Za-z_][A-Za-z0-9_]*)\s*=\s*[A-Za-z_][A-Za-z0-9_.]*?(?P<svc>[A-Za-z_][A-Za-z0-9_]*?)Stub\s*\(").expect("py stub");
-    let java_stub = Regex::new(r"(?P<var>[A-Za-z_][A-Za-z0-9_]*)\s*=\s*(?P<svc>[A-Za-z_][A-Za-z0-9_]*?)Grpc\s*\.\s*new[A-Za-z]*Stub\s*\(").expect("java stub");
-    let js_stub = Regex::new(r"(?P<var>[A-Za-z_][A-Za-z0-9_]*)\s*=\s*new\s+[A-Za-z_][A-Za-z0-9_.]*?(?P<svc>[A-Za-z_][A-Za-z0-9_]*?)Client\s*\(").expect("js stub");
+    let go_stub = Regex::new(r"(?P<var>[A-Za-z_][A-Za-z0-9_]*)\s*:?=\s*(?P<pkg>[A-Za-z_][A-Za-z0-9_.]*\.)?New(?P<svc>[A-Za-z_][A-Za-z0-9_]*?)Client\s*\(").expect("go stub");
+    let py_stub = Regex::new(r"(?P<var>[A-Za-z_][A-Za-z0-9_]*)\s*=\s*(?P<pkg>[A-Za-z_][A-Za-z0-9_.]*\.)?(?P<svc>[A-Za-z_][A-Za-z0-9_]*?)Stub\s*\(").expect("py stub");
+    let java_stub = Regex::new(r"(?P<var>[A-Za-z_][A-Za-z0-9_]*)\s*=\s*(?P<pkg>[A-Za-z_][A-Za-z0-9_.]*\.)?(?P<svc>[A-Za-z_][A-Za-z0-9_]*?)Grpc\s*\.\s*new[A-Za-z]*Stub\s*\(").expect("java stub");
+    let js_stub = Regex::new(r"(?P<var>[A-Za-z_][A-Za-z0-9_]*)\s*=\s*new\s+(?P<pkg>[A-Za-z_][A-Za-z0-9_.]*\.)?(?P<svc>[A-Za-z_][A-Za-z0-9_]*?)Client\s*\(").expect("js stub");
     let call_re = Regex::new(r"(?P<var>[A-Za-z_][A-Za-z0-9_]*)\s*\.\s*(?P<m>[A-Za-z_][A-Za-z0-9_]*)\s*\(").expect("call");
 
     let mut calls = Vec::new();
@@ -704,13 +708,19 @@ fn collect_grpc_calls(files: &[SourceFile]) -> Vec<GrpcCall> {
         } else {
             blank_comments(file.content, lang)
         };
-        // var -> service hint
-        let mut vars: BTreeMap<String, String> = BTreeMap::new();
+        // var -> (service hint, package/module last-component hint)
+        let mut vars: BTreeMap<String, (String, String)> = BTreeMap::new();
         for caps in stub_re.captures_iter(&cb) {
             let svc = caps["svc"].to_string();
-            if !svc.is_empty() {
-                vars.insert(caps["var"].to_string(), svc);
+            if svc.is_empty() {
+                continue;
             }
+            let pkg = caps
+                .name("pkg")
+                .map(|m| m.as_str().trim_end_matches('.'))
+                .unwrap_or("");
+            let pkg_last = pkg.rsplit('.').next().unwrap_or(pkg).to_string();
+            vars.insert(caps["var"].to_string(), (svc, pkg_last));
         }
         if vars.is_empty() {
             continue;
@@ -718,7 +728,9 @@ fn collect_grpc_calls(files: &[SourceFile]) -> Vec<GrpcCall> {
         // method calls on known client vars
         for caps in call_re.captures_iter(&cb) {
             let var = &caps["var"];
-            let Some(svc) = vars.get(var) else { continue };
+            let Some((svc, pkg_hint)) = vars.get(var) else {
+                continue;
+            };
             let method = caps["m"].to_string();
             // Skip obvious non-RPC helpers on the stub.
             if matches!(method.as_str(), "close" | "Close" | "WaitForReady" | "channel") {
@@ -730,6 +742,7 @@ fn collect_grpc_calls(files: &[SourceFile]) -> Vec<GrpcCall> {
                 language: lang.to_string(),
                 content_hash: file.content_hash.to_string(),
                 service_hint: svc.clone(),
+                package_hint: pkg_hint.clone(),
                 method,
                 line: line_of(&cb, off),
                 col: col_of(&cb, off),
@@ -750,10 +763,35 @@ pub fn analyze_grpc(files: &[SourceFile]) -> Vec<ServiceEdge> {
     let mut edges = Vec::new();
     for call in &calls {
         // Services whose name matches the stub's service hint (case-insensitive).
-        let svc_matches: Vec<&ProtoService> = services
+        let name_matches: Vec<&ProtoService> = services
             .iter()
             .filter(|s| s.name.eq_ignore_ascii_case(&call.service_hint))
             .collect();
+        // Package-qualified ownership: if the same service name is declared in
+        // MORE THAN ONE Protobuf package, use the client's package/module hint to
+        // pick the owning package. Two packages with the same service+RPC names
+        // can therefore never falsely resolve — they narrow by package, or stay
+        // ambiguous when the hint cannot disambiguate.
+        let svc_matches: Vec<&ProtoService> = if name_matches.len() > 1 && !call.package_hint.is_empty()
+        {
+            let ph = call.package_hint.to_ascii_lowercase();
+            let narrowed: Vec<&ProtoService> = name_matches
+                .iter()
+                .copied()
+                .filter(|s| {
+                    let full = s.package.to_ascii_lowercase();
+                    let last = full.rsplit('.').next().unwrap_or(&full).to_string();
+                    last == ph || full == ph
+                })
+                .collect();
+            if narrowed.len() == 1 {
+                narrowed
+            } else {
+                name_matches
+            }
+        } else {
+            name_matches
+        };
         // Within matched services, those declaring an rpc of this method name
         // (case-insensitive to allow generated camelCasing).
         let mut hits: Vec<(&ProtoService, &ProtoRpc)> = Vec::new();
@@ -853,7 +891,9 @@ pub fn analyze_grpc(files: &[SourceFile]) -> Vec<ServiceEdge> {
             confidence,
             evidence: format!("gRPC call {}Client.{}(…)", call.service_hint, call.method),
             analyzer_id: ANALYZER_ID.to_string(),
-            analyzer_version: "grpc-v1".to_string(),
+            // v2: package-qualified service ownership (disambiguates same-named
+            // services across Protobuf packages).
+            analyzer_version: "grpc-v2".to_string(),
         });
     }
     edges.sort_by(|a, b| {
@@ -1349,6 +1389,41 @@ mod tests {
         // A bare `SayHello(...)` call with no client stub is never a gRPC edge.
         let go = "func f(){ SayHello(ctx, req) }\n";
         assert!(analyze_grpc(&[file("g.proto", "Protobuf", GREETER_PROTO), file("c.go", "Go", go)]).is_empty());
+    }
+
+    const DUP_PKGS_PROTO_A: &str =
+        "package alpha;\nservice Greeter { rpc SayHello (R) returns (R); }\n";
+    const DUP_PKGS_PROTO_B: &str =
+        "package beta;\nservice Greeter { rpc SayHello (R) returns (R); }\n";
+
+    #[test]
+    fn grpc_same_service_in_two_packages_resolves_by_package_hint() {
+        // Two packages declare `Greeter.SayHello`; the client qualifier `alpha.`
+        // must pin the alpha package, not falsely resolve to beta or go ambiguous.
+        let go = "c := alpha.NewGreeterClient(conn)\n_, _ = c.SayHello(ctx, r)\n";
+        let edges = analyze_grpc(&[
+            file("a.proto", "Protobuf", DUP_PKGS_PROTO_A),
+            file("b.proto", "Protobuf", DUP_PKGS_PROTO_B),
+            file("c.go", "Go", go),
+        ]);
+        assert_eq!(edges[0].resolution_state, STATE_RESOLVED);
+        assert_eq!(edges[0].service_identity.as_deref(), Some("alpha.Greeter"));
+        assert_eq!(edges[0].route_template.as_deref(), Some("alpha.Greeter/SayHello"));
+        assert_eq!(edges[0].target_relative_path.as_deref(), Some("a.proto"));
+    }
+
+    #[test]
+    fn grpc_same_service_in_two_packages_without_matching_hint_is_ambiguous() {
+        // The qualifier `other.` matches NEITHER package → cannot disambiguate →
+        // ambiguous, never a falsely resolved relationship.
+        let go = "c := other.NewGreeterClient(conn)\n_, _ = c.SayHello(ctx, r)\n";
+        let edges = analyze_grpc(&[
+            file("a.proto", "Protobuf", DUP_PKGS_PROTO_A),
+            file("b.proto", "Protobuf", DUP_PKGS_PROTO_B),
+            file("c.go", "Go", go),
+        ]);
+        assert_eq!(edges[0].resolution_state, STATE_AMBIGUOUS);
+        assert!(edges[0].target_relative_path.is_none(), "ambiguous never invents a target");
     }
 
     #[test]
