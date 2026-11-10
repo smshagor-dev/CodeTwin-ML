@@ -24,7 +24,10 @@ use std::collections::BTreeMap;
 pub const ANALYZER_ID: &str = "security_flow";
 // v2: strict function-scope isolation, per-variable sanitizer applicability,
 // shell-vs-argument-vector distinction (no false CWE-78).
-pub const ANALYZER_VERSION: &str = "py-taint-v2";
+// v3: SQL (CWE-89), dynamic-code (CWE-94), deserialization (CWE-502) and
+// path-traversal (CWE-22) sinks with sink-specific sanitizers; string-literal
+// false-reference guard.
+pub const ANALYZER_VERSION: &str = "py-taint-v3";
 
 pub const RUN_PENDING: &str = "pending";
 pub const RUN_RUNNING: &str = "running";
@@ -79,6 +82,11 @@ struct Taint {
     source_line: i64,
     sanitized: bool,
     sanitizer: Option<String>,
+    /// The value was built into a STRING via concatenation / f-string / %/.format
+    /// (as opposed to a bare value passed as a bound parameter). SQL injection
+    /// needs the value interpolated into the query string; a value bound as a
+    /// parameter is not an injection, so this distinguishes the two.
+    string_built: bool,
 }
 
 /// Replace Python `#` comment content with spaces (newlines kept). Strings are
@@ -138,6 +146,44 @@ fn indent_width(line: &str) -> usize {
     line.chars().take_while(|c| *c == ' ' || *c == '\t').count()
 }
 
+/// Blank the INTERIOR of string literals (keeping the quotes), so a tainted
+/// variable name appearing inside a string literal in a sink argument is not
+/// mistaken for a real reference. Operates on a single (comment-free) line.
+fn blank_str_interiors(s: &str) -> String {
+    let chars: Vec<char> = s.chars().collect();
+    let mut out = String::with_capacity(s.len());
+    let mut i = 0usize;
+    let mut quote: Option<char> = None;
+    while i < chars.len() {
+        let c = chars[i];
+        match quote {
+            None => {
+                if c == '\'' || c == '"' {
+                    quote = Some(c);
+                }
+                out.push(c);
+            }
+            Some(q) => {
+                if c == '\\' {
+                    out.push(' ');
+                    if i + 1 < chars.len() {
+                        out.push(' ');
+                        i += 2;
+                        continue;
+                    }
+                } else if c == q {
+                    quote = None;
+                    out.push(c);
+                } else {
+                    out.push(' ');
+                }
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
 /// Which sanitizer, if any, wraps THIS specific variable in an expression
 /// (e.g. `shlex.quote(name)` sanitizes `name`, but not a different variable).
 fn sanitizer_wraps(expr: &str, var: &str) -> Option<String> {
@@ -147,6 +193,111 @@ fn sanitizer_wraps(expr: &str, var: &str) -> Option<String> {
         }
     }
     None
+}
+
+/// Whether a sink argument interpolates a value into a string (concatenation,
+/// f-string, %-format operator or `.format()`) — the shape that makes SQL / OS
+/// injection possible, versus a value passed as a bound parameter.
+fn arg_interpolates(arg: &str) -> bool {
+    arg.contains(".format")
+        || arg.contains("f\"")
+        || arg.contains("f'")
+        || arg.contains("\" +")
+        || arg.contains("' +")
+        || arg.contains("+ ")
+        || arg.contains("\" %")
+        || arg.contains("' %")
+}
+
+/// Sink-specific sanitizer / safe-form check for the non-command sinks.
+fn non_command_sanitized(
+    kind: &str,
+    t: &Taint,
+    arg: &str,
+    var: &str,
+    line: &str,
+) -> (bool, Option<String>) {
+    if t.sanitized {
+        return (true, t.sanitizer.clone());
+    }
+    match kind {
+        // SQL is injectable only when the value is interpolated into the query
+        // string; a bound/parameterized value is safe.
+        "sql_query" => {
+            if t.string_built || arg_interpolates(arg) {
+                (false, None)
+            } else {
+                (true, Some("parameterized / bound query value".to_string()))
+            }
+        }
+        // Path traversal: safe when the value is reduced to a basename / filtered.
+        "filesystem" => {
+            if ["secure_filename", "os.path.basename", "basename"]
+                .iter()
+                .any(|s| arg.contains(&format!("{s}({var}")))
+            {
+                (true, Some("path reduced via basename/secure_filename".to_string()))
+            } else {
+                (false, None)
+            }
+        }
+        // Unsafe deserialization: a safe loader mitigates yaml.
+        "deserialization" => {
+            if line.contains("SafeLoader") || line.contains("safe_load") {
+                (true, Some("safe loader".to_string()))
+            } else {
+                (false, None)
+            }
+        }
+        // Dynamic code execution has no in-place sanitizer (ast.literal_eval is a
+        // different, non-matching API).
+        _ => (false, None),
+    }
+}
+
+/// Build a rung-4 (verified data-flow) security flow for a tracked taint→sink.
+#[allow(clippy::too_many_arguments)]
+fn make_flow(
+    file: &SourceFile,
+    t: &Taint,
+    var: &str,
+    sink_kind: &str,
+    sink_symbol: &str,
+    cwe: &str,
+    sink_line: i64,
+    sanitized: bool,
+    sanitizer_evidence: Option<String>,
+) -> SecurityFlow {
+    SecurityFlow {
+        source_relative_path: file.relative_path.to_string(),
+        source_line: Some(t.source_line),
+        source_kind: t.source_kind.clone(),
+        source_symbol: Some(t.source_symbol.clone()),
+        sink_relative_path: file.relative_path.to_string(),
+        sink_line: Some(sink_line),
+        sink_kind: sink_kind.to_string(),
+        sink_symbol: Some(sink_symbol.to_string()),
+        tainted_symbol: Some(var.to_string()),
+        language: "Python".to_string(),
+        source_content_hash: file.content_hash.to_string(),
+        confidence_rung: RUNG_VERIFIED_DATAFLOW,
+        sanitized,
+        sanitizer_evidence,
+        cwe: Some(cwe.to_string()),
+        path_json: Some(format!(
+            "[{{\"source\":\"{}\",\"line\":{}}},{{\"sink\":\"{sink_symbol}\",\"line\":{sink_line}}}]",
+            t.source_symbol, t.source_line
+        )),
+        evidence: format!(
+            "{} value `{var}` reaches {sink_symbol}() — tracked data flow",
+            t.source_symbol
+        ),
+        resolution_detail: Some(if sanitized {
+            "tainted value is sanitized / bound before the sink (mitigated)".to_string()
+        } else {
+            format!("unsanitized tainted value reaches a {sink_kind} sink")
+        }),
+    }
 }
 
 /// Analyze Python files for request→command-exec data flows.
@@ -169,6 +320,23 @@ pub fn analyze_python(files: &[SourceFile]) -> Vec<SecurityFlow> {
     .expect("sink");
     let word = Regex::new(r"[A-Za-z_]\w*").expect("word");
     let def_re = Regex::new(r"^(?P<indent>\s*)def\s+[A-Za-z_]\w*\s*\(").expect("def");
+    // Additional sinks (Stage 5.2). `sink` names the matched callee.
+    let sql_re = Regex::new(r"(?P<sink>\.execute|\.executemany|\.executescript|\.raw)\s*\(\s*(?P<arg>.*)$").expect("sql");
+    let dyn_re = Regex::new(r"(?P<sink>\beval|\bexec)\s*\(\s*(?P<arg>.*)$").expect("dyn");
+    let deser_re = Regex::new(
+        r"(?P<sink>pickle\.loads?|cPickle\.loads?|yaml\.load|marshal\.loads)\s*\(\s*(?P<arg>.*)$",
+    )
+    .expect("deser");
+    let path_re = Regex::new(
+        r"(?P<sink>\bopen|os\.remove|os\.unlink|os\.rmdir|shutil\.rmtree|shutil\.copy|shutil\.move)\s*\(\s*(?P<arg>.*)$",
+    )
+    .expect("path");
+    let extra_sinks: [(&Regex, &str, &str); 4] = [
+        (&sql_re, "sql_query", "CWE-89"),
+        (&dyn_re, "dynamic_code", "CWE-94"),
+        (&deser_re, "deserialization", "CWE-502"),
+        (&path_re, "filesystem", "CWE-22"),
+    ];
 
     let mut flows = Vec::new();
     for file in files.iter().filter(|f| f.language == "Python") {
@@ -225,6 +393,7 @@ pub fn analyze_python(files: &[SourceFile]) -> Vec<SecurityFlow> {
                             source_line: lineno,
                             sanitized: false,
                             sanitizer: None,
+                            string_built: false,
                         },
                     );
                     continue;
@@ -246,7 +415,7 @@ pub fn analyze_python(files: &[SourceFile]) -> Vec<SecurityFlow> {
                 // Sinks are checked before plain assignment so `x = os.system(t)` works.
                 if let Some(caps) = sink_re.captures(line) {
                     let sink = caps["sink"].to_string();
-                    let arg = caps["arg"].to_string();
+                    let arg = blank_str_interiors(&caps["arg"]);
                     // Shell vs safe argument-vector execution: `os.system`/`os.popen`
                     // always invoke a shell; `subprocess.*` invokes a shell only
                     // with `shell=True`. A `subprocess` LIST argument without
@@ -306,6 +475,28 @@ pub fn analyze_python(files: &[SourceFile]) -> Vec<SecurityFlow> {
                     }
                 }
 
+                // Additional sinks: SQL (CWE-89), dynamic code (CWE-94),
+                // deserialization (CWE-502), filesystem/path traversal (CWE-22).
+                // A tracked tainted var reaching the sink arg is a rung-4 flow;
+                // sink-specific sanitizers / parameterization mark it mitigated.
+                for (re, kind, cwe) in extra_sinks {
+                    if let Some(caps) = re.captures(line) {
+                        let arg = blank_str_interiors(&caps["arg"]);
+                        let sink_symbol = caps["sink"].trim_start_matches('.').to_string();
+                        for m in word.find_iter(&arg) {
+                            if let Some(t) = tainted.get(m.as_str()).cloned() {
+                                let (sanitized, evidence) =
+                                    non_command_sanitized(kind, &t, &arg, m.as_str(), line);
+                                flows.push(make_flow(
+                                    file, &t, m.as_str(), kind, &sink_symbol, cwe, lineno,
+                                    sanitized, evidence,
+                                ));
+                                break;
+                            }
+                        }
+                    }
+                }
+
                 // Plain propagation: LHS taint when RHS references a tainted var.
                 if let Some(caps) = assign_re.captures(line) {
                     let rhs = &caps["rhs"];
@@ -316,11 +507,20 @@ pub fn analyze_python(files: &[SourceFile]) -> Vec<SecurityFlow> {
                     if let Some(first) = refs.first().cloned() {
                         let all_sanitized = refs.iter().all(|t| t.sanitized);
                         let san = refs.iter().find_map(|t| t.sanitizer.clone());
+                        // The value becomes a built string if the RHS interpolates
+                        // it (concatenation, f-string, %-format or .format).
+                        let built = first.string_built
+                            || rhs.contains('+')
+                            || rhs.contains('%')
+                            || rhs.contains(".format")
+                            || rhs.contains("f\"")
+                            || rhs.contains("f'");
                         tainted.insert(
                             caps["var"].to_string(),
                             Taint {
                                 sanitized: all_sanitized,
                                 sanitizer: san,
+                                string_built: built,
                                 ..first
                             },
                         );
@@ -634,6 +834,64 @@ mod tests {
         assert_eq!(flows.len(), 1);
         assert!(!flows[0].sanitized, "the sanitizer applies to y, not the tainted x");
         assert_eq!(flows[0].tainted_symbol.as_deref(), Some("x"));
+    }
+
+    // ---- Stage 5.2: additional sinks ----
+
+    #[test]
+    fn sql_string_concatenation_is_cwe_89() {
+        let py = "def h():\n    uid = request.args.get('id')\n    q = 'SELECT * FROM users WHERE id = ' + uid\n    cursor.execute(q)\n";
+        let flows = analyze_python(&[file("db.py", py)]);
+        let f = flows.iter().find(|f| f.sink_kind == "sql_query").expect("sql flow");
+        assert_eq!(f.cwe.as_deref(), Some("CWE-89"));
+        assert!(!f.sanitized, "concatenated query is injectable");
+    }
+
+    #[test]
+    fn sql_parameterized_query_is_safe() {
+        let py = "def h():\n    uid = request.args.get('id')\n    cursor.execute('SELECT * FROM users WHERE id = %s', (uid,))\n";
+        let flows = analyze_python(&[file("db.py", py)]);
+        let f = flows.iter().find(|f| f.sink_kind == "sql_query").expect("sql flow");
+        assert!(f.sanitized, "a bound/parameterized value is not SQL injection");
+    }
+
+    #[test]
+    fn dynamic_eval_of_request_is_cwe_94() {
+        let py = "def h():\n    expr = request.args.get('expr')\n    eval(expr)\n";
+        let flows = analyze_python(&[file("d.py", py)]);
+        let f = flows.iter().find(|f| f.sink_kind == "dynamic_code").expect("eval flow");
+        assert_eq!(f.cwe.as_deref(), Some("CWE-94"));
+        assert!(!f.sanitized);
+    }
+
+    #[test]
+    fn pickle_loads_of_request_is_cwe_502() {
+        let py = "def h():\n    blob = request.data\n    pickle.loads(blob)\n";
+        let flows = analyze_python(&[file("d.py", py)]);
+        let f = flows.iter().find(|f| f.sink_kind == "deserialization").expect("deser flow");
+        assert_eq!(f.cwe.as_deref(), Some("CWE-502"));
+        assert!(!f.sanitized);
+    }
+
+    #[test]
+    fn open_of_request_path_is_cwe_22_unless_basename() {
+        let vuln = "def h():\n    fn = request.args.get('f')\n    open(fn)\n";
+        let f = analyze_python(&[file("p.py", vuln)]);
+        let fv = f.iter().find(|f| f.sink_kind == "filesystem").expect("fs flow");
+        assert_eq!(fv.cwe.as_deref(), Some("CWE-22"));
+        assert!(!fv.sanitized);
+
+        let safe = "def h():\n    fn = request.args.get('f')\n    open(secure_filename(fn))\n";
+        let fs = analyze_python(&[file("p.py", safe)]);
+        assert!(fs.iter().find(|f| f.sink_kind == "filesystem").unwrap().sanitized, "secure_filename mitigates");
+    }
+
+    #[test]
+    fn tainted_name_inside_a_string_literal_is_not_a_false_flow() {
+        // The tainted var is `cmd`; the sink's string literal also contains the
+        // word "cmd" but that is not a reference.
+        let py = "def h():\n    cmd = request.args.get('x')\n    os.system('run cmd please')\n";
+        assert!(analyze_python(&[file("a.py", py)]).is_empty(), "string-literal word is not a taint reference");
     }
 
     #[test]
