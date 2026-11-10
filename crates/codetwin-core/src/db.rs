@@ -129,10 +129,14 @@ const DOWN_MIGRATIONS: &[(i64, &str)] = &[
         70,
         include_str!("../migrations/0070_service_edge_call_site.down.sql"),
     ),
+    (
+        71,
+        include_str!("../migrations/0071_security_flows.down.sql"),
+    ),
 ];
 
 /// Highest schema version this build applies.
-pub const LATEST_SCHEMA_VERSION: i64 = 70;
+pub const LATEST_SCHEMA_VERSION: i64 = 71;
 /// Pre-migration backups retained next to the database file.
 const MIGRATION_BACKUPS_KEPT: usize = 3;
 
@@ -401,6 +405,7 @@ impl Database {
             70,
             include_str!("../migrations/0070_service_edge_call_site.sql"),
         )?;
+        self.apply_migration(71, include_str!("../migrations/0071_security_flows.sql"))?;
         Ok(())
     }
 

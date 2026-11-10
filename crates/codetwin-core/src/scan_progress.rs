@@ -32,6 +32,10 @@ pub const PHASE_FFI_FAILED: &str = "ffi_analysis_failed";
 /// finished scan.
 pub const PHASE_SERVICE: &str = "service_analysis";
 pub const PHASE_SERVICE_FAILED: &str = "service_analysis_failed";
+/// The optional security source→sink flow analysis stage, after the scan has
+/// completed. Mirrors the FFI/service markers; neither un-completes the scan.
+pub const PHASE_SECURITY: &str = "security_flow_analysis";
+pub const PHASE_SECURITY_FAILED: &str = "security_flow_analysis_failed";
 
 fn now_ms() -> i64 {
     SystemTime::now()

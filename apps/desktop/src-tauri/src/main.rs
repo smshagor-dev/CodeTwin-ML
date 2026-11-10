@@ -1152,6 +1152,8 @@ fn main() {
             // interrupted process are likewise transitioned to failed.
             codetwin_core::service_boundary::recover_interrupted(database.connection())
                 .map_err(std::io::Error::other)?;
+            codetwin_core::security_flow::recover_interrupted(database.connection())
+                .map_err(std::io::Error::other)?;
             // Reconcile interrupted workflow runs: stale leases are released,
             // uncertain side effects blocked and running runs paused.
             workflow_commands::recover_workflows(&database_path).map_err(std::io::Error::other)?;

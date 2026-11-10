@@ -317,6 +317,17 @@ impl<'a> ProjectIndexService<'a> {
                         )
                     }
                 }
+                // Security source→sink flows: same best-effort, additive,
+                // never-silent contract. Independent of the completed scan.
+                match record_security_flows(conn, &project, &run_id, &result) {
+                    Ok(()) => phase!(crate::scan_progress::PHASE_SECURITY, None),
+                    Err(error) => {
+                        phase!(
+                            crate::scan_progress::PHASE_SECURITY_FAILED,
+                            Some(&error.to_string())
+                        )
+                    }
+                }
                 Ok(summary)
             }
             Err(error) => {
@@ -2654,6 +2665,137 @@ fn record_service_boundary_edges(
         || crate::service_boundary::analyze_ipc(&files),
     );
     rest.and(grpc).and(ipc)
+}
+
+/// Record security source→sink flows (Stage 5) for this run, with the same
+/// explicit lifecycle as the FFI/service stages: `running` before analysis,
+/// terminal only on success, failure recorded durably. Analyzes the validated
+/// Python files in the pinned snapshot (changed/unreadable → excluded → partial).
+fn record_security_flows(
+    connection: &Connection,
+    project: &ProjectRecord,
+    run_id: &str,
+    result: &IndexResult,
+) -> Result<(), IndexServiceError> {
+    crate::security_flow::record_run(
+        connection,
+        &project.id,
+        run_id,
+        crate::security_flow::RUN_RUNNING,
+        0,
+        0,
+        0,
+        None,
+    )?;
+    let outcome = analyze_and_persist_security(connection, project, run_id, result);
+    if let Err(error) = &outcome {
+        let _ = crate::security_flow::record_run(
+            connection,
+            &project.id,
+            run_id,
+            crate::security_flow::RUN_FAILED,
+            0,
+            0,
+            0,
+            Some(&error.to_string()),
+        );
+    }
+    outcome
+}
+
+fn analyze_and_persist_security(
+    connection: &Connection,
+    project: &ProjectRecord,
+    run_id: &str,
+    result: &IndexResult,
+) -> Result<(), IndexServiceError> {
+    let root = Path::new(&project.root_path);
+    // Python candidate files (the languages this slice analyzes).
+    let mut candidates: Vec<String> = Vec::new();
+    for indexed in &result.indexed_files {
+        if indexed.relative_path.ends_with(".py") {
+            candidates.push(indexed.relative_path.clone());
+        }
+    }
+    for path in &result.unchanged_files {
+        if path.ends_with(".py") {
+            candidates.push(path.clone());
+        }
+    }
+    for entry in &result.inventoried_unparsed {
+        if entry.relative_path.ends_with(".py") {
+            candidates.push(entry.relative_path.clone());
+        }
+    }
+    if candidates.is_empty() {
+        return crate::security_flow::record_run(
+            connection,
+            &project.id,
+            run_id,
+            crate::security_flow::RUN_UNAVAILABLE,
+            0,
+            0,
+            0,
+            Some("no files in a language this analyzer supports (Python) in this snapshot"),
+        )
+        .map_err(Into::into);
+    }
+
+    let pinned = load_inventory_hashes(connection, &project.id, run_id)?;
+    let mut owned: Vec<(String, String)> = Vec::new();
+    let mut skipped = 0u64;
+    for path in candidates {
+        let Some(pinned_hash) = pinned.get(&path) else {
+            skipped += 1;
+            continue;
+        };
+        let Ok(bytes) = fs::read(root.join(&path)) else {
+            skipped += 1;
+            continue;
+        };
+        let hash = crate::collaboration::sha256_hex(&bytes);
+        if &hash != pinned_hash {
+            skipped += 1;
+            continue;
+        }
+        let Ok(content) = String::from_utf8(bytes) else {
+            skipped += 1;
+            continue;
+        };
+        owned.push((path, content));
+    }
+    let files: Vec<crate::security_flow::SourceFile> = owned
+        .iter()
+        .map(|(path, content)| crate::security_flow::SourceFile {
+            relative_path: path,
+            language: "Python",
+            content,
+            content_hash: pinned.get(path).map(String::as_str).unwrap_or(""),
+        })
+        .collect();
+    let flows = crate::security_flow::analyze_python(&files);
+
+    let (state, reason) = if skipped > 0 {
+        (
+            crate::security_flow::RUN_PARTIAL,
+            Some(format!(
+                "{skipped} file(s) could not be validated against the pinned snapshot; excluded"
+            )),
+        )
+    } else {
+        (crate::security_flow::RUN_COMPLETED, None)
+    };
+    crate::security_flow::persist_with_record(
+        connection,
+        &project.id,
+        run_id,
+        &flows,
+        state,
+        owned.len() as u64,
+        skipped,
+        reason.as_deref(),
+    )
+    .map_err(Into::into)
 }
 
 /// Run one service-boundary category with the standard lifecycle: publish
