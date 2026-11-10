@@ -23,6 +23,10 @@ pub const STATE_RESOLVED: &str = "resolved";
 pub const STATE_CANDIDATE: &str = "candidate";
 pub const STATE_AMBIGUOUS: &str = "ambiguous";
 pub const STATE_UNRESOLVED: &str = "unresolved";
+/// A boundary the analyzer recognizes but deliberately does not statically
+/// resolve — e.g. a JNI native method that may be bound at runtime through
+/// `RegisterNatives`. Reported honestly rather than forced to resolved/unresolved.
+pub const STATE_UNSUPPORTED: &str = "unsupported";
 
 /// A source file handed to the pure analyzer.
 #[derive(Debug, Clone)]
@@ -485,11 +489,328 @@ pub fn analyze_go_cgo(files: &[SourceFile]) -> Vec<CrossLanguageEdge> {
     edges
 }
 
+/// JNI symbol mangling for the "short" (non-overloaded) form: `Java_` + each
+/// package component, the class simple name, and the method name — joined by `_`,
+/// with `_`→`_1` and `$`→`_00024` escapes applied to each component per the JNI
+/// spec. The "long" (overloaded) form appends `__` + the mangled argument
+/// signature, which this analyzer matches by prefix rather than reconstructing.
+fn jni_short_symbol(package: &str, class: &str, method: &str) -> String {
+    fn escape(component: &str) -> String {
+        let mut out = String::with_capacity(component.len());
+        for c in component.chars() {
+            match c {
+                '_' => out.push_str("_1"),
+                '$' => out.push_str("_00024"),
+                _ => out.push(c),
+            }
+        }
+        out
+    }
+    let mut parts: Vec<String> = Vec::new();
+    if !package.is_empty() {
+        for component in package.split('.') {
+            parts.push(escape(component));
+        }
+    }
+    parts.push(escape(class));
+    parts.push(escape(method));
+    format!("Java_{}", parts.join("_"))
+}
+
+/// A Java `native` method declaration.
+#[derive(Debug, Clone)]
+struct JavaNativeMethod {
+    relative_path: String,
+    content_hash: String,
+    package: String,
+    class: String,
+    method: String,
+    line: i64,
+}
+
+/// Phase 3D: Java ↔ JNI. A Java `native` method is implemented by a C/C++
+/// function named by the JNI convention (`Java_<pkg>_<Class>_<method>`), loaded
+/// via `System.loadLibrary`/`System.load`. Each native method is resolved against
+/// the in-project C/C++ JNI exports by that EXACT mangled symbol — never by the
+/// bare method name — so an unrelated C function with the same short name is not
+/// matched. Resolution is explicit: exact single match with library evidence is
+/// `resolved`; a match without library evidence, or only an overloaded/declared
+/// form, is `candidate`; multiple matches are `ambiguous`; a method with no
+/// matching symbol is `unresolved`, or `unsupported` when the project uses
+/// `RegisterNatives` (dynamic registration, not statically resolvable).
+pub fn analyze_java_jni(files: &[SourceFile]) -> Vec<CrossLanguageEdge> {
+    let methods = collect_java_native_methods(files);
+    if methods.is_empty() {
+        return Vec::new();
+    }
+    let c_symbols = collect_c_symbols(files);
+
+    // Project-wide library-load evidence (any Java file loading a native library).
+    let load_lib = Regex::new(r#"System\s*\.\s*load(?:Library)?\s*\(\s*"(?P<lib>[^"]*)""#)
+        .expect("loadlibrary regex");
+    let mut libraries: Vec<String> = Vec::new();
+    for file in files.iter().filter(|f| f.language == "Java") {
+        let content = blank_comments(file.content, "Java");
+        for caps in load_lib.captures_iter(&content) {
+            libraries.push(caps["lib"].to_string());
+        }
+    }
+    let has_library_evidence = !libraries.is_empty();
+
+    // Whether any in-project C/C++ file performs dynamic JNI registration. Such a
+    // project may bind native methods at runtime, so a missing `Java_*` symbol is
+    // `unsupported` (not resolvable), not simply `unresolved`.
+    let register_natives = Regex::new(r"\bRegisterNatives\b").expect("registernatives");
+    let uses_register_natives = files
+        .iter()
+        .filter(|f| is_c_like(f.language))
+        .any(|f| register_natives.is_match(&blank_comments(f.content, f.language)));
+
+    // Count overloads per (package, class, method) so an overloaded native method
+    // is resolved against the mangled long-form symbols, not the short form.
+    let mut overload_counts: BTreeMap<(String, String, String), usize> = BTreeMap::new();
+    for m in &methods {
+        *overload_counts
+            .entry((m.package.clone(), m.class.clone(), m.method.clone()))
+            .or_default() += 1;
+    }
+
+    let mut edges = Vec::new();
+    for m in &methods {
+        let short = jni_short_symbol(&m.package, &m.class, &m.method);
+        let is_overloaded = overload_counts
+            .get(&(m.package.clone(), m.class.clone(), m.method.clone()))
+            .copied()
+            .unwrap_or(1)
+            > 1;
+
+        // Definitions of the exact short symbol, and of any overloaded long form
+        // (`<short>__<sig>`). Declarations (header-only) are tracked separately.
+        let short_defs: Vec<&CSymbol> = c_symbols
+            .get(&short)
+            .map(|v| v.iter().filter(|s| s.is_definition).collect())
+            .unwrap_or_default();
+        let short_decls_only = c_symbols
+            .get(&short)
+            .is_some_and(|v| v.iter().all(|s| !s.is_definition) && !v.is_empty());
+        let long_prefix = format!("{short}__");
+        let long_defs: Vec<&CSymbol> = c_symbols
+            .iter()
+            .filter(|(name, _)| name.starts_with(&long_prefix))
+            .flat_map(|(_, v)| v.iter().filter(|s| s.is_definition))
+            .collect();
+
+        let total_defs = short_defs.len() + long_defs.len();
+        let (state, detail, confidence, target): (
+            &str,
+            Option<String>,
+            f64,
+            Option<(String, String)>,
+        ) = if total_defs > 1 {
+            (
+                STATE_AMBIGUOUS,
+                Some(format!(
+                    "{total_defs} in-project JNI definitions match `{short}` (overloads or duplicates); \
+                     cannot pin one"
+                )),
+                0.4,
+                None,
+            )
+        } else if is_overloaded {
+            // An overloaded Java method must bind to a mangled long-form symbol;
+            // the argument-signature mangling is not reconstructed here, so even a
+            // single match stays a candidate rather than a verified resolution.
+            match long_defs.first() {
+                Some(def) => (
+                    STATE_CANDIDATE,
+                    Some(
+                        "overloaded native method; matched one mangled JNI symbol but the argument \
+                         signature was not verified"
+                            .to_string(),
+                    ),
+                    0.5,
+                    Some((def.relative_path.clone(), def.language.clone())),
+                ),
+                None => (
+                    STATE_UNRESOLVED,
+                    Some(format!(
+                        "overloaded native method with no in-project mangled JNI definition `{short}__…`"
+                    )),
+                    0.0,
+                    None,
+                ),
+            }
+        } else if let Some(def) = short_defs.first() {
+            // Exactly one exact-symbol definition.
+            if has_library_evidence {
+                (
+                    STATE_RESOLVED,
+                    None,
+                    0.8,
+                    Some((def.relative_path.clone(), def.language.clone())),
+                )
+            } else {
+                (
+                    STATE_CANDIDATE,
+                    Some(
+                        "JNI symbol defined in-project, but no System.loadLibrary/System.load \
+                         evidence was found to confirm the library is loaded"
+                            .to_string(),
+                    ),
+                    0.55,
+                    Some((def.relative_path.clone(), def.language.clone())),
+                )
+            }
+        } else if let Some(def) = long_defs.first() {
+            // Not flagged overloaded in Java, but only a long-form symbol exists.
+            (
+                STATE_CANDIDATE,
+                Some(
+                    "matched a mangled (overloaded-form) JNI symbol; argument signature not verified"
+                        .to_string(),
+                ),
+                0.5,
+                Some((def.relative_path.clone(), def.language.clone())),
+            )
+        } else if short_decls_only {
+            let decl = c_symbols.get(&short).and_then(|v| v.first());
+            (
+                STATE_CANDIDATE,
+                Some("only a JNI declaration (header) found; no in-project definition".to_string()),
+                0.3,
+                decl.map(|s| (s.relative_path.clone(), s.language.clone())),
+            )
+        } else if uses_register_natives {
+            (
+                STATE_UNSUPPORTED,
+                Some(format!(
+                    "no `{short}` implementation found; the project uses RegisterNatives, so this \
+                     method may be bound dynamically at runtime (not statically resolvable)"
+                )),
+                0.0,
+                None,
+            )
+        } else {
+            (
+                STATE_UNRESOLVED,
+                Some(format!("no in-project JNI implementation of `{short}`")),
+                0.0,
+                None,
+            )
+        };
+
+        let lib_note = if has_library_evidence {
+            format!(" [System.load(Library): {}]", libraries.join(", "))
+        } else {
+            String::new()
+        };
+        // The target symbol is only the concrete JNI symbol when a real in-project
+        // definition/declaration backed it — never invented for unresolved/
+        // unsupported/ambiguous states.
+        let target_symbol = match state {
+            STATE_RESOLVED | STATE_CANDIDATE => Some(short.clone()),
+            _ => None,
+        };
+        let (target_path, target_lang) = match target {
+            Some((path, lang)) => (Some(path), Some(lang)),
+            None => (None, None),
+        };
+        edges.push(CrossLanguageEdge {
+            source_relative_path: m.relative_path.clone(),
+            source_language: "Java".to_string(),
+            source_symbol: Some(m.method.clone()),
+            source_start_line: Some(m.line),
+            source_content_hash: m.content_hash.clone(),
+            target_relative_path: target_path,
+            target_language: target_lang,
+            target_symbol,
+            boundary_type: "jni_native_method".to_string(),
+            trust_boundary: "managed_to_native".to_string(),
+            resolution_state: state.to_string(),
+            resolution_detail: detail,
+            confidence,
+            evidence: format!(
+                "Java native method `{}.{}` → JNI symbol `{short}`{lib_note}",
+                m.class, m.method
+            ),
+        });
+    }
+
+    edges.sort_by(|a, b| {
+        (&a.source_relative_path, a.source_start_line, &a.source_symbol).cmp(&(
+            &b.source_relative_path,
+            b.source_start_line,
+            &b.source_symbol,
+        ))
+    });
+    edges
+}
+
+/// Extract Java `native` method declarations with their enclosing package and
+/// (nearest-preceding) class. Comments/strings are blanked first so a `native`
+/// in a comment is never matched.
+fn collect_java_native_methods(files: &[SourceFile]) -> Vec<JavaNativeMethod> {
+    let package_re = Regex::new(r"(?m)^\s*package\s+(?P<pkg>[A-Za-z_$][A-Za-z0-9_$.]*)\s*;")
+        .expect("package regex");
+    let class_re = Regex::new(r"\b(?:class|interface|enum)\s+(?P<name>[A-Za-z_$][A-Za-z0-9_$]*)")
+        .expect("class regex");
+    // The `native` modifier, then (no statement/paren boundary crossed) the method
+    // name immediately before its parameter list, then `)` and `;` — a method
+    // declaration with no body.
+    let native_re = Regex::new(
+        r"(?s)\bnative\b(?P<between>[^;{}()]*?)\b(?P<name>[A-Za-z_$][A-Za-z0-9_$]*)\s*\([^;{}()]*\)\s*(?:throws[^;{}]*)?;",
+    )
+    .expect("native regex");
+
+    let mut methods = Vec::new();
+    for file in files.iter().filter(|f| f.language == "Java") {
+        let content = blank_comments(file.content, "Java");
+        let package = package_re
+            .captures(&content)
+            .map(|c| c["pkg"].to_string())
+            .unwrap_or_default();
+        // Class declarations by offset, to find the nearest enclosing one.
+        let mut classes: Vec<(usize, String)> = class_re
+            .captures_iter(&content)
+            .map(|c| {
+                let m = c.name("name").unwrap();
+                (m.start(), c["name"].to_string())
+            })
+            .collect();
+        classes.sort_by_key(|(offset, _)| *offset);
+
+        for caps in native_re.captures_iter(&content) {
+            let whole = caps.get(0).unwrap();
+            let name = caps["name"].to_string();
+            // Enclosing class = the class declared most recently before this method.
+            let Some((_, class)) = classes
+                .iter()
+                .rev()
+                .find(|(offset, _)| *offset < whole.start())
+            else {
+                // A native method outside any class declaration: cannot form a
+                // JNI symbol, so it is not emitted (no fabricated target).
+                continue;
+            };
+            methods.push(JavaNativeMethod {
+                relative_path: file.relative_path.to_string(),
+                content_hash: file.content_hash.to_string(),
+                package: package.clone(),
+                class: class.clone(),
+                method: name,
+                line: line_of(&content, whole.start()),
+            });
+        }
+    }
+    methods
+}
+
 /// Run every cross-language adapter over the corpus and return all edges.
 pub fn analyze(files: &[SourceFile]) -> Vec<CrossLanguageEdge> {
     let mut edges = analyze_rust_c_ffi(files);
     edges.extend(analyze_python_native(files));
     edges.extend(analyze_go_cgo(files));
+    edges.extend(analyze_java_jni(files));
     edges
 }
 
@@ -1160,5 +1481,106 @@ fn real() {}
         persist_with_record(db.connection(), "p", "r", &clean, RUN_COMPLETED, 2, 0, None).unwrap();
         assert_eq!(list_edges(db.connection(), "p", "r").unwrap().len(), 2);
         assert_eq!(load_run(db.connection(), "p", "r").unwrap().unwrap().state, RUN_COMPLETED);
+    }
+
+    // ---- Java ↔ JNI (phase 3D) ----
+
+    #[test]
+    fn jni_short_symbol_mangles_package_class_and_escapes_underscores() {
+        assert_eq!(jni_short_symbol("com.example", "Crypto", "crc32"), "Java_com_example_Crypto_crc32");
+        assert_eq!(jni_short_symbol("", "Main", "run"), "Java_Main_run");
+        // Underscores in identifiers escape to `_1`.
+        assert_eq!(jni_short_symbol("a.b", "C_D", "f_g"), "Java_a_b_C_1D_f_1g");
+    }
+
+    #[test]
+    fn jni_resolves_native_method_with_matching_export_and_library_evidence() {
+        let java = r#"
+package com.example;
+class Crypto {
+    static { System.loadLibrary("crypto"); }
+    public static native int crc32(byte[] data);
+}
+"#;
+        let c = "#include <jni.h>\nJNIEXPORT jint JNICALL Java_com_example_Crypto_crc32(JNIEnv *env, jclass c, jbyteArray d) { return 0; }\n";
+        let edges = analyze_java_jni(&[file("Crypto.java", "Java", java), file("crypto.c", "C", c)]);
+        assert_eq!(edges.len(), 1);
+        let e = &edges[0];
+        assert_eq!(e.resolution_state, STATE_RESOLVED);
+        assert_eq!(e.boundary_type, "jni_native_method");
+        assert_eq!(e.source_symbol.as_deref(), Some("crc32"));
+        assert_eq!(e.target_relative_path.as_deref(), Some("crypto.c"));
+        assert_eq!(e.target_symbol.as_deref(), Some("Java_com_example_Crypto_crc32"));
+        assert!(e.evidence.contains("System.load"));
+    }
+
+    #[test]
+    fn jni_without_library_evidence_is_only_a_candidate() {
+        let java = "package p;\nclass N {\n  public native int go();\n}\n";
+        let c = "JNIEXPORT jint JNICALL Java_p_N_go(void* env, void* obj) { return 1; }\n";
+        let edges = analyze_java_jni(&[file("N.java", "Java", java), file("n.c", "C", c)]);
+        assert_eq!(edges[0].resolution_state, STATE_CANDIDATE);
+        assert!(edges[0].resolution_detail.as_deref().unwrap().contains("loadLibrary"));
+        // The matched symbol is real, so the target is set (not invented).
+        assert_eq!(edges[0].target_symbol.as_deref(), Some("Java_p_N_go"));
+    }
+
+    #[test]
+    fn jni_does_not_match_unrelated_c_function_by_bare_name() {
+        let java = "package com.example;\nclass Crypto {\n  static { System.loadLibrary(\"x\"); }\n  native int compute();\n}\n";
+        // A plain C function named `compute` — NOT the JNI-mangled symbol.
+        let c = "int compute() { return 0; }\n";
+        let edges = analyze_java_jni(&[file("Crypto.java", "Java", java), file("util.c", "C", c)]);
+        assert_eq!(edges[0].resolution_state, STATE_UNRESOLVED, "bare-name C function is not a JNI match");
+        assert!(edges[0].target_symbol.is_none(), "no invented target");
+        assert!(edges[0].target_relative_path.is_none());
+    }
+
+    #[test]
+    fn jni_missing_impl_with_register_natives_is_unsupported() {
+        let java = "package p;\nclass Dyn {\n  static { System.loadLibrary(\"dyn\"); }\n  native void handshake();\n}\n";
+        // No Java_* symbol, but the project registers natives dynamically.
+        let c = "#include <jni.h>\nstatic void setup(JNIEnv* env, jclass cls) { (*env)->RegisterNatives(env, cls, 0, 0); }\n";
+        let edges = analyze_java_jni(&[file("Dyn.java", "Java", java), file("reg.c", "C", c)]);
+        assert_eq!(edges[0].resolution_state, STATE_UNSUPPORTED);
+        assert!(edges[0].resolution_detail.as_deref().unwrap().contains("RegisterNatives"));
+        assert!(edges[0].target_symbol.is_none());
+    }
+
+    #[test]
+    fn jni_overloaded_native_methods_are_ambiguous() {
+        let java = r#"
+package p;
+class N {
+    static { System.loadLibrary("n"); }
+    native void process(int x);
+    native void process(String s);
+}
+"#;
+        let c = r#"
+JNIEXPORT void JNICALL Java_p_N_process__I(void* e, void* o, int x) {}
+JNIEXPORT void JNICALL Java_p_N_process__Ljava_lang_String_2(void* e, void* o, void* s) {}
+"#;
+        let edges = analyze_java_jni(&[file("N.java", "Java", java), file("n.c", "C", c)]);
+        assert_eq!(edges.len(), 2, "one edge per overloaded declaration");
+        assert!(
+            edges.iter().all(|e| e.resolution_state == STATE_AMBIGUOUS),
+            "multiple mangled defs → ambiguous, never a guessed resolution"
+        );
+        assert!(edges.iter().all(|e| e.target_symbol.is_none()));
+    }
+
+    #[test]
+    fn jni_unresolved_when_no_impl_and_no_register_natives() {
+        let java = "package p;\nclass N {\n  static { System.loadLibrary(\"n\"); }\n  native int lonely();\n}\n";
+        let edges = analyze_java_jni(&[file("N.java", "Java", java)]);
+        assert_eq!(edges[0].resolution_state, STATE_UNRESOLVED);
+        assert!(edges[0].target_symbol.is_none(), "unresolved never invents a target");
+    }
+
+    #[test]
+    fn jni_ignores_native_keyword_inside_comments() {
+        let java = "package p;\nclass N {\n  // native int fake();\n  /* native int alsoFake(); */\n  int real() { return 0; }\n}\n";
+        assert!(analyze_java_jni(&[file("N.java", "Java", java)]).is_empty());
     }
 }

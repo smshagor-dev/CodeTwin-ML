@@ -145,3 +145,65 @@ fn incremental_rescan_reresolves_unchanged_caller_against_changed_target() {
     let edges_a_again = cross_language::list_edges(db.connection(), &a.project_id, &a.run_id).unwrap();
     assert_eq!(import_state(&edges_a_again), vec!["resolved".to_string()], "A's history is immutable");
 }
+
+#[test]
+fn real_scan_persists_java_jni_edges_positive_and_negative() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir_all(dir.path().join("java/com/example")).unwrap();
+    fs::create_dir_all(dir.path().join("native")).unwrap();
+    fs::write(
+        dir.path().join("java/com/example/Crypto.java"),
+        r#"
+package com.example;
+
+class Crypto {
+    static { System.loadLibrary("crypto"); }
+    // Implemented in native/crypto.c via the JNI naming convention.
+    public static native int crc32(byte[] data);
+    // Declared native but NOT implemented in-project.
+    public static native long missing(long handle);
+}
+"#,
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("native/crypto.c"),
+        "#include <jni.h>\nJNIEXPORT jint JNICALL Java_com_example_Crypto_crc32(JNIEnv* env, jclass cls, jbyteArray data) {\n  return 0;\n}\n",
+    )
+    .unwrap();
+
+    let db = Database::open_in_memory().unwrap();
+    let run = ProjectIndexService::new(&db).index_project(dir.path()).unwrap();
+    let edges = cross_language::list_edges(db.connection(), &run.project_id, &run.run_id).unwrap();
+
+    let jni: Vec<_> = edges
+        .iter()
+        .filter(|e| e.boundary_type == "jni_native_method")
+        .collect();
+    assert_eq!(jni.len(), 2, "one JNI edge per native method");
+
+    // Positive: the native method whose JNI symbol is defined in C resolves to it.
+    let resolved = jni
+        .iter()
+        .find(|e| e.source_symbol.as_deref() == Some("crc32"))
+        .expect("crc32 jni edge");
+    assert_eq!(resolved.resolution_state, "resolved");
+    assert_eq!(resolved.target_relative_path.as_deref(), Some("native/crypto.c"));
+    assert_eq!(
+        resolved.target_symbol.as_deref(),
+        Some("Java_com_example_Crypto_crc32")
+    );
+    assert_eq!(resolved.source_language, "Java");
+    assert_eq!(resolved.trust_boundary, "managed_to_native");
+    assert!(resolved.source_start_line.unwrap() >= 1, "real source line evidence");
+
+    // Negative: the native method with no in-project JNI implementation stays
+    // unresolved and never invents a target.
+    let unresolved = jni
+        .iter()
+        .find(|e| e.source_symbol.as_deref() == Some("missing"))
+        .expect("missing jni edge");
+    assert_eq!(unresolved.resolution_state, "unresolved");
+    assert!(unresolved.target_symbol.is_none());
+    assert!(unresolved.target_relative_path.is_none());
+}

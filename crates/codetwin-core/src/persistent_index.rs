@@ -2430,6 +2430,7 @@ fn ffi_language_name(language: &str) -> Option<&'static str> {
         "C++" => Some("C++"),
         "Python" => Some("Python"),
         "Go" => Some("Go"),
+        "Java" => Some("Java"),
         _ => None,
     }
 }
@@ -2447,6 +2448,7 @@ fn ffi_language_for_path(relative_path: &str) -> Option<&'static str> {
         "cc" | "cpp" | "cxx" | "hpp" | "hh" => Some("C++"),
         "py" => Some("Python"),
         "go" => Some("Go"),
+        "java" => Some("Java"),
         _ => None,
     }
 }
