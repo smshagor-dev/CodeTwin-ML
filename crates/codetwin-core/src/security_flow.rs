@@ -27,7 +27,10 @@ pub const ANALYZER_ID: &str = "security_flow";
 // v3: SQL (CWE-89), dynamic-code (CWE-94), deserialization (CWE-502) and
 // path-traversal (CWE-22) sinks with sink-specific sanitizers; string-literal
 // false-reference guard.
-pub const ANALYZER_VERSION: &str = "py-taint-v3";
+// v4: sink-specific sanitizer applicability (a command escaper no longer
+// mitigates SQL/path/deser flows) + SQL mitigation requires actual bind-parameter
+// evidence (placeholder query + separate params), else rung-4/rung-3 honest.
+pub const ANALYZER_VERSION: &str = "py-taint-v4";
 
 pub const RUN_PENDING: &str = "pending";
 pub const RUN_RUNNING: &str = "running";
@@ -209,49 +212,131 @@ fn arg_interpolates(arg: &str) -> bool {
         || arg.contains("' %")
 }
 
+/// Whether a carried sanitizer is APPLICABLE to a given sink kind. A command
+/// escaper (`shlex.quote`) neutralizes shell metacharacters but does nothing for
+/// SQL, a filesystem path or deserialization — so it must not mark those flows
+/// as mitigated. `int(...)` yields a number and is safe for command/SQL/path.
+fn sanitizer_applies(sanitizer: &str, sink_kind: &str) -> bool {
+    match sanitizer {
+        "shlex.quote" | "pipes.quote" | "shlex.split" => sink_kind == "os_command",
+        "int" => matches!(sink_kind, "os_command" | "sql_query" | "filesystem"),
+        _ => false,
+    }
+}
+
+/// Split an expression at its first TOP-LEVEL comma (outside strings, parens,
+/// brackets and braces) — used to separate an `execute(query, params)` call's
+/// query from its bound parameters.
+fn split_top_level_comma(s: &str) -> Option<(String, String)> {
+    let mut depth = 0i32;
+    let mut quote: Option<char> = None;
+    let chars: Vec<char> = s.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        match quote {
+            Some(q) => {
+                if c == '\\' {
+                    i += 2;
+                    continue;
+                }
+                if c == q {
+                    quote = None;
+                }
+            }
+            None => match c {
+                '\'' | '"' => quote = Some(c),
+                '(' | '[' | '{' => depth += 1,
+                ')' | ']' | '}' => depth -= 1,
+                ',' if depth == 0 => {
+                    let before: String = chars[..i].iter().collect();
+                    let after: String = chars[i + 1..].iter().collect();
+                    return Some((before, after));
+                }
+                _ => {}
+            },
+        }
+        i += 1;
+    }
+    None
+}
+
+/// SQL-specific mitigation: a flow is mitigated ONLY with actual bind-parameter
+/// evidence — the call passes parameters (a top-level comma), the query (before
+/// the comma) contains a placeholder (`%s`/`?`/`:name`), and the tainted value is
+/// NOT interpolated into that query string. Returns (sanitized, evidence, rung).
+/// Without such evidence: a value interpolated into the query is rung-4
+/// unsanitized; a value merely reaching `execute` with no proof is rung-3
+/// potential (never silently "mitigated").
+fn sql_sanitization(raw_arg: &str, var: &str, t: &Taint) -> (bool, Option<String>, i64) {
+    let (query, params) = match split_top_level_comma(raw_arg) {
+        Some((q, p)) => (q, Some(p)),
+        None => (raw_arg.to_string(), None),
+    };
+    let query_code = blank_str_interiors(&query);
+    let var_in_query = query_code
+        .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+        .any(|w| w == var);
+    let has_placeholder = query.contains("%s")
+        || query.contains("%d")
+        || query.contains('?')
+        || Regex::new(r":[A-Za-z_]\w*").unwrap().is_match(&query);
+    let interpolated = t.string_built || arg_interpolates(raw_arg);
+
+    if params.is_some() && has_placeholder && !var_in_query && !interpolated {
+        (
+            true,
+            Some("bound parameter (placeholder query + separate params)".to_string()),
+            RUNG_VERIFIED_DATAFLOW,
+        )
+    } else if interpolated || var_in_query {
+        (false, None, RUNG_VERIFIED_DATAFLOW)
+    } else {
+        // Reaches execute but neither proven parameterized nor proven injected.
+        (false, None, RUNG_POTENTIAL)
+    }
+}
+
 /// Sink-specific sanitizer / safe-form check for the non-command sinks.
+/// Returns (sanitized, evidence, rung).
 fn non_command_sanitized(
     kind: &str,
     t: &Taint,
-    arg: &str,
+    raw_arg: &str,
     var: &str,
     line: &str,
-) -> (bool, Option<String>) {
+) -> (bool, Option<String>, i64) {
+    // A carried sanitizer only mitigates this sink if it is APPLICABLE to it.
     if t.sanitized {
-        return (true, t.sanitizer.clone());
-    }
-    match kind {
-        // SQL is injectable only when the value is interpolated into the query
-        // string; a bound/parameterized value is safe.
-        "sql_query" => {
-            if t.string_built || arg_interpolates(arg) {
-                (false, None)
-            } else {
-                (true, Some("parameterized / bound query value".to_string()))
+        if let Some(s) = &t.sanitizer {
+            if sanitizer_applies(s, kind) {
+                return (true, t.sanitizer.clone(), RUNG_VERIFIED_DATAFLOW);
             }
         }
+    }
+    match kind {
+        "sql_query" => sql_sanitization(raw_arg, var, t),
         // Path traversal: safe when the value is reduced to a basename / filtered.
         "filesystem" => {
             if ["secure_filename", "os.path.basename", "basename"]
                 .iter()
-                .any(|s| arg.contains(&format!("{s}({var}")))
+                .any(|s| raw_arg.contains(&format!("{s}({var}")))
             {
-                (true, Some("path reduced via basename/secure_filename".to_string()))
+                (true, Some("path reduced via basename/secure_filename".to_string()), RUNG_VERIFIED_DATAFLOW)
             } else {
-                (false, None)
+                (false, None, RUNG_VERIFIED_DATAFLOW)
             }
         }
         // Unsafe deserialization: a safe loader mitigates yaml.
         "deserialization" => {
             if line.contains("SafeLoader") || line.contains("safe_load") {
-                (true, Some("safe loader".to_string()))
+                (true, Some("safe loader".to_string()), RUNG_VERIFIED_DATAFLOW)
             } else {
-                (false, None)
+                (false, None, RUNG_VERIFIED_DATAFLOW)
             }
         }
-        // Dynamic code execution has no in-place sanitizer (ast.literal_eval is a
-        // different, non-matching API).
-        _ => (false, None),
+        // Dynamic code execution has no in-place sanitizer.
+        _ => (false, None, RUNG_VERIFIED_DATAFLOW),
     }
 }
 
@@ -267,6 +352,7 @@ fn make_flow(
     sink_line: i64,
     sanitized: bool,
     sanitizer_evidence: Option<String>,
+    rung: i64,
 ) -> SecurityFlow {
     SecurityFlow {
         source_relative_path: file.relative_path.to_string(),
@@ -280,7 +366,7 @@ fn make_flow(
         tainted_symbol: Some(var.to_string()),
         language: "Python".to_string(),
         source_content_hash: file.content_hash.to_string(),
-        confidence_rung: RUNG_VERIFIED_DATAFLOW,
+        confidence_rung: rung,
         sanitized,
         sanitizer_evidence,
         cwe: Some(cwe.to_string()),
@@ -432,9 +518,18 @@ pub fn analyze_python(files: &[SourceFile]) -> Vec<SecurityFlow> {
                     } else {
                         for m in word.find_iter(&arg) {
                             if let Some(t) = tainted.get(m.as_str()) {
-                                // The sanitizer must wrap THIS tracked value to count.
+                                // The sanitizer must wrap THIS tracked value to
+                                // count, and a carried sanitizer only counts if it
+                                // applies to a command sink (an SQL/path sanitizer
+                                // would not neutralize shell injection).
                                 let inline = sanitizer_wraps(&arg, m.as_str());
-                                let sanitized = t.sanitized || inline.is_some();
+                                let carried = t.sanitized
+                                    && t
+                                        .sanitizer
+                                        .as_deref()
+                                        .map(|s| sanitizer_applies(s, "os_command"))
+                                        .unwrap_or(false);
+                                let sanitized = carried || inline.is_some();
                                 let sanitizer_evidence = inline.or_else(|| t.sanitizer.clone());
                                 flows.push(SecurityFlow {
                                 source_relative_path: file.relative_path.to_string(),
@@ -481,15 +576,16 @@ pub fn analyze_python(files: &[SourceFile]) -> Vec<SecurityFlow> {
                 // sink-specific sanitizers / parameterization mark it mitigated.
                 for (re, kind, cwe) in extra_sinks {
                     if let Some(caps) = re.captures(line) {
-                        let arg = blank_str_interiors(&caps["arg"]);
+                        let raw_arg = caps["arg"].to_string();
+                        let arg = blank_str_interiors(&raw_arg);
                         let sink_symbol = caps["sink"].trim_start_matches('.').to_string();
                         for m in word.find_iter(&arg) {
                             if let Some(t) = tainted.get(m.as_str()).cloned() {
-                                let (sanitized, evidence) =
-                                    non_command_sanitized(kind, &t, &arg, m.as_str(), line);
+                                let (sanitized, evidence, rung) =
+                                    non_command_sanitized(kind, &t, &raw_arg, m.as_str(), line);
                                 flows.push(make_flow(
                                     file, &t, m.as_str(), kind, &sink_symbol, cwe, lineno,
-                                    sanitized, evidence,
+                                    sanitized, evidence, rung,
                                 ));
                                 break;
                             }
@@ -892,6 +988,45 @@ mod tests {
         // word "cmd" but that is not a reference.
         let py = "def h():\n    cmd = request.args.get('x')\n    os.system('run cmd please')\n";
         assert!(analyze_python(&[file("a.py", py)]).is_empty(), "string-literal word is not a taint reference");
+    }
+
+    // ---- Stage 5.3 correctness: sink-specific sanitizers + SQL bind evidence ----
+
+    #[test]
+    fn command_sanitizer_does_not_sanitize_a_sql_flow() {
+        // shlex.quote neutralizes SHELL metacharacters; it does nothing for SQL.
+        let py = "def h():\n    uid = request.args.get('id')\n    safe = shlex.quote(uid)\n    q = 'SELECT * FROM t WHERE id = ' + safe\n    cursor.execute(q)\n";
+        let flows = analyze_python(&[file("db.py", py)]);
+        let f = flows.iter().find(|f| f.sink_kind == "sql_query").expect("sql flow");
+        assert!(!f.sanitized, "a command escaper must not mitigate SQL injection");
+        assert_eq!(f.cwe.as_deref(), Some("CWE-89"));
+    }
+
+    #[test]
+    fn command_sanitizer_does_not_sanitize_a_filesystem_flow() {
+        let py = "def h():\n    p = request.args.get('p')\n    safe = shlex.quote(p)\n    open(safe)\n";
+        let flows = analyze_python(&[file("f.py", py)]);
+        let f = flows.iter().find(|f| f.sink_kind == "filesystem").expect("fs flow");
+        assert!(!f.sanitized, "shlex.quote does not mitigate path traversal");
+    }
+
+    #[test]
+    fn bare_user_controlled_query_is_unsanitized() {
+        // The whole query string is user-controlled → injection, not parameterized.
+        let py = "def h():\n    q = request.args.get('q')\n    cursor.execute(q)\n";
+        let flows = analyze_python(&[file("db.py", py)]);
+        let f = flows.iter().find(|f| f.sink_kind == "sql_query").expect("sql flow");
+        assert!(!f.sanitized, "a user-controlled query is not 'parameterized'");
+    }
+
+    #[test]
+    fn parameterized_without_placeholder_is_not_falsely_mitigated() {
+        // Params present but NO placeholder in the query and the tainted value is
+        // concatenated → must not be treated as bound/mitigated.
+        let py = "def h():\n    uid = request.args.get('id')\n    cursor.execute('SELECT ' + uid, (1,))\n";
+        let flows = analyze_python(&[file("db.py", py)]);
+        let f = flows.iter().find(|f| f.sink_kind == "sql_query").expect("sql flow");
+        assert!(!f.sanitized, "a concatenated value is injected even if other params exist");
     }
 
     #[test]
