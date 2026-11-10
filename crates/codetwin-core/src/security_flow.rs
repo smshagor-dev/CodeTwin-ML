@@ -20,7 +20,7 @@ use crate::service_boundary::blank_js_comments;
 use regex::Regex;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub const ANALYZER_ID: &str = "security_flow";
 // v2: strict function-scope isolation, per-variable sanitizer applicability,
@@ -505,6 +505,117 @@ fn classify_python_sink(
     }
 }
 
+/// A tracked tainted value flowing into an argument of a call made inside a
+/// function body (Stage 5.4 interprocedural stitching). `arg_index` is the
+/// top-level positional index of the argument; `taint` carries the value's
+/// origin (a parameter of the enclosing function, or a real untrusted source).
+#[derive(Clone)]
+struct ArgTaint {
+    arg_index: usize,
+    taint: Taint,
+}
+
+/// A call site at which at least one tracked tainted value is passed.
+#[derive(Clone)]
+struct CallEvent {
+    callee: String,
+    line: i64,
+    args: Vec<ArgTaint>,
+}
+
+/// Find top-level call expressions `name(args)` on a (comment+string-blanked)
+/// line, returning `(callee, arg_list)` for each. The callee may be dotted
+/// (`obj.method`); interior (nested) calls are skipped so only the outermost
+/// positional argument list of each statement-level call is returned.
+fn find_top_level_calls(code: &str) -> Vec<(String, String)> {
+    let chars: Vec<char> = code.chars().collect();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i] == '(' {
+            let mut j = i;
+            while j > 0 {
+                let c = chars[j - 1];
+                if c.is_alphanumeric() || c == '_' || c == '.' || c == '$' {
+                    j -= 1;
+                } else {
+                    break;
+                }
+            }
+            let mut depth = 0i32;
+            let mut k = i;
+            let mut end = chars.len();
+            while k < chars.len() {
+                match chars[k] {
+                    '(' => depth += 1,
+                    ')' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            end = k;
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+                k += 1;
+            }
+            let callee: String = chars[j..i].iter().collect::<String>().trim_matches('.').to_string();
+            let args: String = chars[i + 1..end].iter().collect();
+            if !callee.is_empty() {
+                out.push((callee, args));
+            }
+            i = end + 1;
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
+/// Keywords that take a parenthesized clause but are not callable targets.
+fn is_control_keyword(name: &str) -> bool {
+    matches!(
+        name,
+        "if" | "for" | "while" | "switch" | "catch" | "return" | "with" | "elif" | "except"
+    )
+}
+
+/// Collect the call events on a line: for each top-level call carrying at least
+/// one tracked tainted value, which positional arguments carry which taints.
+fn calls_on_line(
+    code_line: &str,
+    lineno: i64,
+    tainted: &BTreeMap<String, Taint>,
+    word: &Regex,
+) -> Vec<CallEvent> {
+    let mut events = Vec::new();
+    for (callee, args) in find_top_level_calls(code_line) {
+        if is_control_keyword(&callee) {
+            continue;
+        }
+        let mut arg_taints = Vec::new();
+        for (ai, seg) in split_top_level_commas(&args).into_iter().enumerate() {
+            for m in word.find_iter(&seg) {
+                if let Some(t) = tainted.get(m.as_str()) {
+                    arg_taints.push(ArgTaint {
+                        arg_index: ai,
+                        taint: t.clone(),
+                    });
+                    break;
+                }
+            }
+        }
+        if !arg_taints.is_empty() {
+            events.push(CallEvent {
+                callee,
+                line: lineno,
+                args: arg_taints,
+            });
+        }
+    }
+    events
+}
+
 /// A sink reached by a tracked tainted value during the engine pass.
 struct SinkEvent {
     var: String,
@@ -530,10 +641,11 @@ fn run_python_taint(
     seed: BTreeMap<String, Taint>,
     sinks: &[(Regex, &'static str, &'static str)],
     rx: &PyRegexes,
-) -> (Vec<SinkEvent>, Vec<Taint>) {
+) -> (Vec<SinkEvent>, Vec<Taint>, Vec<CallEvent>) {
     let mut tainted = seed;
     let mut events = Vec::new();
     let mut returns = Vec::new();
+    let mut calls = Vec::new();
     for &idx in indices {
         let line = lines[idx];
         let lineno = (idx + 1) as i64;
@@ -597,6 +709,16 @@ fn run_python_taint(
             }
         }
 
+        // Calls at which a tracked value is passed as an argument (for the
+        // interprocedural stitcher). The line is string-blanked so a call token
+        // inside a string literal is not detected.
+        calls.extend(calls_on_line(
+            &blank_str_interiors(line),
+            lineno,
+            &tainted,
+            &rx.word,
+        ));
+
         // A `return <expr>` referencing a tracked value records that value as
         // flowing to the function's return (used by the summary pass).
         if let Some(caps) = rx.ret.captures(line) {
@@ -644,7 +766,7 @@ fn run_python_taint(
             }
         }
     }
-    (events, returns)
+    (events, returns, calls)
 }
 
 /// Analyze Python files for request→sink data flows (intra-procedural).
@@ -678,7 +800,7 @@ pub fn analyze_python(files: &[SourceFile]) -> Vec<SecurityFlow> {
         scopes.push((0..lines.len()).filter(|idx| !covered[*idx]).collect());
 
         for scope in scopes {
-            let (events, _returns) =
+            let (events, _returns, _calls) =
                 run_python_taint(&lines, &scope, BTreeMap::new(), &sinks, &rx);
             for e in events {
                 flows.push(make_flow(
@@ -989,7 +1111,7 @@ pub fn summarize_python(files: &[SourceFile]) -> Vec<FunctionSummary> {
         for def in extract_python_functions(&lines) {
             let indices: Vec<usize> = (def.body_start_idx..def.body_end_idx).collect();
             let seed = seed_params(&def.params, def.decl_line);
-            let (events, returns) = run_python_taint(&lines, &indices, seed, &sinks, &rx);
+            let (events, returns, _calls) = run_python_taint(&lines, &indices, seed, &sinks, &rx);
             summaries.push(summary_from_events(
                 file.relative_path,
                 "Python",
@@ -1092,7 +1214,8 @@ fn analyze_brace_language(files: &[SourceFile], spec: &BraceLangSpec) -> Vec<Sec
         }
 
         for (_scope, line_idxs) in scope_lines {
-            let (events, _returns) = run_brace_taint(&lines, &line_idxs, BTreeMap::new(), spec);
+            let (events, _returns, _calls) =
+                run_brace_taint(&lines, &line_idxs, BTreeMap::new(), spec);
             for e in events {
                 flows.push(make_flow(
                     file,
@@ -1145,10 +1268,11 @@ fn run_brace_taint(
     indices: &[usize],
     seed: BTreeMap<String, Taint>,
     spec: &BraceLangSpec,
-) -> (Vec<SinkEvent>, Vec<Taint>) {
+) -> (Vec<SinkEvent>, Vec<Taint>, Vec<CallEvent>) {
     let mut tainted = seed;
     let mut events = Vec::new();
     let mut returns = Vec::new();
+    let mut calls = Vec::new();
     for &li in indices {
         let line = lines[li];
         let lineno = (li + 1) as i64;
@@ -1195,6 +1319,13 @@ fn run_brace_taint(
             }
         }
 
+        calls.extend(calls_on_line(
+            &blank_str_interiors(line),
+            lineno,
+            &tainted,
+            &spec.word,
+        ));
+
         if let Some(caps) = spec.return_re.captures(line) {
             let expr = blank_str_interiors(&caps["expr"]);
             for m in spec.word.find_iter(&expr) {
@@ -1235,7 +1366,7 @@ fn run_brace_taint(
             }
         }
     }
-    (events, returns)
+    (events, returns, calls)
 }
 
 /// Extract the ordered parameter NAMES from a brace-language parameter list.
@@ -1313,7 +1444,7 @@ fn summarize_brace_language(files: &[SourceFile], spec: &BraceLangSpec) -> Vec<F
                 .filter(|&li| line_start[li] >= func.body_open && line_start[li] < func.body_close)
                 .collect();
             let seed = seed_params(&func.params, func.decl_line);
-            let (events, returns) = run_brace_taint(&lines, &indices, seed, spec);
+            let (events, returns, _calls) = run_brace_taint(&lines, &indices, seed, spec);
             summaries.push(summary_from_events(
                 file.relative_path,
                 file.language,
@@ -1458,6 +1589,294 @@ pub fn analyze_java(files: &[SourceFile]) -> Vec<SecurityFlow> {
 /// Per-function taint summaries for Java (Stage 5.4).
 pub fn summarize_java(files: &[SourceFile]) -> Vec<FunctionSummary> {
     summarize_brace_language(files, &java_spec())
+}
+
+// ---- Stage 5.4: interprocedural stitching ----
+//
+// With per-function summaries (which parameters reach which sinks) and the call
+// sites at which a tracked value is passed as an argument, a real untrusted
+// value that flows INTO a function call that ultimately reaches an unsanitized
+// sink — possibly several calls deep, across files — is a tracked data flow.
+//
+// Resolution is conservative: a callee resolves only when exactly ONE in-snapshot
+// function of the SAME language family bears that name. An ambiguous (duplicate
+// name) or unresolved (missing) callee is never followed to a rung-4 flow — the
+// analyzer never fabricates a resolution. Recursion is bounded by a visited set
+// and the chain length by `MAX_CALL_DEPTH`.
+//
+// This slice emits rung-4 (verified cross-call data flow) only. Ambiguous /
+// unresolved / depth-exceeded / sanitized chains yield no flow here; the
+// semantic_resolution-backed resolution and rung-1..3 partial evidence are added
+// when this is wired to the real symbol graph.
+
+/// Maximum call-chain length followed from a source to a sink.
+const MAX_CALL_DEPTH: usize = 3;
+
+/// A function model: its summary plus the call sites at which a tracked value is
+/// passed, used to stitch interprocedural flows.
+struct FuncModel {
+    relative_path: String,
+    content_hash: String,
+    language: String,
+    name: String,
+    param_sinks: Vec<ParamSink>,
+    calls: Vec<CallEvent>,
+}
+
+/// The language family a function belongs to, so interprocedural resolution never
+/// crosses runtimes (a JS call never resolves to a same-named Python function).
+fn lang_family(language: &str) -> &'static str {
+    match language {
+        "Python" => "python",
+        "JavaScript" | "TypeScript" => "js",
+        "Go" => "go",
+        "Java" => "java",
+        _ => "other",
+    }
+}
+
+/// The callable name of a (possibly dotted) callee — its last component.
+fn callee_last(callee: &str) -> &str {
+    callee.rsplit('.').next().unwrap_or(callee)
+}
+
+/// Build per-function models for every supported language in the snapshot.
+fn build_function_models(files: &[SourceFile]) -> Vec<FuncModel> {
+    let mut models = Vec::new();
+
+    // Python.
+    let rx = py_regexes();
+    let py_sinks = python_sink_specs();
+    for file in files.iter().filter(|f| f.language == "Python") {
+        let blanked = blank_py_comments(file.content);
+        let lines: Vec<&str> = blanked.lines().collect();
+        for def in extract_python_functions(&lines) {
+            let indices: Vec<usize> = (def.body_start_idx..def.body_end_idx).collect();
+            let seed = seed_params(&def.params, def.decl_line);
+            let (events, returns, calls) = run_python_taint(&lines, &indices, seed, &py_sinks, &rx);
+            let summary = summary_from_events(
+                file.relative_path,
+                "Python",
+                &def.name,
+                &def.params,
+                def.decl_line,
+                events,
+                returns,
+            );
+            models.push(FuncModel {
+                relative_path: summary.relative_path,
+                content_hash: file.content_hash.to_string(),
+                language: summary.language,
+                name: summary.function_name,
+                param_sinks: summary.param_sinks,
+                calls,
+            });
+        }
+    }
+
+    // Brace languages (JS/TS, Go, Java).
+    for spec in [js_spec(), go_spec(), java_spec()] {
+        for file in files.iter().filter(|f| spec.languages.contains(&f.language)) {
+            let cb = blank_js_comments(file.content);
+            let struct_code = blank_str_interiors(&cb);
+            let lines: Vec<&str> = cb.lines().collect();
+            let line_start = line_start_offsets(&lines);
+            for func in extract_brace_functions(&struct_code, &line_start, &spec) {
+                let indices: Vec<usize> = (0..lines.len())
+                    .filter(|&li| {
+                        line_start[li] >= func.body_open && line_start[li] < func.body_close
+                    })
+                    .collect();
+                let seed = seed_params(&func.params, func.decl_line);
+                let (events, returns, calls) = run_brace_taint(&lines, &indices, seed, &spec);
+                let summary = summary_from_events(
+                    file.relative_path,
+                    file.language,
+                    &func.name,
+                    &func.params,
+                    func.decl_line,
+                    events,
+                    returns,
+                );
+                models.push(FuncModel {
+                    relative_path: summary.relative_path,
+                    content_hash: file.content_hash.to_string(),
+                    language: summary.language,
+                    name: summary.function_name,
+                    param_sinks: summary.param_sinks,
+                    calls,
+                });
+            }
+        }
+    }
+    models
+}
+
+/// Resolve a callee name within a language family to a single model index, or
+/// `None` when it is ambiguous (duplicate) or unresolved (missing).
+fn resolve_unique(
+    index: &BTreeMap<(String, String), Vec<usize>>,
+    family: &str,
+    callee: &str,
+) -> Option<usize> {
+    match index.get(&(family.to_string(), callee_last(callee).to_string())) {
+        Some(ids) if ids.len() == 1 => Some(ids[0]),
+        _ => None,
+    }
+}
+
+/// Follow a function parameter to the first UNSANITIZED sink it reaches, directly
+/// or through further uniquely-resolved calls, bounded by `MAX_CALL_DEPTH` and a
+/// visited `(model, param)` set (recursion guard). Returns the terminal sink, the
+/// file it is in, and the chain of intermediate call nodes.
+fn trace_param_to_sink(
+    models: &[FuncModel],
+    index: &BTreeMap<(String, String), Vec<usize>>,
+    model_idx: usize,
+    param_index: usize,
+    depth: usize,
+    visited: &mut BTreeSet<(usize, usize)>,
+) -> Option<(Vec<serde_json::Value>, ParamSink, String)> {
+    let m = &models[model_idx];
+    if let Some(ps) = m
+        .param_sinks
+        .iter()
+        .find(|p| p.param_index == param_index && !p.sanitized)
+    {
+        return Some((Vec::new(), ps.clone(), m.relative_path.clone()));
+    }
+    if depth >= MAX_CALL_DEPTH || !visited.insert((model_idx, param_index)) {
+        return None;
+    }
+    let family = lang_family(&m.language);
+    for call in &m.calls {
+        for arg in &call.args {
+            if arg.taint.param_index != Some(param_index) {
+                continue;
+            }
+            if let Some(h) = resolve_unique(index, family, &call.callee) {
+                if let Some((mut path, sink, sink_file)) =
+                    trace_param_to_sink(models, index, h, arg.arg_index, depth + 1, visited)
+                {
+                    path.insert(
+                        0,
+                        serde_json::json!({
+                            "call": call.callee,
+                            "file": m.relative_path,
+                            "line": call.line,
+                        }),
+                    );
+                    return Some((path, sink, sink_file));
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Whether a taint is a real untrusted source (not a parameter placeholder).
+fn is_real_source(taint: &Taint) -> bool {
+    taint.param_index.is_none() && taint.source_kind.starts_with("http_request")
+}
+
+/// Stitch interprocedural source→call→sink data flows across the snapshot
+/// (Stage 5.4). Emits rung-4 flows for real untrusted values that flow through a
+/// uniquely-resolved call chain into an unsanitized sink.
+pub fn interprocedural_flows(files: &[SourceFile]) -> Vec<SecurityFlow> {
+    let models = build_function_models(files);
+    let mut index: BTreeMap<(String, String), Vec<usize>> = BTreeMap::new();
+    for (i, m) in models.iter().enumerate() {
+        index
+            .entry((lang_family(&m.language).to_string(), m.name.clone()))
+            .or_default()
+            .push(i);
+    }
+
+    let mut flows = Vec::new();
+    for f in &models {
+        let family = lang_family(&f.language);
+        for call in &f.calls {
+            let Some(h) = resolve_unique(&index, family, &call.callee) else {
+                continue; // ambiguous / unresolved callee is never followed
+            };
+            for arg in &call.args {
+                if !is_real_source(&arg.taint) {
+                    continue; // only a real untrusted value starts a reported flow
+                }
+                let mut visited = BTreeSet::new();
+                let Some((inner_path, sink, sink_file)) =
+                    trace_param_to_sink(&models, &index, h, arg.arg_index, 1, &mut visited)
+                else {
+                    continue;
+                };
+                let mut nodes = vec![
+                    serde_json::json!({
+                        "source": arg.taint.source_symbol,
+                        "file": f.relative_path,
+                        "line": arg.taint.source_line,
+                    }),
+                    serde_json::json!({
+                        "call": call.callee,
+                        "file": f.relative_path,
+                        "line": call.line,
+                    }),
+                ];
+                nodes.extend(inner_path);
+                nodes.push(serde_json::json!({
+                    "sink": sink.sink_symbol,
+                    "file": sink_file,
+                    "line": sink.sink_line,
+                    "cwe": sink.cwe,
+                }));
+                let hops = nodes.len().saturating_sub(2); // calls between source and sink
+                flows.push(SecurityFlow {
+                    source_relative_path: f.relative_path.clone(),
+                    source_line: Some(arg.taint.source_line),
+                    source_kind: arg.taint.source_kind.clone(),
+                    source_symbol: Some(arg.taint.source_symbol.clone()),
+                    sink_relative_path: sink_file,
+                    sink_line: Some(sink.sink_line),
+                    sink_kind: sink.sink_kind.clone(),
+                    sink_symbol: Some(sink.sink_symbol.clone()),
+                    tainted_symbol: Some(sink.param_name.clone()),
+                    language: f.language.clone(),
+                    source_content_hash: f.content_hash.clone(),
+                    confidence_rung: RUNG_VERIFIED_DATAFLOW,
+                    sanitized: false,
+                    sanitizer_evidence: None,
+                    cwe: Some(sink.cwe.clone()),
+                    path_json: serde_json::to_string(&nodes).ok(),
+                    evidence: format!(
+                        "{} flows through {} resolved call(s) into {}() — interprocedural data flow",
+                        arg.taint.source_symbol, hops, sink.sink_symbol
+                    ),
+                    resolution_detail: Some(
+                        "callee resolved by unique in-snapshot name; value tracked across the call chain"
+                            .to_string(),
+                    ),
+                });
+            }
+        }
+    }
+
+    flows.sort_by(|a, b| {
+        (
+            &a.source_relative_path,
+            a.source_line,
+            &a.sink_relative_path,
+            a.sink_line,
+            &a.tainted_symbol,
+        )
+            .cmp(&(
+                &b.source_relative_path,
+                b.source_line,
+                &b.sink_relative_path,
+                b.sink_line,
+                &b.tainted_symbol,
+            ))
+    });
+    flows.dedup();
+    flows
 }
 
 // ---- persistence ----
@@ -2149,6 +2568,104 @@ mod tests {
         assert_eq!(s.param_sinks.len(), 1);
         assert_eq!(s.param_sinks[0].param_index, 1);
         assert_eq!(s.param_sinks[0].param_name, "cmd");
+    }
+
+    // ---- Stage 5.4: interprocedural stitching ----
+
+    #[test]
+    fn interprocedural_source_through_call_to_sink_is_rung4() {
+        let py = "def handler():\n    name = request.args.get('n')\n    run_cmd(name)\ndef run_cmd(cmd):\n    os.system(cmd)\n";
+        let flows = interprocedural_flows(&[file("app.py", py)]);
+        assert_eq!(flows.len(), 1);
+        let f = &flows[0];
+        assert_eq!(f.confidence_rung, RUNG_VERIFIED_DATAFLOW);
+        assert_eq!(f.source_symbol.as_deref(), Some("request.args"));
+        assert_eq!(f.sink_symbol.as_deref(), Some("os.system"));
+        assert_eq!(f.cwe.as_deref(), Some("CWE-78"));
+        assert!(!f.sanitized);
+        assert!(f.path_json.as_deref().unwrap().contains("run_cmd"));
+    }
+
+    #[test]
+    fn interprocedural_flow_crosses_files() {
+        let a = SourceFile { relative_path: "a.py", language: "Python", content: "def handler():\n    name = request.args.get('n')\n    sink_it(name)\n", content_hash: "ha" };
+        let b = SourceFile { relative_path: "b.py", language: "Python", content: "def sink_it(cmd):\n    os.system(cmd)\n", content_hash: "hb" };
+        let flows = interprocedural_flows(&[a, b]);
+        assert_eq!(flows.len(), 1);
+        assert_eq!(flows[0].source_relative_path, "a.py");
+        assert_eq!(flows[0].sink_relative_path, "b.py");
+    }
+
+    #[test]
+    fn interprocedural_follows_a_two_level_call_chain() {
+        let py = "def handler():\n    x = request.args.get('x')\n    a(x)\ndef a(p):\n    b(p)\ndef b(q):\n    os.system(q)\n";
+        let flows = interprocedural_flows(&[file("app.py", py)]);
+        assert_eq!(flows.len(), 1);
+        assert_eq!(flows[0].sink_symbol.as_deref(), Some("os.system"));
+        let path = flows[0].path_json.as_deref().unwrap();
+        assert!(path.contains("\"call\":\"a\""), "path records the a() hop");
+        assert!(path.contains("\"call\":\"b\""), "path records the b() hop");
+    }
+
+    #[test]
+    fn interprocedural_respects_the_call_depth_bound() {
+        // handler → a → b → c → d(sink): the sink sits one level beyond the bound.
+        let py = "def handler():\n    x = request.args.get('x')\n    a(x)\ndef a(p):\n    b(p)\ndef b(q):\n    c(q)\ndef c(r):\n    d(r)\ndef d(s):\n    os.system(s)\n";
+        assert!(
+            interprocedural_flows(&[file("app.py", py)]).is_empty(),
+            "a chain deeper than MAX_CALL_DEPTH is not followed to a rung-4 flow"
+        );
+    }
+
+    #[test]
+    fn interprocedural_ambiguous_callee_is_never_resolved() {
+        // Two functions named run_cmd → the call is ambiguous → no false flow.
+        let a = SourceFile { relative_path: "a.py", language: "Python", content: "def handler():\n    name = request.args.get('n')\n    run_cmd(name)\ndef run_cmd(cmd):\n    os.system(cmd)\n", content_hash: "ha" };
+        let b = SourceFile { relative_path: "b.py", language: "Python", content: "def run_cmd(other):\n    print(other)\n", content_hash: "hb" };
+        assert!(
+            interprocedural_flows(&[a, b]).is_empty(),
+            "a duplicate-name callee is ambiguous and must not resolve to a rung-4 flow"
+        );
+    }
+
+    #[test]
+    fn interprocedural_unresolved_callee_produces_no_flow() {
+        let py = "def handler():\n    name = request.args.get('n')\n    external_lib(name)\n";
+        assert!(interprocedural_flows(&[file("app.py", py)]).is_empty());
+    }
+
+    #[test]
+    fn interprocedural_sanitized_callee_sink_is_not_a_flow() {
+        let py = "def handler():\n    x = request.args.get('x')\n    run(x)\ndef run(c):\n    os.system(shlex.quote(c))\n";
+        assert!(
+            interprocedural_flows(&[file("app.py", py)]).is_empty(),
+            "a sink the callee sanitizes is mitigated, not a reported flow"
+        );
+    }
+
+    #[test]
+    fn interprocedural_recursion_terminates_without_false_flow() {
+        let py = "def handler():\n    x = request.args.get('x')\n    loop(x)\ndef loop(p):\n    loop(p)\n";
+        assert!(interprocedural_flows(&[file("app.py", py)]).is_empty());
+    }
+
+    #[test]
+    fn interprocedural_resolution_does_not_cross_languages() {
+        // A JS function named `run` must not make the Python `run` ambiguous.
+        let py = SourceFile { relative_path: "a.py", language: "Python", content: "def handler():\n    x = request.args.get('x')\n    run(x)\ndef run(c):\n    os.system(c)\n", content_hash: "ha" };
+        let js = SourceFile { relative_path: "b.js", language: "JavaScript", content: "function run(c) {\n  cp.exec(c);\n}\n", content_hash: "hb" };
+        let flows = interprocedural_flows(&[py, js]);
+        assert_eq!(flows.len(), 1, "the Python call resolves within its own language family");
+        assert_eq!(flows[0].language, "Python");
+    }
+
+    #[test]
+    fn interprocedural_js_cross_function_flow() {
+        let js = "function handler(req, res) {\n  const name = req.query.name;\n  runIt(name);\n}\nfunction runIt(cmd) {\n  cp.exec(cmd);\n}\n";
+        let flows = interprocedural_flows(&[jsfile("app.js", js)]);
+        assert_eq!(flows.len(), 1);
+        assert_eq!(flows[0].sink_symbol.as_deref(), Some("cp.exec"));
+        assert_eq!(flows[0].cwe.as_deref(), Some("CWE-78"));
     }
 
     #[test]
