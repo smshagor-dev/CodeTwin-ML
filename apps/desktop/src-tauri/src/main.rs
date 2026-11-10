@@ -1143,6 +1143,11 @@ fn main() {
             codetwin_core::knowledge_memory::KnowledgeMemory::new(&database)
                 .recover_interrupted_jobs()
                 .map_err(std::io::Error::other)?;
+            // Cross-language / FFI analysis records left `running`/`pending` by
+            // an interrupted process are transitioned to `failed` so they never
+            // masquerade as completed analyses.
+            codetwin_core::cross_language::recover_interrupted(database.connection())
+                .map_err(std::io::Error::other)?;
             // Reconcile interrupted workflow runs: stale leases are released,
             // uncertain side effects blocked and running runs paused.
             workflow_commands::recover_workflows(&database_path).map_err(std::io::Error::other)?;

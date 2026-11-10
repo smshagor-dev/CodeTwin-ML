@@ -20,6 +20,13 @@ pub const PHASE_ROUTES: &str = "route_snapshot_persisted";
 pub const PHASE_COVERAGE: &str = "coverage_validated";
 pub const PHASE_COMPLETED: &str = "run_completed";
 pub const PHASE_FAILED: &str = "run_failed";
+/// The optional cross-language / FFI analysis stage, which runs after the scan
+/// has already completed. `PHASE_FFI` marks a recorded outcome (completed /
+/// partial / unavailable); `PHASE_FFI_FAILED` is the durable backstop that makes
+/// an FFI failure observable even if its own execution record could not be
+/// written. Neither un-completes the finished scan.
+pub const PHASE_FFI: &str = "ffi_analysis";
+pub const PHASE_FFI_FAILED: &str = "ffi_analysis_failed";
 
 fn now_ms() -> i64 {
     SystemTime::now()

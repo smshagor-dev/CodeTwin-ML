@@ -550,63 +550,122 @@ fn resolve_import(name: &str, c_symbols: &BTreeMap<String, Vec<CSymbol>>) -> Res
     }
 }
 
-/// Persist edges snapshot-scoped to an index run (idempotent per edge identity).
+/// Insert (or idempotently update) one edge. The edge identity is deterministic,
+/// so a retry of the same analysis rewrites the same row rather than duplicating.
+fn insert_edge(
+    connection: &Connection,
+    project_id: &str,
+    run_id: &str,
+    edge: &CrossLanguageEdge,
+) -> Result<(), rusqlite::Error> {
+    let id = deterministic_id(
+        "cross-lang-edge",
+        &[
+            project_id,
+            run_id,
+            &edge.source_relative_path,
+            edge.source_symbol.as_deref().unwrap_or(""),
+            &edge.boundary_type,
+            &edge.source_start_line.unwrap_or(0).to_string(),
+        ],
+    );
+    connection.execute(
+        "INSERT INTO cross_language_edges( \
+           id, project_id, run_id, source_relative_path, source_language, source_symbol, \
+           source_start_line, source_content_hash, target_relative_path, target_language, \
+           target_symbol, boundary_type, trust_boundary, resolution_state, resolution_detail, \
+           confidence, evidence, analyzer_id, analyzer_version \
+         ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19) \
+         ON CONFLICT(project_id, run_id, source_relative_path, source_symbol, boundary_type, source_start_line) \
+         DO UPDATE SET resolution_state=excluded.resolution_state, resolution_detail=excluded.resolution_detail, \
+           target_relative_path=excluded.target_relative_path, target_language=excluded.target_language, \
+           target_symbol=excluded.target_symbol, confidence=excluded.confidence, evidence=excluded.evidence, \
+           source_content_hash=excluded.source_content_hash",
+        params![
+            id,
+            project_id,
+            run_id,
+            edge.source_relative_path,
+            edge.source_language,
+            edge.source_symbol,
+            edge.source_start_line,
+            edge.source_content_hash,
+            edge.target_relative_path,
+            edge.target_language,
+            edge.target_symbol,
+            edge.boundary_type,
+            edge.trust_boundary,
+            edge.resolution_state,
+            edge.resolution_detail,
+            edge.confidence,
+            edge.evidence,
+            ANALYZER_ID,
+            ANALYZER_VERSION,
+        ],
+    )?;
+    Ok(())
+}
+
+/// Persist all edges for a run atomically (idempotent per edge identity). Either
+/// the whole edge set commits or none of it does: a failure part-way through
+/// rolls back, so a run never has a partially-inserted edge set. `run_id`s are
+/// distinct per index run, so edge identities are deterministic and
+/// snapshot-isolated across runs.
 pub fn persist(
     connection: &Connection,
     project_id: &str,
     run_id: &str,
     edges: &[CrossLanguageEdge],
 ) -> Result<(), rusqlite::Error> {
+    let tx = connection.unchecked_transaction()?;
     for edge in edges {
-        let id = deterministic_id(
-            "cross-lang-edge",
-            &[
-                project_id,
-                run_id,
-                &edge.source_relative_path,
-                edge.source_symbol.as_deref().unwrap_or(""),
-                &edge.boundary_type,
-                &edge.source_start_line.unwrap_or(0).to_string(),
-            ],
-        );
-        connection.execute(
-            "INSERT INTO cross_language_edges( \
-               id, project_id, run_id, source_relative_path, source_language, source_symbol, \
-               source_start_line, source_content_hash, target_relative_path, target_language, \
-               target_symbol, boundary_type, trust_boundary, resolution_state, resolution_detail, \
-               confidence, evidence, analyzer_id, analyzer_version \
-             ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19) \
-             ON CONFLICT(project_id, run_id, source_relative_path, source_symbol, boundary_type, source_start_line) \
-             DO UPDATE SET resolution_state=excluded.resolution_state, resolution_detail=excluded.resolution_detail, \
-               target_relative_path=excluded.target_relative_path, target_language=excluded.target_language, \
-               target_symbol=excluded.target_symbol, confidence=excluded.confidence, evidence=excluded.evidence, \
-               source_content_hash=excluded.source_content_hash",
-            params![
-                id,
-                project_id,
-                run_id,
-                edge.source_relative_path,
-                edge.source_language,
-                edge.source_symbol,
-                edge.source_start_line,
-                edge.source_content_hash,
-                edge.target_relative_path,
-                edge.target_language,
-                edge.target_symbol,
-                edge.boundary_type,
-                edge.trust_boundary,
-                edge.resolution_state,
-                edge.resolution_detail,
-                edge.confidence,
-                edge.evidence,
-                ANALYZER_ID,
-                ANALYZER_VERSION,
-            ],
-        )?;
+        insert_edge(&tx, project_id, run_id, edge)?;
     }
+    tx.commit()?;
     Ok(())
 }
 
+/// Persist the run's edges AND its terminal execution record in a single
+/// transaction, so the two can never disagree: the `ffi_analysis_runs` state is
+/// only advanced to a terminal (`completed`/`partial`) value if — and atomically
+/// with — the complete edge set that backs it. If anything fails, both roll back
+/// and the record stays in its prior (`running`) state rather than falsely
+/// reporting completion over a partial edge set.
+#[allow(clippy::too_many_arguments)]
+pub fn persist_with_record(
+    connection: &Connection,
+    project_id: &str,
+    run_id: &str,
+    edges: &[CrossLanguageEdge],
+    state: &str,
+    files_analyzed: u64,
+    files_skipped: u64,
+    reason: Option<&str>,
+) -> Result<(), rusqlite::Error> {
+    let tx = connection.unchecked_transaction()?;
+    for edge in edges {
+        insert_edge(&tx, project_id, run_id, edge)?;
+    }
+    upsert_run(
+        &tx,
+        project_id,
+        run_id,
+        state,
+        files_analyzed,
+        files_skipped,
+        edges.len() as u64,
+        reason,
+    )?;
+    tx.commit()?;
+    Ok(())
+}
+
+// Non-terminal lifecycle states (migration 0068). `pending` means the analyzer
+// is scheduled; `running` means it has started but not yet persisted a terminal
+// outcome. A record left in either state after the process stops is an
+// interrupted run, recovered explicitly at startup — never read as success.
+pub const RUN_PENDING: &str = "pending";
+pub const RUN_RUNNING: &str = "running";
 pub const RUN_COMPLETED: &str = "completed";
 pub const RUN_PARTIAL: &str = "partial";
 pub const RUN_FAILED: &str = "failed";
@@ -627,10 +686,9 @@ pub struct FfiAnalysisRun {
     pub created_at: String,
 }
 
-/// Record (or update) the FFI analyzer's execution state for a run, so the
-/// result is never silently assumed completed.
+/// Write the FFI analyzer's execution record (insert or update in place).
 #[allow(clippy::too_many_arguments)]
-pub fn record_run(
+fn upsert_run(
     connection: &Connection,
     project_id: &str,
     run_id: &str,
@@ -661,6 +719,50 @@ pub fn record_run(
         ],
     )?;
     Ok(())
+}
+
+/// Record (or update) the FFI analyzer's execution state for a run, so the
+/// result is never silently assumed completed. Used to publish the non-terminal
+/// `running` marker and the `unavailable`/`failed` outcomes that are not paired
+/// with an edge set; a successful terminal state is published atomically with
+/// its edges via [`persist_with_record`].
+#[allow(clippy::too_many_arguments)]
+pub fn record_run(
+    connection: &Connection,
+    project_id: &str,
+    run_id: &str,
+    state: &str,
+    files_analyzed: u64,
+    files_skipped: u64,
+    edges_found: u64,
+    reason: Option<&str>,
+) -> Result<(), rusqlite::Error> {
+    upsert_run(
+        connection,
+        project_id,
+        run_id,
+        state,
+        files_analyzed,
+        files_skipped,
+        edges_found,
+        reason,
+    )
+}
+
+/// Recover FFI execution records left non-terminal (`pending`/`running`) by an
+/// interrupted process. Their true outcome is unknown, so they are transitioned
+/// to `failed` with an explicit interruption reason — never left to masquerade
+/// as a completed analysis, and never silently deleted. Returns the count
+/// recovered. Called once at application startup, alongside the other store
+/// recoveries.
+pub fn recover_interrupted(connection: &Connection) -> Result<usize, rusqlite::Error> {
+    let recovered = connection.execute(
+        "UPDATE ffi_analysis_runs SET state = ?1, \
+           reason = 'FFI analyzer interrupted before completion; recovered at startup' \
+         WHERE state IN (?2, ?3)",
+        params![RUN_FAILED, RUN_PENDING, RUN_RUNNING],
+    )?;
+    Ok(recovered)
 }
 
 /// Read the FFI analyzer execution record for a run, if any.
@@ -939,5 +1041,124 @@ fn real() {}
         assert!(listed.iter().any(|e| e.resolution_state == STATE_RESOLVED && e.target_symbol.as_deref() == Some("f")));
         // Another run has no edges (run-scoped).
         assert!(list_edges(db.connection(), "p", "other").unwrap().is_empty());
+    }
+
+    fn seed_run(db: &Database) {
+        db.connection()
+            .execute_batch(
+                "INSERT INTO projects(id,root_path,display_name) VALUES ('p','/p','p');
+                 INSERT INTO analysis_runs(id,project_id,status,analyzer_version,run_kind) \
+                   VALUES ('r','p','completed','v','source_index');",
+            )
+            .unwrap();
+    }
+
+    fn edge(symbol: &str) -> CrossLanguageEdge {
+        CrossLanguageEdge {
+            source_relative_path: "src/lib.rs".to_string(),
+            source_language: "Rust".to_string(),
+            source_symbol: Some(symbol.to_string()),
+            source_start_line: Some(1),
+            source_content_hash: "hash".to_string(),
+            target_relative_path: None,
+            target_language: None,
+            target_symbol: None,
+            boundary_type: "rust_c_import".to_string(),
+            trust_boundary: "managed_to_native".to_string(),
+            resolution_state: STATE_UNRESOLVED.to_string(),
+            resolution_detail: None,
+            confidence: 0.0,
+            evidence: format!("import of `{symbol}`"),
+        }
+    }
+
+    #[test]
+    fn recover_interrupted_flips_running_and_pending_to_failed() {
+        let db = Database::open_in_memory().unwrap();
+        db.connection()
+            .execute_batch(
+                "INSERT INTO projects(id,root_path,display_name) VALUES ('p','/p','p');
+                 INSERT INTO analysis_runs(id,project_id,status,analyzer_version,run_kind) VALUES \
+                   ('r1','p','completed','v','source_index'),('r2','p','completed','v','source_index'),\
+                   ('r3','p','completed','v','source_index'),('r4','p','completed','v','source_index');",
+            )
+            .unwrap();
+        record_run(db.connection(), "p", "r1", RUN_RUNNING, 0, 0, 0, None).unwrap();
+        record_run(db.connection(), "p", "r2", RUN_PENDING, 0, 0, 0, None).unwrap();
+        record_run(db.connection(), "p", "r3", RUN_COMPLETED, 2, 0, 3, None).unwrap();
+        record_run(db.connection(), "p", "r4", RUN_PARTIAL, 1, 1, 0, Some("x")).unwrap();
+
+        let recovered = recover_interrupted(db.connection()).unwrap();
+        assert_eq!(recovered, 2, "only the two non-terminal records are recovered");
+        assert_eq!(load_run(db.connection(), "p", "r1").unwrap().unwrap().state, RUN_FAILED);
+        assert_eq!(load_run(db.connection(), "p", "r2").unwrap().unwrap().state, RUN_FAILED);
+        // Terminal records are untouched.
+        assert_eq!(load_run(db.connection(), "p", "r3").unwrap().unwrap().state, RUN_COMPLETED);
+        assert_eq!(load_run(db.connection(), "p", "r4").unwrap().unwrap().state, RUN_PARTIAL);
+        let reason = load_run(db.connection(), "p", "r1").unwrap().unwrap().reason.unwrap();
+        assert!(reason.contains("interrupted"));
+        // Idempotent: a second recovery finds nothing left to recover.
+        assert_eq!(recover_interrupted(db.connection()).unwrap(), 0);
+    }
+
+    #[test]
+    fn persist_with_record_commits_edges_and_terminal_state_together() {
+        let db = Database::open_in_memory().unwrap();
+        seed_run(&db);
+        // A prior `running` marker exists; a successful terminal write replaces it.
+        record_run(db.connection(), "p", "r", RUN_RUNNING, 0, 0, 0, None).unwrap();
+        let edges = vec![edge("a"), edge_at("b", 2)];
+        persist_with_record(db.connection(), "p", "r", &edges, RUN_COMPLETED, 2, 0, None).unwrap();
+
+        assert_eq!(list_edges(db.connection(), "p", "r").unwrap().len(), 2);
+        let rec = load_run(db.connection(), "p", "r").unwrap().unwrap();
+        assert_eq!(rec.state, RUN_COMPLETED);
+        assert_eq!(rec.edges_found, 2);
+        assert_eq!(rec.files_analyzed, 2);
+    }
+
+    fn edge_at(symbol: &str, line: i64) -> CrossLanguageEdge {
+        let mut e = edge(symbol);
+        e.source_start_line = Some(line);
+        e
+    }
+
+    #[test]
+    fn persist_with_record_rolls_back_entire_edge_set_on_fault() {
+        let db = Database::open_in_memory().unwrap();
+        seed_run(&db);
+        // The `running` marker is published before analysis.
+        record_run(db.connection(), "p", "r", RUN_RUNNING, 0, 0, 0, None).unwrap();
+        // Fault injection: abort the insert of a specific edge AFTER earlier
+        // edges in the same batch have already been inserted.
+        db.connection()
+            .execute_batch(
+                "CREATE TRIGGER boom BEFORE INSERT ON cross_language_edges \
+                 WHEN NEW.source_symbol = 'BOOM' \
+                 BEGIN SELECT RAISE(ABORT, 'injected db failure'); END;",
+            )
+            .unwrap();
+
+        let edges = vec![edge_at("ok1", 1), edge_at("BOOM", 2), edge_at("ok3", 3)];
+        let result = persist_with_record(db.connection(), "p", "r", &edges, RUN_COMPLETED, 3, 0, None);
+        assert!(result.is_err(), "the injected failure propagates");
+
+        // Atomicity: no edges were left behind (the earlier `ok1` rolled back too).
+        assert!(
+            list_edges(db.connection(), "p", "r").unwrap().is_empty(),
+            "a faulted persist leaves no partial edge set"
+        );
+        // The execution record was NOT advanced to completed — it stays `running`
+        // (recoverable), never a false `completed` over a partial edge set.
+        assert_eq!(load_run(db.connection(), "p", "r").unwrap().unwrap().state, RUN_RUNNING);
+
+        // Retry is idempotent: after removing the fault, a clean persist succeeds
+        // and the edge set appears exactly once.
+        db.connection().execute_batch("DROP TRIGGER boom;").unwrap();
+        let clean = vec![edge_at("ok1", 1), edge_at("ok3", 3)];
+        persist_with_record(db.connection(), "p", "r", &clean, RUN_COMPLETED, 2, 0, None).unwrap();
+        persist_with_record(db.connection(), "p", "r", &clean, RUN_COMPLETED, 2, 0, None).unwrap();
+        assert_eq!(list_edges(db.connection(), "p", "r").unwrap().len(), 2);
+        assert_eq!(load_run(db.connection(), "p", "r").unwrap().unwrap().state, RUN_COMPLETED);
     }
 }

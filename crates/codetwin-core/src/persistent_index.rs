@@ -292,8 +292,19 @@ impl<'a> ProjectIndexService<'a> {
                 phase!(crate::scan_progress::PHASE_COMPLETED, None);
                 // Cross-language / FFI edges are additive observability computed
                 // against this run's snapshot. Best-effort: a failure here never
-                // un-completes an already-finished scan.
-                let _ = record_cross_language_edges(conn, &project, &run_id, &result);
+                // un-completes an already-finished scan — but it is never silent.
+                // The outcome is recorded durably in `ffi_analysis_runs`; here we
+                // also mark it in the scan-progress stream so a failure is
+                // observable even if its own execution record could not be written.
+                match record_cross_language_edges(conn, &project, &run_id, &result) {
+                    Ok(()) => phase!(crate::scan_progress::PHASE_FFI, None),
+                    Err(error) => {
+                        phase!(
+                            crate::scan_progress::PHASE_FFI_FAILED,
+                            Some(&error.to_string())
+                        )
+                    }
+                }
                 Ok(summary)
             }
             Err(error) => {
@@ -2217,7 +2228,87 @@ fn finalize_run_completed(
 /// stores the resulting edges snapshot-scoped to the run. A file that cannot be
 /// read is a skipped source (non-fatal); a DB write failure propagates to the
 /// caller, which treats this whole pass as best-effort.
+/// Load the authoritative, run-pinned content hashes written by the independent
+/// inventory pass, keyed by relative path. This is the verified snapshot the FFI
+/// analyzer validates its own reads against. Only files the inventory read
+/// cleanly (`read_status = 'read'`) carry a trustworthy pin; a file the inventory
+/// could not read, found too large, detected as binary, or saw change during the
+/// scan is deliberately absent from this map, so the FFI pass excludes it rather
+/// than attaching evidence from an unverified snapshot.
+fn load_inventory_hashes(
+    connection: &Connection,
+    project_id: &str,
+    run_id: &str,
+) -> Result<BTreeMap<String, String>, IndexServiceError> {
+    let mut statement = connection.prepare(
+        "SELECT relative_path, content_hash FROM scan_file_inventory \
+         WHERE project_id = ?1 AND run_id = ?2 AND read_status = 'read' AND content_hash <> ''",
+    )?;
+    let rows = statement.query_map(params![project_id, run_id], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    })?;
+    let mut pinned = BTreeMap::new();
+    for row in rows {
+        let (path, hash) = row?;
+        pinned.insert(path, hash);
+    }
+    Ok(pinned)
+}
+
+/// Record cross-language / FFI edges for this run, with an explicit execution
+/// lifecycle so the outcome is never silently assumed completed.
+///
+/// `running` is published before any analysis; the terminal state is published
+/// only after the edges and record commit together ([`crate::cross_language::persist_with_record`]).
+/// Every FFI-relevant file — indexed AND unchanged — is validated against the
+/// run-pinned inventory snapshot ([`load_inventory_hashes`]): a file that is not
+/// in the pinned snapshot, or whose content now differs from it, is excluded and
+/// the run is reported `partial`, never attaching evidence from a modified file
+/// to this run. Any failure after `running` is published is turned into a
+/// durable `failed` record rather than left stale.
 fn record_cross_language_edges(
+    connection: &Connection,
+    project: &ProjectRecord,
+    run_id: &str,
+    result: &IndexResult,
+) -> Result<(), IndexServiceError> {
+    // Publish the non-terminal `running` marker BEFORE any analysis, so an
+    // interrupted process leaves a recoverable record, never a false completion.
+    crate::cross_language::record_run(
+        connection,
+        &project.id,
+        run_id,
+        crate::cross_language::RUN_RUNNING,
+        0,
+        0,
+        0,
+        None,
+    )?;
+
+    let outcome = analyze_and_persist_ffi(connection, project, run_id, result);
+    if let Err(error) = &outcome {
+        // Never leave a stale `running` (or a false `completed`) behind: record
+        // the failure explicitly. If even this write fails the record stays
+        // `running` and is recovered at startup; the caller additionally surfaces
+        // the failure in the durable scan-progress stream, so it is never lost.
+        let _ = crate::cross_language::record_run(
+            connection,
+            &project.id,
+            run_id,
+            crate::cross_language::RUN_FAILED,
+            0,
+            0,
+            0,
+            Some(&error.to_string()),
+        );
+    }
+    outcome
+}
+
+/// The analysis + persistence body of the FFI stage, run after `running` has
+/// been published. Returns `Err` on any failure so the caller can record the
+/// terminal `failed` state and surface it durably.
+fn analyze_and_persist_ffi(
     connection: &Connection,
     project: &ProjectRecord,
     run_id: &str,
@@ -2229,19 +2320,15 @@ fn record_cross_language_edges(
     // re-resolves callers in unchanged Rust files), so the whole snapshot must be
     // analyzed together, not only the changed files. Edges are persisted under
     // this run's id, so a rescan produces a fresh, complete, non-stale set.
-    let mut candidates: Vec<(String, String, Option<String>)> = Vec::new();
+    let mut candidates: Vec<(String, String)> = Vec::new();
     for indexed in &result.indexed_files {
         if ffi_language_name(&indexed.language).is_some() {
-            candidates.push((
-                indexed.relative_path.clone(),
-                indexed.language.clone(),
-                Some(indexed.content_hash.clone()),
-            ));
+            candidates.push((indexed.relative_path.clone(), indexed.language.clone()));
         }
     }
     for path in &result.unchanged_files {
         if let Some(language) = ffi_language_for_path(path) {
-            candidates.push((path.clone(), language.to_string(), None));
+            candidates.push((path.clone(), language.to_string()));
         }
     }
 
@@ -2260,22 +2347,38 @@ fn record_cross_language_edges(
         .map_err(Into::into);
     }
 
+    // The authoritative per-run snapshot hashes (indexed AND unchanged files),
+    // written by the independent inventory pass that already ran for this run.
+    let pinned = load_inventory_hashes(connection, &project.id, run_id)?;
+
     let mut owned: Vec<(String, String, String, String)> = Vec::new();
     let mut skipped = 0u64;
-    for (path, language, expected_hash) in candidates {
-        let Ok(content) = fs::read_to_string(root.join(&path)) else {
-            // Unreadable file: excluded from FFI evidence (not attached to the snapshot).
+    for (path, language) in candidates {
+        let Some(pinned_hash) = pinned.get(&path) else {
+            // Not in the verified snapshot (unreadable / too large / binary /
+            // changed during the inventory pass): cannot be validated, excluded.
             skipped += 1;
             continue;
         };
-        let hash = crate::collaboration::sha256_hex(content.as_bytes());
-        if let Some(expected) = &expected_hash {
-            if expected != &hash {
-                // Changed during the scan: do not attach its edges to this snapshot.
-                skipped += 1;
-                continue;
-            }
+        let Ok(bytes) = fs::read(root.join(&path)) else {
+            // Became unreadable after inventory: excluded from this snapshot.
+            skipped += 1;
+            continue;
+        };
+        // Hash the raw bytes exactly as the inventory pass did, so the comparison
+        // is meaningful.
+        let hash = crate::collaboration::sha256_hex(&bytes);
+        if &hash != pinned_hash {
+            // Changed between the pinned snapshot and now: never attach its edges
+            // to this run.
+            skipped += 1;
+            continue;
         }
+        let Ok(content) = String::from_utf8(bytes) else {
+            // Not UTF-8 text (its hash matched, but it is not analyzable source).
+            skipped += 1;
+            continue;
+        };
         owned.push((path, language, content, hash));
     }
     let files: Vec<crate::cross_language::SourceFile> = owned
@@ -2288,49 +2391,34 @@ fn record_cross_language_edges(
         })
         .collect();
     let edges = crate::cross_language::analyze(&files);
-    match crate::cross_language::persist(connection, &project.id, run_id, &edges) {
-        Ok(()) => {
-            // `partial` when some files were changed/unreadable and excluded,
-            // else `completed`. The FFI record is honest regardless of the index
-            // run's own (completed) status.
-            let (state, reason) = if skipped > 0 {
-                (
-                    crate::cross_language::RUN_PARTIAL,
-                    Some(format!(
-                        "{skipped} file(s) changed during scan or unreadable; excluded from FFI evidence"
-                    )),
-                )
-            } else {
-                (crate::cross_language::RUN_COMPLETED, None)
-            };
-            crate::cross_language::record_run(
-                connection,
-                &project.id,
-                run_id,
-                state,
-                owned.len() as u64,
-                skipped,
-                edges.len() as u64,
-                reason.as_deref(),
-            )
-            .map_err(Into::into)
-        }
-        Err(error) => {
-            // Persistence failed: FFI is never advertised as completed. Record
-            // the failure explicitly, then propagate.
-            let _ = crate::cross_language::record_run(
-                connection,
-                &project.id,
-                run_id,
-                crate::cross_language::RUN_FAILED,
-                owned.len() as u64,
-                skipped,
-                0,
-                Some(&error.to_string()),
-            );
-            Err(error.into())
-        }
-    }
+
+    // `partial` when some files could not be validated against the pinned
+    // snapshot and were excluded, else `completed`. The FFI record is honest
+    // regardless of the index run's own (completed) status. Edges and the
+    // terminal record commit atomically: a persistence failure rolls both back
+    // and leaves the record `running`, never a false `completed`.
+    let (state, reason) = if skipped > 0 {
+        (
+            crate::cross_language::RUN_PARTIAL,
+            Some(format!(
+                "{skipped} FFI-relevant file(s) could not be validated against the pinned \
+                 snapshot (changed/unreadable); excluded from FFI evidence"
+            )),
+        )
+    } else {
+        (crate::cross_language::RUN_COMPLETED, None)
+    };
+    crate::cross_language::persist_with_record(
+        connection,
+        &project.id,
+        run_id,
+        &edges,
+        state,
+        owned.len() as u64,
+        skipped,
+        reason.as_deref(),
+    )
+    .map_err(Into::into)
 }
 
 /// The FFI analyzer's language name for a source language, or `None` if the
@@ -3437,5 +3525,138 @@ class UserController
             ledger_files >= 1,
             "a completed run has its coverage ledger persisted"
         );
+    }
+
+    /// Seed a project + completed source-index run and return a ProjectRecord
+    /// rooted at `repo`. The FFI stage validates against `scan_file_inventory`,
+    /// which these tests populate directly to pin a specific snapshot.
+    fn seed_ffi_project(database: &Database, repo: &std::path::Path) -> crate::ProjectRecord {
+        database
+            .connection()
+            .execute_batch(
+                "INSERT INTO projects(id,root_path,display_name) VALUES ('p','/ignored','p');
+                 INSERT INTO analysis_runs(id,project_id,status,analyzer_version,run_kind) \
+                   VALUES ('r','p','completed','v','source_index');",
+            )
+            .expect("seed");
+        crate::ProjectRecord {
+            id: "p".into(),
+            display_name: "p".into(),
+            root_path: repo.to_string_lossy().into_owned(),
+            path_identity: repo.to_string_lossy().into_owned(),
+            git_remote: None,
+            last_opened_at: None,
+            last_indexed_at: None,
+        }
+    }
+
+    fn pin_inventory(conn: &rusqlite::Connection, path: &str, hash: &str, language: &str) {
+        conn.execute(
+            "INSERT INTO scan_file_inventory(id,project_id,run_id,file_id,relative_path,content_hash,\
+               expected_line_count,byte_size,language,discovery_status,read_status,analyzer_capability,error) \
+             VALUES (?1,'p','r',?2,?3,?4,1,16,?5,'unchanged','read','native',NULL)",
+            params![format!("r:{path}"), format!("fid:{path}"), path, hash, language],
+        )
+        .expect("pin inventory");
+    }
+
+    #[test]
+    fn ffi_detects_unchanged_file_changed_since_pinned_snapshot() {
+        use crate::cross_language;
+        let repository = tempdir().expect("repository");
+        let rust = "extern \"C\" { fn encrypt(x: i32) -> i32; }\n";
+        let c_src = "int encrypt(int x) { return x; }\n";
+        fs::write(repository.path().join("lib.rs"), rust).expect("rs");
+        fs::write(repository.path().join("crypto.c"), c_src).expect("c");
+
+        let database = Database::open_in_memory().expect("database");
+        let conn = database.connection();
+        let project = seed_ffi_project(&database, repository.path());
+
+        // Pin the Rust file to its real content, but pin the C file to a STALE
+        // hash — i.e. the C file changed between indexing and FFI analysis.
+        pin_inventory(conn, "lib.rs", &crate::collaboration::sha256_hex(rust.as_bytes()), "Rust");
+        let stale = crate::collaboration::sha256_hex(b"int encrypt(int x){return x+1;}// old\n");
+        pin_inventory(conn, "crypto.c", &stale, "C");
+
+        // Both files are "unchanged" from the index delta's perspective.
+        let result = source_indexer::IndexResult {
+            unchanged_files: vec!["lib.rs".to_string(), "crypto.c".to_string()],
+            ..Default::default()
+        };
+        super::record_cross_language_edges(conn, &project, "r", &result).expect("ffi records");
+
+        // The inconsistency is detected and reported honestly: the changed C file
+        // is excluded (partial), and the Rust import cannot resolve to it.
+        let run = cross_language::load_run(conn, "p", "r").expect("load").expect("run");
+        assert_eq!(run.state, cross_language::RUN_PARTIAL, "a changed snapshot file yields partial");
+        assert_eq!(run.files_skipped, 1, "the stale C file is excluded from evidence");
+        assert_eq!(run.files_analyzed, 1, "only the validated Rust file is analyzed");
+
+        let edges = cross_language::list_edges(conn, "p", "r").expect("edges");
+        let import = edges
+            .iter()
+            .find(|e| e.source_symbol.as_deref() == Some("encrypt"))
+            .expect("import edge");
+        assert_eq!(
+            import.resolution_state,
+            cross_language::STATE_UNRESOLVED,
+            "the excluded, unverified C file must never be used as a resolved target"
+        );
+        assert!(
+            import.target_relative_path.is_none(),
+            "no FFI evidence may come from the modified file"
+        );
+    }
+
+    #[test]
+    fn ffi_completes_when_every_file_matches_the_pinned_snapshot() {
+        use crate::cross_language;
+        let repository = tempdir().expect("repository");
+        let rust = "extern \"C\" { fn encrypt(x: i32) -> i32; }\n";
+        let c_src = "int encrypt(int x) { return x; }\n";
+        fs::write(repository.path().join("lib.rs"), rust).expect("rs");
+        fs::write(repository.path().join("crypto.c"), c_src).expect("c");
+
+        let database = Database::open_in_memory().expect("database");
+        let conn = database.connection();
+        let project = seed_ffi_project(&database, repository.path());
+        pin_inventory(conn, "lib.rs", &crate::collaboration::sha256_hex(rust.as_bytes()), "Rust");
+        pin_inventory(conn, "crypto.c", &crate::collaboration::sha256_hex(c_src.as_bytes()), "C");
+
+        let result = source_indexer::IndexResult {
+            unchanged_files: vec!["lib.rs".to_string(), "crypto.c".to_string()],
+            ..Default::default()
+        };
+        super::record_cross_language_edges(conn, &project, "r", &result).expect("ffi records");
+
+        let run = cross_language::load_run(conn, "p", "r").expect("load").expect("run");
+        assert_eq!(run.state, cross_language::RUN_COMPLETED, "all files validated → completed");
+        assert_eq!(run.files_skipped, 0);
+        assert_eq!(run.files_analyzed, 2);
+        let edges = cross_language::list_edges(conn, "p", "r").expect("edges");
+        let import = edges
+            .iter()
+            .find(|e| e.source_symbol.as_deref() == Some("encrypt"))
+            .expect("import edge");
+        assert_eq!(import.resolution_state, cross_language::STATE_RESOLVED);
+        assert_eq!(import.target_relative_path.as_deref(), Some("crypto.c"));
+    }
+
+    #[test]
+    fn ffi_is_unavailable_when_no_ffi_relevant_files() {
+        use crate::cross_language;
+        let repository = tempdir().expect("repository");
+        fs::write(repository.path().join("app.ts"), "export const x = 1;\n").expect("ts");
+        let database = Database::open_in_memory().expect("database");
+        let conn = database.connection();
+        let project = seed_ffi_project(&database, repository.path());
+        let result = source_indexer::IndexResult {
+            unchanged_files: vec!["app.ts".to_string()],
+            ..Default::default()
+        };
+        super::record_cross_language_edges(conn, &project, "r", &result).expect("ffi records");
+        let run = cross_language::load_run(conn, "p", "r").expect("load").expect("run");
+        assert_eq!(run.state, cross_language::RUN_UNAVAILABLE);
     }
 }
