@@ -16,8 +16,34 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
 use std::collections::BTreeMap;
 
+/// Stage-level identity for the FFI analysis run record (`ffi_analysis_runs`).
+/// This names the whole cross-language stage, not any single adapter; each edge
+/// carries its OWN adapter identity (see [`adapter_identity`]).
 pub const ANALYZER_ID: &str = "cross_language_ffi";
-pub const ANALYZER_VERSION: &str = "rust-c-ffi-v1";
+/// Bumped whenever any adapter's extraction/resolution changes, so a run record
+/// (and any future cache keyed on it) is never reused across incompatible
+/// analyzer versions. `v2`: per-adapter edge versioning, Java/JNI precision
+/// (per-class library evidence, nested-class association), and the Node adapter.
+pub const ANALYZER_VERSION: &str = "ffi-stage-v2";
+
+/// The adapter identity (id, version) stamped onto each edge, selected by its
+/// `boundary_type`. Each adapter is versioned independently so an edge records
+/// exactly which analyzer produced it — never a blanket `rust-c-ffi-v1` for all.
+/// Bump the relevant adapter's version (and [`ANALYZER_VERSION`]) when its
+/// extraction or resolution changes, so stale-version results are distinguishable
+/// and never silently reused across incompatible versions.
+fn adapter_identity(boundary_type: &str) -> (&'static str, &'static str) {
+    match boundary_type {
+        "rust_c_import" | "rust_c_export" => ("cross_language_ffi.rust_c", "rust-c-v1"),
+        "python_native_load" => ("cross_language_ffi.python_native", "python-native-v1"),
+        "go_cgo" => ("cross_language_ffi.go_cgo", "go-cgo-v1"),
+        // v2: per-class (not project-wide) library-load ownership + nested-class
+        // (`$`→`_00024`) association.
+        "jni_native_method" => ("cross_language_ffi.java_jni", "java-jni-v2"),
+        "node_native" => ("cross_language_ffi.node_native", "node-native-v1"),
+        _ => (ANALYZER_ID, ANALYZER_VERSION),
+    }
+}
 
 pub const STATE_RESOLVED: &str = "resolved";
 pub const STATE_CANDIDATE: &str = "candidate";
@@ -523,9 +549,111 @@ struct JavaNativeMethod {
     relative_path: String,
     content_hash: String,
     package: String,
+    /// The binary class name of the enclosing class, nested classes joined by
+    /// `$` (e.g. `Outer$Inner`) — the form the JNI symbol mangles from.
     class: String,
     method: String,
     line: i64,
+    /// Native libraries loaded by this method's own class (or an enclosing
+    /// class). Empty means no in-scope `System.loadLibrary`/`System.load` was
+    /// found — library ownership is then NOT established, so a symbol match stays
+    /// a `candidate`. An unrelated load in a different class never counts here.
+    libraries: Vec<String>,
+}
+
+/// A class/interface/enum body with its `{`…`}` byte range, for nesting analysis.
+#[derive(Debug, Clone)]
+struct JavaClassScope {
+    name: String,
+    body_open: usize,
+    body_close: usize,
+}
+
+/// Blank Java string and char literals (after comments are already blanked),
+/// replacing their contents with spaces and preserving length and newlines, so
+/// braces inside `"{"` / `'}'` never disturb structural brace matching.
+fn blank_java_literals(content: &str) -> String {
+    let chars: Vec<char> = content.chars().collect();
+    let mut out = String::with_capacity(content.len());
+    let mut i = 0usize;
+    #[derive(PartialEq)]
+    enum S {
+        Normal,
+        Str,
+        Chr,
+    }
+    let mut state = S::Normal;
+    while i < chars.len() {
+        let c = chars[i];
+        let blank = |ch: char| if ch == '\n' { '\n' } else { ' ' };
+        match state {
+            S::Normal => {
+                if c == '"' {
+                    state = S::Str;
+                    out.push(' ');
+                } else if c == '\'' {
+                    state = S::Chr;
+                    out.push(' ');
+                } else {
+                    out.push(c);
+                }
+            }
+            S::Str | S::Chr => {
+                let closer = if state == S::Str { '"' } else { '\'' };
+                if c == '\\' {
+                    out.push(' ');
+                    if i + 1 < chars.len() {
+                        out.push(blank(chars[i + 1]));
+                        i += 2;
+                        continue;
+                    }
+                } else if c == closer {
+                    state = S::Normal;
+                    out.push(' ');
+                } else {
+                    out.push(blank(c));
+                }
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
+/// Class/interface/enum body ranges in `structural` (literals + comments blanked),
+/// used to assign each native method to its exact (possibly nested) enclosing
+/// class and to scope library-load evidence.
+fn java_class_scopes(structural: &str, class_re: &Regex) -> Vec<JavaClassScope> {
+    let bytes = structural.as_bytes();
+    let mut scopes = Vec::new();
+    for caps in class_re.captures_iter(structural) {
+        let name = caps["name"].to_string();
+        let header_end = caps.get(0).unwrap().end();
+        // The class body is the first `{` after the class header.
+        let Some(rel) = structural[header_end..].find('{') else {
+            continue;
+        };
+        let body_open = header_end + rel;
+        let mut depth = 0usize;
+        let mut body_close = structural.len();
+        for (idx, &b) in bytes[body_open..].iter().enumerate() {
+            if b == b'{' {
+                depth += 1;
+            } else if b == b'}' {
+                depth -= 1;
+                if depth == 0 {
+                    body_close = body_open + idx;
+                    break;
+                }
+            }
+        }
+        scopes.push(JavaClassScope {
+            name,
+            body_open,
+            body_close,
+        });
+    }
+    scopes
 }
 
 /// Phase 3D: Java ↔ JNI. A Java `native` method is implemented by a C/C++
@@ -544,18 +672,6 @@ pub fn analyze_java_jni(files: &[SourceFile]) -> Vec<CrossLanguageEdge> {
         return Vec::new();
     }
     let c_symbols = collect_c_symbols(files);
-
-    // Project-wide library-load evidence (any Java file loading a native library).
-    let load_lib = Regex::new(r#"System\s*\.\s*load(?:Library)?\s*\(\s*"(?P<lib>[^"]*)""#)
-        .expect("loadlibrary regex");
-    let mut libraries: Vec<String> = Vec::new();
-    for file in files.iter().filter(|f| f.language == "Java") {
-        let content = blank_comments(file.content, "Java");
-        for caps in load_lib.captures_iter(&content) {
-            libraries.push(caps["lib"].to_string());
-        }
-    }
-    let has_library_evidence = !libraries.is_empty();
 
     // Whether any in-project C/C++ file performs dynamic JNI registration. Such a
     // project may bind native methods at runtime, so a missing `Java_*` symbol is
@@ -578,6 +694,8 @@ pub fn analyze_java_jni(files: &[SourceFile]) -> Vec<CrossLanguageEdge> {
     let mut edges = Vec::new();
     for m in &methods {
         let short = jni_short_symbol(&m.package, &m.class, &m.method);
+        // Library ownership scoped to THIS method's class (see JavaNativeMethod).
+        let has_library_evidence = !m.libraries.is_empty();
         let is_overloaded = overload_counts
             .get(&(m.package.clone(), m.class.clone(), m.method.clone()))
             .copied()
@@ -700,7 +818,7 @@ pub fn analyze_java_jni(files: &[SourceFile]) -> Vec<CrossLanguageEdge> {
         };
 
         let lib_note = if has_library_evidence {
-            format!(" [System.load(Library): {}]", libraries.join(", "))
+            format!(" [System.load(Library): {}]", m.libraries.join(", "))
         } else {
             String::new()
         };
@@ -762,43 +880,68 @@ fn collect_java_native_methods(files: &[SourceFile]) -> Vec<JavaNativeMethod> {
     )
     .expect("native regex");
 
+    // `System.loadLibrary("x")` / `System.load("…")` — read from comment-blanked
+    // text so the library NAME (a string literal) survives; located by offset so
+    // it can be scoped to an owning class.
+    let load_lib = Regex::new(r#"System\s*\.\s*load(?:Library)?\s*\(\s*"(?P<lib>[^"]*)""#)
+        .expect("loadlibrary regex");
+
     let mut methods = Vec::new();
     for file in files.iter().filter(|f| f.language == "Java") {
+        // Comments blanked (strings preserved) for reading library names; then a
+        // further pass blanks string/char literals for structural matching so a
+        // `native`/`class`/`{` inside a literal is never treated as real syntax.
         let content = blank_comments(file.content, "Java");
+        let structural = blank_java_literals(&content);
         let package = package_re
-            .captures(&content)
+            .captures(&structural)
             .map(|c| c["pkg"].to_string())
             .unwrap_or_default();
-        // Class declarations by offset, to find the nearest enclosing one.
-        let mut classes: Vec<(usize, String)> = class_re
-            .captures_iter(&content)
-            .map(|c| {
-                let m = c.name("name").unwrap();
-                (m.start(), c["name"].to_string())
-            })
-            .collect();
-        classes.sort_by_key(|(offset, _)| *offset);
+        let scopes = java_class_scopes(&structural, &class_re);
 
-        for caps in native_re.captures_iter(&content) {
+        let loads: Vec<(usize, String)> = load_lib
+            .captures_iter(&content)
+            .map(|c| (c.get(0).unwrap().start(), c["lib"].to_string()))
+            .collect();
+
+        for caps in native_re.captures_iter(&structural) {
             let whole = caps.get(0).unwrap();
             let name = caps["name"].to_string();
-            // Enclosing class = the class declared most recently before this method.
-            let Some((_, class)) = classes
+            // Enclosing class chain = every class body containing this method,
+            // outermost first. Nested classes form the binary name `Outer$Inner`.
+            let mut chain: Vec<&JavaClassScope> = scopes
                 .iter()
-                .rev()
-                .find(|(offset, _)| *offset < whole.start())
-            else {
+                .filter(|s| s.body_open < whole.start() && whole.start() < s.body_close)
+                .collect();
+            chain.sort_by_key(|s| s.body_open);
+            if chain.is_empty() {
                 // A native method outside any class declaration: cannot form a
                 // JNI symbol, so it is not emitted (no fabricated target).
                 continue;
-            };
+            }
+            let binary_class = chain
+                .iter()
+                .map(|s| s.name.as_str())
+                .collect::<Vec<_>>()
+                .join("$");
+
+            // Library ownership: only loads located inside an ENCLOSING class body
+            // count for this method. An unrelated load in a sibling/other class is
+            // never treated as ownership evidence.
+            let libraries: Vec<String> = loads
+                .iter()
+                .filter(|(off, _)| chain.iter().any(|s| s.body_open < *off && *off < s.body_close))
+                .map(|(_, lib)| lib.clone())
+                .collect();
+
             methods.push(JavaNativeMethod {
                 relative_path: file.relative_path.to_string(),
                 content_hash: file.content_hash.to_string(),
                 package: package.clone(),
-                class: class.clone(),
+                class: binary_class,
                 method: name,
-                line: line_of(&content, whole.start()),
+                line: line_of(&structural, whole.start()),
+                libraries,
             });
         }
     }
@@ -890,6 +1033,7 @@ fn insert_edge(
             &edge.source_start_line.unwrap_or(0).to_string(),
         ],
     );
+    let (analyzer_id, analyzer_version) = adapter_identity(&edge.boundary_type);
     connection.execute(
         "INSERT INTO cross_language_edges( \
            id, project_id, run_id, source_relative_path, source_language, source_symbol, \
@@ -901,7 +1045,8 @@ fn insert_edge(
          DO UPDATE SET resolution_state=excluded.resolution_state, resolution_detail=excluded.resolution_detail, \
            target_relative_path=excluded.target_relative_path, target_language=excluded.target_language, \
            target_symbol=excluded.target_symbol, confidence=excluded.confidence, evidence=excluded.evidence, \
-           source_content_hash=excluded.source_content_hash",
+           source_content_hash=excluded.source_content_hash, analyzer_id=excluded.analyzer_id, \
+           analyzer_version=excluded.analyzer_version",
         params![
             id,
             project_id,
@@ -920,8 +1065,8 @@ fn insert_edge(
             edge.resolution_detail,
             edge.confidence,
             edge.evidence,
-            ANALYZER_ID,
-            ANALYZER_VERSION,
+            analyzer_id,
+            analyzer_version,
         ],
     )?;
     Ok(())
@@ -1582,5 +1727,124 @@ JNIEXPORT void JNICALL Java_p_N_process__Ljava_lang_String_2(void* e, void* o, v
     fn jni_ignores_native_keyword_inside_comments() {
         let java = "package p;\nclass N {\n  // native int fake();\n  /* native int alsoFake(); */\n  int real() { return 0; }\n}\n";
         assert!(analyze_java_jni(&[file("N.java", "Java", java)]).is_empty());
+    }
+
+    // ---- Java/JNI precision (v2) ----
+
+    #[test]
+    fn jni_unrelated_library_load_in_another_class_is_not_ownership() {
+        // `Loader` loads a native library but declares no native methods.
+        // `Crypto` declares the native method and has a matching C export but does
+        // NOT load any library itself. The unrelated load must NOT make it resolved.
+        let java = r#"
+package com.example;
+
+class Loader {
+    static { System.loadLibrary("unrelated"); }
+}
+
+class Crypto {
+    public static native int crc32(byte[] data);
+}
+"#;
+        let c = "JNIEXPORT jint JNICALL Java_com_example_Crypto_crc32(void* e, void* c, void* d) { return 0; }\n";
+        let edges = analyze_java_jni(&[file("A.java", "Java", java), file("c.c", "C", c)]);
+        let e = edges.iter().find(|e| e.source_symbol.as_deref() == Some("crc32")).unwrap();
+        assert_eq!(
+            e.resolution_state, STATE_CANDIDATE,
+            "a load in an unrelated class is not ownership evidence → candidate, not resolved"
+        );
+        // The symbol match is real, so the target is still recorded.
+        assert_eq!(e.target_symbol.as_deref(), Some("Java_com_example_Crypto_crc32"));
+    }
+
+    #[test]
+    fn jni_nested_class_uses_binary_name_mangling_and_enclosing_library_evidence() {
+        // Inner's native method mangles with the binary name `Outer$Inner`
+        // (`$`→`_00024`), and the library load in the ENCLOSING Outer class counts
+        // as ownership for the nested method.
+        let java = r#"
+package com.example;
+
+class Outer {
+    static { System.loadLibrary("nested"); }
+    static class Inner {
+        public static native int ping();
+    }
+}
+"#;
+        let c = "JNIEXPORT jint JNICALL Java_com_example_Outer_00024Inner_ping(void* e, void* c) { return 7; }\n";
+        let edges = analyze_java_jni(&[file("Outer.java", "Java", java), file("n.c", "C", c)]);
+        let e = edges.iter().find(|e| e.source_symbol.as_deref() == Some("ping")).unwrap();
+        assert_eq!(e.resolution_state, STATE_RESOLVED, "nested-class symbol resolves with enclosing library evidence");
+        assert_eq!(e.target_symbol.as_deref(), Some("Java_com_example_Outer_00024Inner_ping"));
+        assert_eq!(e.target_relative_path.as_deref(), Some("n.c"));
+    }
+
+    #[test]
+    fn jni_method_after_nested_class_associates_with_outer_class() {
+        // `top()` appears textually after Inner's body but belongs to Outer — the
+        // old nearest-preceding-class heuristic would have mis-associated it.
+        let java = r#"
+package p;
+class Outer {
+    static { System.loadLibrary("x"); }
+    static class Inner {
+        native void deep();
+    }
+    native void top();
+}
+"#;
+        let c = r#"
+JNIEXPORT void JNICALL Java_p_Outer_00024Inner_deep(void* e, void* o) {}
+JNIEXPORT void JNICALL Java_p_Outer_top(void* e, void* o) {}
+"#;
+        let edges = analyze_java_jni(&[file("Outer.java", "Java", java), file("x.c", "C", c)]);
+        let top = edges.iter().find(|e| e.source_symbol.as_deref() == Some("top")).unwrap();
+        assert_eq!(top.resolution_state, STATE_RESOLVED);
+        assert_eq!(top.target_symbol.as_deref(), Some("Java_p_Outer_top"));
+        let deep = edges.iter().find(|e| e.source_symbol.as_deref() == Some("deep")).unwrap();
+        assert_eq!(deep.resolution_state, STATE_RESOLVED);
+        assert_eq!(deep.target_symbol.as_deref(), Some("Java_p_Outer_00024Inner_deep"));
+    }
+
+    // ---- per-adapter analyzer versioning ----
+
+    #[test]
+    fn adapter_identity_is_per_adapter_not_blanket() {
+        assert_eq!(adapter_identity("rust_c_import"), ("cross_language_ffi.rust_c", "rust-c-v1"));
+        assert_eq!(adapter_identity("rust_c_export"), ("cross_language_ffi.rust_c", "rust-c-v1"));
+        assert_eq!(adapter_identity("python_native_load"), ("cross_language_ffi.python_native", "python-native-v1"));
+        assert_eq!(adapter_identity("go_cgo"), ("cross_language_ffi.go_cgo", "go-cgo-v1"));
+        assert_eq!(adapter_identity("jni_native_method"), ("cross_language_ffi.java_jni", "java-jni-v2"));
+        assert_eq!(adapter_identity("node_native"), ("cross_language_ffi.node_native", "node-native-v1"));
+    }
+
+    #[test]
+    fn persisted_edges_carry_their_adapter_version_not_a_blanket_one() {
+        let db = Database::open_in_memory().unwrap();
+        seed_run(&db);
+        let mut jni = edge("crc32");
+        jni.boundary_type = "jni_native_method".to_string();
+        let edges = vec![edge("rust_sym"), jni];
+        persist(db.connection(), "p", "r", &edges).unwrap();
+        let version_of = |boundary: &str| -> String {
+            db.connection()
+                .query_row(
+                    "SELECT analyzer_version FROM cross_language_edges WHERE run_id='r' AND boundary_type=?1",
+                    [boundary],
+                    |row| row.get::<_, String>(0),
+                )
+                .unwrap()
+        };
+        assert_eq!(version_of("rust_c_import"), "rust-c-v1");
+        assert_eq!(version_of("jni_native_method"), "java-jni-v2");
+        // The stage-level run record carries the bumped stage version.
+        record_run(db.connection(), "p", "r", RUN_COMPLETED, 2, 0, 2, None).unwrap();
+        let stage_version: String = db
+            .connection()
+            .query_row("SELECT analyzer_version FROM ffi_analysis_runs WHERE run_id='r'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(stage_version, "ffi-stage-v2");
     }
 }
