@@ -22,7 +22,9 @@ use serde::Serialize;
 use std::collections::BTreeMap;
 
 pub const ANALYZER_ID: &str = "security_flow";
-pub const ANALYZER_VERSION: &str = "py-taint-v1";
+// v2: strict function-scope isolation, per-variable sanitizer applicability,
+// shell-vs-argument-vector distinction (no false CWE-78).
+pub const ANALYZER_VERSION: &str = "py-taint-v2";
 
 pub const RUN_PENDING: &str = "pending";
 pub const RUN_RUNNING: &str = "running";
@@ -136,10 +138,11 @@ fn indent_width(line: &str) -> usize {
     line.chars().take_while(|c| *c == ' ' || *c == '\t').count()
 }
 
-/// Which sanitizer, if any, wraps a variable in this expression.
-fn sanitizer_in(expr: &str) -> Option<String> {
+/// Which sanitizer, if any, wraps THIS specific variable in an expression
+/// (e.g. `shlex.quote(name)` sanitizes `name`, but not a different variable).
+fn sanitizer_wraps(expr: &str, var: &str) -> Option<String> {
     for s in ["shlex.quote", "pipes.quote", "shlex.split"] {
-        if expr.contains(s) {
+        if expr.contains(&format!("{s}({var}")) {
             return Some(s.to_string());
         }
     }
@@ -157,8 +160,11 @@ pub fn analyze_python(files: &[SourceFile]) -> Vec<SecurityFlow> {
     )
     .expect("sanitize");
     let assign_re = Regex::new(r"^\s*(?P<var>[A-Za-z_]\w*)\s*=\s*(?P<rhs>.+)$").expect("assign");
+    // Capture the rest of the line after the sink's `(` (a `[^)]*` class would
+    // truncate at the first `)`, dropping a tainted var after a nested call such
+    // as `shlex.quote(y) + x`).
     let sink_re = Regex::new(
-        r"(?P<sink>os\.system|os\.popen|subprocess\.(?:call|run|Popen|check_output|check_call))\s*\(\s*(?P<arg>[^)]*)",
+        r"(?P<sink>os\.system|os\.popen|subprocess\.(?:call|run|Popen|check_output|check_call))\s*\(\s*(?P<arg>.*)$",
     )
     .expect("sink");
     let word = Regex::new(r"[A-Za-z_]\w*").expect("word");
@@ -169,7 +175,10 @@ pub fn analyze_python(files: &[SourceFile]) -> Vec<SecurityFlow> {
         let blanked = blank_py_comments(file.content);
         let lines: Vec<&str> = blanked.lines().collect();
 
-        // Split into function bodies; module level is also a scope.
+        // Each function body is an ISOLATED taint scope; module-level code
+        // (outside every function) is its own scope. A def's body never shares
+        // taint with a sibling function — taint cannot leak between unrelated
+        // functions.
         let mut func_ranges: Vec<(usize, usize)> = Vec::new();
         let mut i = 0;
         while i < lines.len() {
@@ -189,11 +198,22 @@ pub fn analyze_python(files: &[SourceFile]) -> Vec<SecurityFlow> {
                 i += 1;
             }
         }
-        func_ranges.push((0, lines.len()));
+        // Module scope = the lines no function body covers (no overlapping scope
+        // that would re-process — and cross-contaminate — function bodies).
+        let mut covered = vec![false; lines.len()];
+        for (s, e) in &func_ranges {
+            for c in covered.iter_mut().take(*e).skip(*s) {
+                *c = true;
+            }
+        }
+        let mut scopes: Vec<Vec<usize>> =
+            func_ranges.iter().map(|(s, e)| (*s..*e).collect()).collect();
+        scopes.push((0..lines.len()).filter(|idx| !covered[*idx]).collect());
 
-        for (start, end) in func_ranges {
+        for scope in scopes {
             let mut tainted: BTreeMap<String, Taint> = BTreeMap::new();
-            for (idx, line) in lines.iter().enumerate().take(end).skip(start) {
+            for idx in scope {
+                let line = lines[idx];
                 let lineno = (idx + 1) as i64;
 
                 if let Some(caps) = source_re.captures(line) {
@@ -225,14 +245,29 @@ pub fn analyze_python(files: &[SourceFile]) -> Vec<SecurityFlow> {
 
                 // Sinks are checked before plain assignment so `x = os.system(t)` works.
                 if let Some(caps) = sink_re.captures(line) {
-                    let arg = &caps["arg"];
-                    let inline_san = sanitizer_in(arg);
-                    for m in word.find_iter(arg) {
-                        if let Some(t) = tainted.get(m.as_str()) {
-                            let sanitized = t.sanitized || inline_san.is_some();
-                            let sanitizer_evidence =
-                                inline_san.clone().or_else(|| t.sanitizer.clone());
-                            flows.push(SecurityFlow {
+                    let sink = caps["sink"].to_string();
+                    let arg = caps["arg"].to_string();
+                    // Shell vs safe argument-vector execution: `os.system`/`os.popen`
+                    // always invoke a shell; `subprocess.*` invokes a shell only
+                    // with `shell=True`. A `subprocess` LIST argument without
+                    // `shell=True` is an argument vector (no shell metacharacter
+                    // interpretation) — a tainted element there is NOT command
+                    // injection, so it is not a CWE-78 flow.
+                    let is_os_shell = sink.starts_with("os.");
+                    let has_shell_true =
+                        line.replace(' ', "").contains("shell=True");
+                    let arg_is_vector = arg.trim_start().starts_with('[');
+                    let shell = is_os_shell || has_shell_true;
+                    if !shell && arg_is_vector {
+                        // Safe argument vector — no command-injection flow.
+                    } else {
+                        for m in word.find_iter(&arg) {
+                            if let Some(t) = tainted.get(m.as_str()) {
+                                // The sanitizer must wrap THIS tracked value to count.
+                                let inline = sanitizer_wraps(&arg, m.as_str());
+                                let sanitized = t.sanitized || inline.is_some();
+                                let sanitizer_evidence = inline.or_else(|| t.sanitizer.clone());
+                                flows.push(SecurityFlow {
                                 source_relative_path: file.relative_path.to_string(),
                                 source_line: Some(t.source_line),
                                 source_kind: t.source_kind.clone(),
@@ -265,7 +300,8 @@ pub fn analyze_python(files: &[SourceFile]) -> Vec<SecurityFlow> {
                                     "unsanitized tainted value reaches an OS command sink".to_string()
                                 }),
                             });
-                            break;
+                                break;
+                            }
                         }
                     }
                 }
@@ -563,6 +599,41 @@ mod tests {
     fn source_and_sink_without_connection_produce_no_tracked_flow() {
         let py = "import os\ndef h():\n    name = request.args.get('name')\n    other = 'ls'\n    os.system(other)\n";
         assert!(analyze_python(&[file("app.py", py)]).is_empty(), "no tracked taint → no rung-4 flow");
+    }
+
+    #[test]
+    fn taint_does_not_leak_between_unrelated_functions() {
+        // `x` is tainted in `a` but undefined in `b`; the sink in `b` must not see it.
+        let py = "import os\ndef a():\n    x = request.args.get('x')\n    return x\ndef b():\n    os.system(x)\n";
+        assert!(analyze_python(&[file("app.py", py)]).is_empty(), "function scopes are isolated");
+    }
+
+    #[test]
+    fn subprocess_list_without_shell_is_safe_argument_vector() {
+        let py = "import subprocess\ndef h():\n    x = request.args.get('x')\n    subprocess.run(['ls', x])\n";
+        assert!(
+            analyze_python(&[file("app.py", py)]).is_empty(),
+            "an argument vector (no shell=True) is not command injection"
+        );
+    }
+
+    #[test]
+    fn subprocess_with_shell_true_is_a_flow() {
+        let py = "import subprocess\ndef h():\n    x = request.args.get('x')\n    subprocess.call('ls ' + x, shell=True)\n";
+        let flows = analyze_python(&[file("app.py", py)]);
+        assert_eq!(flows.len(), 1);
+        assert!(!flows[0].sanitized);
+        assert_eq!(flows[0].cwe.as_deref(), Some("CWE-78"));
+    }
+
+    #[test]
+    fn sanitizer_on_a_different_variable_does_not_sanitize_the_tainted_one() {
+        // shlex.quote wraps `y`, but the TAINTED value `x` reaches the sink raw.
+        let py = "import os, shlex\ndef h():\n    x = request.args.get('x')\n    y = 'safe'\n    os.system(shlex.quote(y) + x)\n";
+        let flows = analyze_python(&[file("app.py", py)]);
+        assert_eq!(flows.len(), 1);
+        assert!(!flows[0].sanitized, "the sanitizer applies to y, not the tainted x");
+        assert_eq!(flows[0].tainted_symbol.as_deref(), Some("x"));
     }
 
     #[test]
