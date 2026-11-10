@@ -66,6 +66,9 @@ pub struct ServiceEdge {
     pub source_language: String,
     pub source_symbol: Option<String>,
     pub source_start_line: Option<i64>,
+    /// Call-site column within its line — the discriminator that keeps multiple
+    /// calls of the same category on one source line distinct.
+    pub source_col: i64,
     pub source_content_hash: String,
     pub target_relative_path: Option<String>,
     pub target_language: Option<String>,
@@ -95,10 +98,19 @@ struct RestCall {
     method: String,
     url: String,
     line: i64,
+    col: i64,
 }
 
 fn line_of(text: &str, offset: usize) -> i64 {
     (text[..offset.min(text.len())].bytes().filter(|&b| b == b'\n').count() + 1) as i64
+}
+
+/// 1-based column (byte offset within the line) of a byte offset — a stable,
+/// deterministic per-call-site discriminator within a run.
+fn col_of(text: &str, offset: usize) -> i64 {
+    let o = offset.min(text.len());
+    let line_start = text[..o].rfind('\n').map(|i| i + 1).unwrap_or(0);
+    (o - line_start + 1) as i64
 }
 
 /// Blank `//` and `/* */` comments in JS/TS while PRESERVING the contents of
@@ -232,6 +244,7 @@ fn collect_rest_calls(files: &[SourceFile]) -> Vec<RestCall> {
                 method: method.to_ascii_uppercase(),
                 url: url.to_string(),
                 line: line_of(&cb, offset),
+                col: col_of(&cb, offset),
             });
         };
         match lang {
@@ -315,8 +328,11 @@ fn collect_rest_calls(files: &[SourceFile]) -> Vec<RestCall> {
 /// How a client call's target address was parsed.
 #[derive(Debug, Clone, PartialEq)]
 enum ClientTarget {
-    /// A resolvable in-scope path (relative, or an absolute local URL).
-    Path(Vec<ClientSeg>),
+    /// A resolvable in-scope path (relative, or an absolute local URL). The
+    /// second field is the client-side authority (`host:port`) when the URL was
+    /// absolute, used as service-ownership evidence; `None` for a relative,
+    /// same-origin path.
+    Path(Vec<ClientSeg>, Option<String>),
     /// An absolute URL to an external host.
     External(String),
     /// A runtime-constructed URL whose structure is not statically known.
@@ -348,7 +364,7 @@ fn parse_client_target(raw: &str) -> ClientTarget {
     if trimmed.starts_with("${") || trimmed.starts_with('$') || trimmed.is_empty() {
         return ClientTarget::Dynamic;
     }
-    let path_part = if let Some(rest) = trimmed
+    let (path_part, authority) = if let Some(rest) = trimmed
         .strip_prefix("http://")
         .or_else(|| trimmed.strip_prefix("https://"))
     {
@@ -362,9 +378,9 @@ fn parse_client_target(raw: &str) -> ClientTarget {
         if !local_host(authority) {
             return ClientTarget::External(authority.to_string());
         }
-        path.to_string()
+        (path.to_string(), Some(authority.to_string()))
     } else if trimmed.starts_with('/') {
-        trimmed.to_string()
+        (trimmed.to_string(), None)
     } else {
         return ClientTarget::Dynamic;
     };
@@ -373,7 +389,7 @@ fn parse_client_target(raw: &str) -> ClientTarget {
         .next()
         .unwrap_or(&path_part)
         .to_string();
-    ClientTarget::Path(normalize_client_segments(&path_only))
+    ClientTarget::Path(normalize_client_segments(&path_only), authority)
 }
 
 fn normalize_client_segments(path: &str) -> Vec<ClientSeg> {
@@ -473,6 +489,7 @@ fn resolve_rest(call: &RestCall, routes: &[ServerRoute]) -> ServiceEdge {
         source_language: call.language.clone(),
         source_symbol: None,
         source_start_line: Some(call.line),
+        source_col: call.col,
         source_content_hash: call.content_hash.clone(),
         target_relative_path: route.map(|r| r.relative_path.clone()),
         // The server file's language is identified by its path + handler; not
@@ -508,7 +525,7 @@ fn resolve_rest(call: &RestCall, routes: &[ServerRoute]) -> ServiceEdge {
             "external_service",
             None,
         ),
-        ClientTarget::Path(segments) => {
+        ClientTarget::Path(segments, authority) => {
             let mut exact: Vec<&ServerRoute> = Vec::new();
             let mut plausible: Vec<&ServerRoute> = Vec::new();
             for r in routes {
@@ -521,8 +538,22 @@ fn resolve_rest(call: &RestCall, routes: &[ServerRoute]) -> ServiceEdge {
                     MatchKind::No => {}
                 }
             }
+            // Ownership is structural: a relative path assumes same-origin; an
+            // absolute local URL carries its host:port as (weak) ownership
+            // evidence. Neither is verified against deployment/base-URL config, so
+            // the assumption is documented rather than silently asserted.
+            let ownership = match &authority {
+                Some(a) => format!(
+                    "structural match (method + path structure) to a unique in-project route; \
+                     client address `{a}` is local — service ownership assumed, not verified by \
+                     deployment/base-URL config"
+                ),
+                None => "structural match (method + path structure) to a unique in-project route; \
+                     relative URL assumes same-origin service ownership, not verified by config"
+                    .to_string(),
+            };
             if exact.len() == 1 {
-                make(STATE_RESOLVED, None, 0.75, "cross_service", Some(exact[0]))
+                make(STATE_RESOLVED, Some(ownership), 0.75, "cross_service", Some(exact[0]))
             } else if exact.len() > 1 {
                 make(
                     STATE_AMBIGUOUS,
@@ -577,17 +608,18 @@ fn insert_edge(
             edge.source_symbol.as_deref().unwrap_or(""),
             &edge.category,
             &edge.source_start_line.unwrap_or(0).to_string(),
+            &edge.source_col.to_string(),
         ],
     );
     connection.execute(
         "INSERT INTO service_boundary_edges( \
            id, project_id, run_id, source_relative_path, source_language, source_symbol, \
-           source_start_line, source_content_hash, target_relative_path, target_language, \
+           source_start_line, source_col, source_content_hash, target_relative_path, target_language, \
            target_symbol, category, http_method, route_template, service_identity, address_evidence, \
            trust_boundary, resolution_state, resolution_detail, confidence, evidence, \
            analyzer_id, analyzer_version \
-         ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23) \
-         ON CONFLICT(project_id, run_id, source_relative_path, source_symbol, category, source_start_line) \
+         ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23,?24) \
+         ON CONFLICT(id) \
          DO UPDATE SET resolution_state=excluded.resolution_state, resolution_detail=excluded.resolution_detail, \
            target_relative_path=excluded.target_relative_path, target_language=excluded.target_language, \
            target_symbol=excluded.target_symbol, http_method=excluded.http_method, \
@@ -603,6 +635,7 @@ fn insert_edge(
             edge.source_language,
             edge.source_symbol,
             edge.source_start_line,
+            edge.source_col,
             edge.source_content_hash,
             edge.target_relative_path,
             edge.target_language,
@@ -765,12 +798,12 @@ pub fn list_edges(
 ) -> Result<Vec<ServiceEdge>, rusqlite::Error> {
     let mut statement = connection.prepare(
         "SELECT source_relative_path, source_language, source_symbol, source_start_line, \
-                source_content_hash, target_relative_path, target_language, target_symbol, \
+                source_col, source_content_hash, target_relative_path, target_language, target_symbol, \
                 category, http_method, route_template, service_identity, address_evidence, \
                 trust_boundary, resolution_state, resolution_detail, confidence, evidence, \
                 analyzer_id, analyzer_version \
          FROM service_boundary_edges WHERE project_id = ?1 AND run_id = ?2 \
-         ORDER BY category, source_relative_path, source_start_line, http_method",
+         ORDER BY category, source_relative_path, source_start_line, source_col, http_method",
     )?;
     let rows = statement.query_map(params![project_id, run_id], |row| {
         Ok(ServiceEdge {
@@ -778,22 +811,23 @@ pub fn list_edges(
             source_language: row.get(1)?,
             source_symbol: row.get(2)?,
             source_start_line: row.get(3)?,
-            source_content_hash: row.get(4)?,
-            target_relative_path: row.get(5)?,
-            target_language: row.get(6)?,
-            target_symbol: row.get(7)?,
-            category: row.get(8)?,
-            http_method: row.get(9)?,
-            route_template: row.get(10)?,
-            service_identity: row.get(11)?,
-            address_evidence: row.get(12)?,
-            trust_boundary: row.get(13)?,
-            resolution_state: row.get(14)?,
-            resolution_detail: row.get(15)?,
-            confidence: row.get(16)?,
-            evidence: row.get(17)?,
-            analyzer_id: row.get(18)?,
-            analyzer_version: row.get(19)?,
+            source_col: row.get(4)?,
+            source_content_hash: row.get(5)?,
+            target_relative_path: row.get(6)?,
+            target_language: row.get(7)?,
+            target_symbol: row.get(8)?,
+            category: row.get(9)?,
+            http_method: row.get(10)?,
+            route_template: row.get(11)?,
+            service_identity: row.get(12)?,
+            address_evidence: row.get(13)?,
+            trust_boundary: row.get(14)?,
+            resolution_state: row.get(15)?,
+            resolution_detail: row.get(16)?,
+            confidence: row.get(17)?,
+            evidence: row.get(18)?,
+            analyzer_id: row.get(19)?,
+            analyzer_version: row.get(20)?,
         })
     })?;
     rows.collect()
@@ -936,5 +970,45 @@ mod tests {
         record_run(db.connection(), "p", "r", CATEGORY_GRPC, RUN_RUNNING, 0, 0, 0, None).unwrap();
         assert_eq!(recover_interrupted(db.connection()).unwrap(), 1);
         assert_eq!(load_run(db.connection(), "p", "r", CATEGORY_GRPC).unwrap().unwrap().state, RUN_FAILED);
+    }
+
+    #[test]
+    fn two_calls_on_one_line_are_distinct_edges_with_port_evidence() {
+        // Two HTTP calls on ONE line, to the same path on different ports.
+        let ts = "init(fetch('http://localhost:3000/users'), fetch('http://localhost:4000/users'));\n";
+        let routes = vec![route("GET", "/users", "server.py", "list_users")];
+        let edges = analyze_rest(&[file("c.ts", "TypeScript", ts)], &routes);
+        assert_eq!(edges.len(), 2, "two call sites on one line are two edges");
+        // Distinct call-site columns on the same line.
+        assert_eq!(edges[0].source_start_line, edges[1].source_start_line);
+        assert_ne!(edges[0].source_col, edges[1].source_col);
+        // Both resolve structurally; each documents its own host:port ownership evidence.
+        assert!(edges.iter().all(|e| e.resolution_state == STATE_RESOLVED));
+        assert!(edges
+            .iter()
+            .any(|e| e.resolution_detail.as_deref().unwrap_or("").contains("localhost:3000")));
+        assert!(edges
+            .iter()
+            .any(|e| e.resolution_detail.as_deref().unwrap_or("").contains("localhost:4000")));
+
+        // The database keeps them distinct (no collision / overwrite).
+        let db = Database::open_in_memory().unwrap();
+        seed(&db);
+        persist_with_record(db.connection(), "p", "r", CATEGORY_REST, &edges, RUN_COMPLETED, 1, 0, None).unwrap();
+        // Idempotent re-persist does not change the count.
+        persist_with_record(db.connection(), "p", "r", CATEGORY_REST, &edges, RUN_COMPLETED, 1, 0, None).unwrap();
+        assert_eq!(list_edges(db.connection(), "p", "r").unwrap().len(), 2, "both rows persist distinctly");
+    }
+
+    #[test]
+    fn relative_path_resolution_documents_same_origin_assumption() {
+        let ts = "fetch('/users');\n";
+        let routes = vec![route("GET", "/users", "s.py", "list_users")];
+        let edges = analyze_rest(&[file("c.ts", "TypeScript", ts)], &routes);
+        assert_eq!(edges[0].resolution_state, STATE_RESOLVED);
+        assert!(
+            edges[0].resolution_detail.as_deref().unwrap().contains("same-origin"),
+            "the structural ownership assumption is documented, not silently asserted"
+        );
     }
 }
