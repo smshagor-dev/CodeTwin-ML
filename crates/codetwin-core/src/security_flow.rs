@@ -35,7 +35,9 @@ pub const ANALYZER_ID: &str = "security_flow";
 // string-interior-blanked expression (a var name inside a string is not a ref).
 // v6: multi-language — JS/TS taint (`analyze_js`) added alongside Python, sharing
 // the evidence/persistence model (hence the `py-` prefix is dropped).
-pub const ANALYZER_VERSION: &str = "taint-v6";
+// v7: Go + Java taint via a shared brace-language engine (`analyze_brace_language`
+// + `BraceLangSpec`); JS/Go/Java now share one engine.
+pub const ANALYZER_VERSION: &str = "taint-v7";
 
 pub const RUN_PENDING: &str = "pending";
 pub const RUN_RUNNING: &str = "running";
@@ -656,8 +658,7 @@ pub fn analyze_python(files: &[SourceFile]) -> Vec<SecurityFlow> {
 /// brace-matched on comment+string-blanked code, so each function is an isolated
 /// taint scope. Class-method shorthand is not isolated (processed in the
 /// enclosing scope) — a known limitation.
-fn js_function_ranges(struct_code: &str) -> Vec<(usize, usize)> {
-    let header = Regex::new(r"\bfunction\b[^{};]*?\)\s*\{|=>\s*\{").expect("js fn header");
+fn brace_scopes(struct_code: &str, header: &Regex) -> Vec<(usize, usize)> {
     let bytes = struct_code.as_bytes();
     let mut ranges = Vec::new();
     for m in header.find_iter(struct_code) {
@@ -680,47 +681,43 @@ fn js_function_ranges(struct_code: &str) -> Vec<(usize, usize)> {
     ranges
 }
 
-/// Analyze JS/TS files for request→sink data flows (command/eval/fs/SQL), with
-/// the same evidence model, scope isolation, reassignment-clearing and
-/// string-literal-safe reference scanning as the Python analyzer.
-pub fn analyze_js(files: &[SourceFile]) -> Vec<SecurityFlow> {
-    let source_re = Regex::new(
-        r"(?:const|let|var)\s+(?P<var>[A-Za-z_$][\w$]*)\s*=\s*(?:req|request)\s*\.\s*(?P<field>query|body|params|cookies|headers)\b",
-    )
-    .expect("js source");
-    let assign_re =
-        Regex::new(r"^\s*(?:(?:const|let|var)\s+)?(?P<var>[A-Za-z_$][\w$]*)\s*=\s*(?P<rhs>.+)$")
-            .expect("js assign");
-    let word = Regex::new(r"[A-Za-z_$][\w$]*").expect("js word");
-    let cmd_re = Regex::new(r"(?P<sink>child_process\.exec|cp\.exec|child_process\.execSync|execSync|\.exec)\s*\(\s*(?P<arg>.*)$").expect("js cmd");
-    let eval_re = Regex::new(r"(?P<sink>\beval)\s*\(\s*(?P<arg>.*)$").expect("js eval");
-    let fs_re = Regex::new(r"(?P<sink>fs\.(?:readFile|readFileSync|writeFile|writeFileSync|unlink|unlinkSync|createReadStream|createWriteStream))\s*\(\s*(?P<arg>.*)$").expect("js fs");
-    let sql_re = Regex::new(r"(?P<sink>\.query)\s*\(\s*(?P<arg>.*)$").expect("js sql");
-    let sinks: [(&Regex, &str, &str); 4] = [
-        (&cmd_re, "os_command", "CWE-78"),
-        (&eval_re, "dynamic_code", "CWE-94"),
-        (&fs_re, "filesystem", "CWE-22"),
-        (&sql_re, "sql_query", "CWE-89"),
-    ];
+/// A brace-scoped language's taint specification (JS/TS, Go, Java). The shared
+/// engine [`analyze_brace_language`] runs per-function source→sink tracking from
+/// this spec; only the regexes/markers differ per language, so behavior stays
+/// equivalent across them.
+struct BraceLangSpec {
+    languages: Vec<&'static str>,
+    /// Function-body header (for scope isolation).
+    header: Regex,
+    /// Source assignment — must capture `var` (LHS) and `src` (the source expr).
+    source_re: Regex,
+    /// Assignment — must capture `var` and `rhs`.
+    assign_re: Regex,
+    /// Identifier token.
+    word: Regex,
+    /// (regex capturing `sink` + `arg`, sink_kind, cwe).
+    sinks: Vec<(Regex, &'static str, &'static str)>,
+    /// RHS substrings that indicate the value was built into a string.
+    built_markers: Vec<&'static str>,
+}
 
+/// Shared source→sink taint engine for brace-scoped languages. Per-function
+/// scope isolation (brace-matched bodies → line ownership), reassignment
+/// clearing, and string-literal-safe reference scanning — identical to the
+/// Python analyzer's semantics, differing only by the language spec.
+fn analyze_brace_language(files: &[SourceFile], spec: &BraceLangSpec) -> Vec<SecurityFlow> {
     let mut flows = Vec::new();
-    for file in files
-        .iter()
-        .filter(|f| matches!(f.language, "JavaScript" | "TypeScript"))
-    {
+    for file in files.iter().filter(|f| spec.languages.contains(&f.language)) {
         let cb = blank_js_comments(file.content);
         let struct_code = blank_str_interiors(&cb);
         let lines: Vec<&str> = cb.lines().collect();
-        // Byte offset at the start of each line (in cb / struct_code, same layout).
         let mut line_start = Vec::with_capacity(lines.len());
         let mut off = 0usize;
         for l in &lines {
             line_start.push(off);
-            off += l.len() + 1; // +1 for the '\n'
+            off += l.len() + 1;
         }
-        let ranges = js_function_ranges(&struct_code);
-        // Assign each line to its innermost containing function range; lines in
-        // none form the module scope. Scope key: Some(range index) or None.
+        let ranges = brace_scopes(&struct_code, &spec.header);
         let scope_of = |li: usize| -> Option<usize> {
             let start = line_start[li];
             ranges
@@ -741,12 +738,12 @@ pub fn analyze_js(files: &[SourceFile]) -> Vec<SecurityFlow> {
                 let line = lines[li];
                 let lineno = (li + 1) as i64;
 
-                if let Some(caps) = source_re.captures(line) {
+                if let Some(caps) = spec.source_re.captures(line) {
                     tainted.insert(
                         caps["var"].to_string(),
                         Taint {
-                            source_kind: format!("http_request_{}", &caps["field"]),
-                            source_symbol: format!("req.{}", &caps["field"]),
+                            source_kind: "http_request_input".to_string(),
+                            source_symbol: caps["src"].to_string(),
                             source_line: lineno,
                             sanitized: false,
                             sanitizer: None,
@@ -756,12 +753,12 @@ pub fn analyze_js(files: &[SourceFile]) -> Vec<SecurityFlow> {
                     continue;
                 }
 
-                for (re, kind, cwe) in sinks {
+                for (re, kind, cwe) in &spec.sinks {
                     if let Some(caps) = re.captures(line) {
                         let raw_arg = caps["arg"].to_string();
                         let arg = blank_str_interiors(&raw_arg);
                         let sink_symbol = caps["sink"].trim_start_matches('.').to_string();
-                        for m in word.find_iter(&arg) {
+                        for m in spec.word.find_iter(&arg) {
                             if let Some(t) = tainted.get(m.as_str()).cloned() {
                                 let (sanitized, evidence, rung) =
                                     non_command_sanitized(kind, &t, &raw_arg, m.as_str(), line);
@@ -784,19 +781,23 @@ pub fn analyze_js(files: &[SourceFile]) -> Vec<SecurityFlow> {
                     }
                 }
 
-                if let Some(caps) = assign_re.captures(line) {
+                if let Some(caps) = spec.assign_re.captures(line) {
                     let rhs = &caps["rhs"];
+                    // `==` comparison (the matched `=` was the first of `==`): the
+                    // RHS then starts with `=` — not an assignment.
+                    if rhs.trim_start().starts_with('=') {
+                        continue;
+                    }
                     let rhs_code = blank_str_interiors(rhs);
-                    let refs: Vec<Taint> = word
+                    let refs: Vec<Taint> = spec
+                        .word
                         .find_iter(&rhs_code)
                         .filter_map(|m| tainted.get(m.as_str()).cloned())
                         .collect();
                     let var = caps["var"].to_string();
                     if let Some(first) = refs.first().cloned() {
                         let built = first.string_built
-                            || rhs.contains('+')
-                            || rhs.contains("${")
-                            || rhs.contains(".concat");
+                            || spec.built_markers.iter().any(|mk| rhs.contains(mk));
                         tainted.insert(
                             var,
                             Taint {
@@ -823,6 +824,83 @@ pub fn analyze_js(files: &[SourceFile]) -> Vec<SecurityFlow> {
     });
     flows.dedup();
     flows
+}
+
+/// JS/TS taint: `req`/`request`.{query,body,params,…} → exec/eval/fs/.query.
+pub fn analyze_js(files: &[SourceFile]) -> Vec<SecurityFlow> {
+    let spec = BraceLangSpec {
+        languages: vec!["JavaScript", "TypeScript"],
+        header: Regex::new(r"\bfunction\b[^{};]*?\)\s*\{|=>\s*\{").expect("js header"),
+        source_re: Regex::new(
+            r"(?:const|let|var)\s+(?P<var>[A-Za-z_$][\w$]*)\s*=\s*(?P<src>(?:req|request)\.(?:query|body|params|cookies|headers))\b",
+        )
+        .expect("js source"),
+        assign_re: Regex::new(
+            r"^\s*(?:(?:const|let|var)\s+)?(?P<var>[A-Za-z_$][\w$]*)\s*=\s*(?P<rhs>.+)$",
+        )
+        .expect("js assign"),
+        word: Regex::new(r"[A-Za-z_$][\w$]*").expect("js word"),
+        sinks: vec![
+            (Regex::new(r"(?P<sink>child_process\.exec|cp\.exec|child_process\.execSync|execSync|\.exec)\s*\(\s*(?P<arg>.*)$").expect("js cmd"), "os_command", "CWE-78"),
+            (Regex::new(r"(?P<sink>\beval)\s*\(\s*(?P<arg>.*)$").expect("js eval"), "dynamic_code", "CWE-94"),
+            (Regex::new(r"(?P<sink>fs\.(?:readFile|readFileSync|writeFile|writeFileSync|unlink|unlinkSync|createReadStream|createWriteStream))\s*\(\s*(?P<arg>.*)$").expect("js fs"), "filesystem", "CWE-22"),
+            (Regex::new(r"(?P<sink>\.query)\s*\(\s*(?P<arg>.*)$").expect("js sql"), "sql_query", "CWE-89"),
+        ],
+        built_markers: vec!["+", "${", ".concat"],
+    };
+    analyze_brace_language(files, &spec)
+}
+
+/// Go taint: `r.FormValue`/`r.URL.Query().Get`/… → exec.Command / SQL / fs.
+pub fn analyze_go(files: &[SourceFile]) -> Vec<SecurityFlow> {
+    let spec = BraceLangSpec {
+        languages: vec!["Go"],
+        header: Regex::new(r"\bfunc\b[^{}]*?\)\s*\{").expect("go header"),
+        source_re: Regex::new(
+            r"(?P<var>[A-Za-z_]\w*)\s*:?=\s*(?P<src>(?:r|req|request)\.(?:FormValue|PostFormValue|URL\.Query\(\)\.Get|Header\.Get))\s*\(",
+        )
+        .expect("go source"),
+        assign_re: Regex::new(r"^\s*(?P<var>[A-Za-z_]\w*)\s*(?::=|=)\s*(?P<rhs>.+)$")
+            .expect("go assign"),
+        word: Regex::new(r"[A-Za-z_]\w*").expect("go word"),
+        sinks: vec![
+            (Regex::new(r"(?P<sink>exec\.Command|exec\.CommandContext)\s*\(\s*(?P<arg>.*)$").expect("go cmd"), "os_command", "CWE-78"),
+            (Regex::new(r"(?P<sink>\.Query|\.QueryRow|\.QueryContext|\.Exec|\.ExecContext)\s*\(\s*(?P<arg>.*)$").expect("go sql"), "sql_query", "CWE-89"),
+            (Regex::new(r"(?P<sink>os\.Open|os\.ReadFile|ioutil\.ReadFile|os\.Create|os\.Remove|os\.OpenFile)\s*\(\s*(?P<arg>.*)$").expect("go fs"), "filesystem", "CWE-22"),
+        ],
+        built_markers: vec!["+", "fmt.Sprintf"],
+    };
+    analyze_brace_language(files, &spec)
+}
+
+/// Java taint: `request.getParameter`/… → Runtime.exec / ProcessBuilder / JDBC / File.
+pub fn analyze_java(files: &[SourceFile]) -> Vec<SecurityFlow> {
+    let spec = BraceLangSpec {
+        languages: vec!["Java"],
+        // A method with an access modifier: `public void handle(...) [throws …] {`.
+        // (Package-private methods without a modifier are not scope-isolated — a
+        // known limitation.)
+        header: Regex::new(
+            r"\b(?:public|private|protected)\b[^={};]*?\([^{};]*\)\s*(?:throws[^{};]*)?\{",
+        )
+        .expect("java header"),
+        source_re: Regex::new(
+            r"(?P<var>[A-Za-z_]\w*)\s*=\s*(?P<src>request\.(?:getParameter|getParameterValues|getHeader|getQueryString))\s*\(",
+        )
+        .expect("java source"),
+        assign_re: Regex::new(
+            r"^\s*(?:[\w$<>\[\].]+\s+)?(?P<var>[A-Za-z_]\w*)\s*=\s*(?P<rhs>.+)$",
+        )
+        .expect("java assign"),
+        word: Regex::new(r"[A-Za-z_]\w*").expect("java word"),
+        sinks: vec![
+            (Regex::new(r"(?P<sink>Runtime\.getRuntime\(\)\.exec|\.exec|new ProcessBuilder)\s*\(\s*(?P<arg>.*)$").expect("java cmd"), "os_command", "CWE-78"),
+            (Regex::new(r"(?P<sink>\.executeQuery|\.executeUpdate|\.execute|\.createQuery)\s*\(\s*(?P<arg>.*)$").expect("java sql"), "sql_query", "CWE-89"),
+            (Regex::new(r"(?P<sink>new File|new FileInputStream|new FileReader|new FileOutputStream)\s*\(\s*(?P<arg>.*)$").expect("java fs"), "filesystem", "CWE-22"),
+        ],
+        built_markers: vec!["+", "String.format", ".append"],
+    };
+    analyze_brace_language(files, &spec)
 }
 
 // ---- persistence ----
@@ -1291,6 +1369,67 @@ mod tests {
     fn js_constant_command_is_not_a_flow() {
         let js = "function h() {\n  cp.exec('ls -la');\n}\n";
         assert!(analyze_js(&[jsfile("c.js", js)]).is_empty());
+    }
+
+    // ---- Stage 5.3: Go + Java taint ----
+
+    fn gofile<'a>(path: &'a str, content: &'a str) -> SourceFile<'a> {
+        SourceFile { relative_path: path, language: "Go", content, content_hash: "h" }
+    }
+    fn javafile<'a>(path: &'a str, content: &'a str) -> SourceFile<'a> {
+        SourceFile { relative_path: path, language: "Java", content, content_hash: "h" }
+    }
+
+    #[test]
+    fn go_formvalue_to_exec_command_is_cwe_78() {
+        let go = "func handler(w http.ResponseWriter, r *http.Request) {\n\tname := r.FormValue(\"name\")\n\texec.Command(\"sh\", \"-c\", name)\n}\n";
+        let flows = analyze_go(&[gofile("h.go", go)]);
+        let f = flows.iter().find(|f| f.sink_kind == "os_command").expect("go cmd flow");
+        assert_eq!(f.cwe.as_deref(), Some("CWE-78"));
+        assert!(!f.sanitized);
+        assert_eq!(f.source_symbol.as_deref(), Some("r.FormValue"));
+        assert_eq!(f.language, "Go");
+    }
+
+    #[test]
+    fn go_query_get_to_sql_concat_is_cwe_89() {
+        let go = "func h(r *http.Request) {\n\tid := r.URL.Query().Get(\"id\")\n\tdb.Query(\"SELECT * FROM t WHERE id = \" + id)\n}\n";
+        let flows = analyze_go(&[gofile("q.go", go)]);
+        let f = flows.iter().find(|f| f.sink_kind == "sql_query").expect("go sql flow");
+        assert_eq!(f.cwe.as_deref(), Some("CWE-89"));
+        assert!(!f.sanitized);
+    }
+
+    #[test]
+    fn go_function_scopes_are_isolated() {
+        let go = "func a(r *http.Request) {\n\tx := r.FormValue(\"x\")\n}\nfunc b() {\n\texec.Command(x)\n}\n";
+        assert!(analyze_go(&[gofile("s.go", go)]).is_empty(), "taint does not leak across Go functions");
+    }
+
+    #[test]
+    fn java_get_parameter_to_runtime_exec_is_cwe_78() {
+        let java = "public class H {\n  public void handle(HttpServletRequest request) {\n    String cmd = request.getParameter(\"cmd\");\n    Runtime.getRuntime().exec(cmd);\n  }\n}\n";
+        let flows = analyze_java(&[javafile("H.java", java)]);
+        let f = flows.iter().find(|f| f.sink_kind == "os_command").expect("java cmd flow");
+        assert_eq!(f.cwe.as_deref(), Some("CWE-78"));
+        assert!(!f.sanitized);
+        assert_eq!(f.source_symbol.as_deref(), Some("request.getParameter"));
+        assert_eq!(f.language, "Java");
+    }
+
+    #[test]
+    fn java_statement_execute_concat_is_cwe_89() {
+        let java = "public class H {\n  public void q(HttpServletRequest request, Statement st) throws Exception {\n    String id = request.getParameter(\"id\");\n    st.executeQuery(\"SELECT * FROM t WHERE id = \" + id);\n  }\n}\n";
+        let flows = analyze_java(&[javafile("H.java", java)]);
+        let f = flows.iter().find(|f| f.sink_kind == "sql_query").expect("java sql flow");
+        assert_eq!(f.cwe.as_deref(), Some("CWE-89"));
+        assert!(!f.sanitized);
+    }
+
+    #[test]
+    fn java_method_scopes_are_isolated() {
+        let java = "public class H {\n  public void a(HttpServletRequest request) {\n    String x = request.getParameter(\"x\");\n  }\n  public void b() {\n    Runtime.getRuntime().exec(x);\n  }\n}\n";
+        assert!(analyze_java(&[javafile("H.java", java)]).is_empty(), "taint does not leak across Java methods");
     }
 
     #[test]

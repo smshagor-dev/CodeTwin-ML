@@ -2721,6 +2721,8 @@ fn analyze_and_persist_security(
             "py" => Some("Python"),
             "js" | "mjs" | "cjs" | "jsx" => Some("JavaScript"),
             "ts" | "mts" | "cts" | "tsx" => Some("TypeScript"),
+            "go" => Some("Go"),
+            "java" => Some("Java"),
             _ => None,
         }
     };
@@ -2790,9 +2792,11 @@ fn analyze_and_persist_security(
             content_hash: pinned.get(path).map(String::as_str).unwrap_or(""),
         })
         .collect();
-    // Each analyzer filters to its own languages; run both and combine.
+    // Each analyzer filters to its own languages; run all and combine.
     let mut flows = crate::security_flow::analyze_python(&files);
     flows.extend(crate::security_flow::analyze_js(&files));
+    flows.extend(crate::security_flow::analyze_go(&files));
+    flows.extend(crate::security_flow::analyze_java(&files));
 
     let (state, reason) = if skipped > 0 {
         (

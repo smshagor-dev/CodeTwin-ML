@@ -82,6 +82,46 @@ fn real_scan_detects_js_request_to_exec_flow() {
 }
 
 #[test]
+fn real_scan_detects_go_formvalue_to_exec_flow() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("main.go"),
+        "package main\nimport (\n\t\"net/http\"\n\t\"os/exec\"\n)\nfunc handler(w http.ResponseWriter, r *http.Request) {\n\tname := r.FormValue(\"name\")\n\texec.Command(\"sh\", \"-c\", name)\n}\n",
+    )
+    .unwrap();
+    let db = Database::open_in_memory().unwrap();
+    let run = ProjectIndexService::new(&db).index_project(dir.path()).unwrap();
+    let go: Vec<_> = security_flow::list_flows(db.connection(), &run.project_id, &run.run_id)
+        .unwrap()
+        .into_iter()
+        .filter(|f| f.language == "Go")
+        .collect();
+    assert_eq!(go.len(), 1, "one Go command-injection flow");
+    assert_eq!(go[0].cwe.as_deref(), Some("CWE-78"));
+    assert!(!go[0].sanitized);
+}
+
+#[test]
+fn real_scan_detects_java_get_parameter_to_exec_flow() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("Handler.java"),
+        "public class Handler {\n  public void handle(javax.servlet.http.HttpServletRequest request) {\n    String cmd = request.getParameter(\"cmd\");\n    Runtime.getRuntime().exec(cmd);\n  }\n}\n",
+    )
+    .unwrap();
+    let db = Database::open_in_memory().unwrap();
+    let run = ProjectIndexService::new(&db).index_project(dir.path()).unwrap();
+    let java: Vec<_> = security_flow::list_flows(db.connection(), &run.project_id, &run.run_id)
+        .unwrap()
+        .into_iter()
+        .filter(|f| f.language == "Java")
+        .collect();
+    assert_eq!(java.len(), 1, "one Java command-injection flow");
+    assert_eq!(java[0].cwe.as_deref(), Some("CWE-78"));
+    assert!(!java[0].sanitized);
+}
+
+#[test]
 fn project_without_python_records_unavailable_security_flow() {
     let dir = tempfile::tempdir().unwrap();
     fs::write(dir.path().join("README.md"), "# docs\n").unwrap();
