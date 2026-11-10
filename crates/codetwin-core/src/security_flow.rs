@@ -30,7 +30,9 @@ pub const ANALYZER_ID: &str = "security_flow";
 // v4: sink-specific sanitizer applicability (a command escaper no longer
 // mitigates SQL/path/deser flows) + SQL mitigation requires actual bind-parameter
 // evidence (placeholder query + separate params), else rung-4/rung-3 honest.
-pub const ANALYZER_VERSION: &str = "py-taint-v4";
+// v5: taint clears on reassignment to a clean value; RHS references read from a
+// string-interior-blanked expression (a var name inside a string is not a ref).
+pub const ANALYZER_VERSION: &str = "py-taint-v5";
 
 pub const RUN_PENDING: &str = "pending";
 pub const RUN_RUNNING: &str = "running";
@@ -593,13 +595,19 @@ pub fn analyze_python(files: &[SourceFile]) -> Vec<SecurityFlow> {
                     }
                 }
 
-                // Plain propagation: LHS taint when RHS references a tainted var.
+                // Plain propagation. The LHS is tainted when the RHS references a
+                // tainted variable; it is UNTAINTED (reassigned to a clean value)
+                // when the RHS references none. Variable references are read from
+                // a string-interior-blanked RHS so a tainted var NAME appearing
+                // inside a string literal is not a false reference.
                 if let Some(caps) = assign_re.captures(line) {
                     let rhs = &caps["rhs"];
+                    let rhs_code = blank_str_interiors(rhs);
                     let refs: Vec<Taint> = word
-                        .find_iter(rhs)
+                        .find_iter(&rhs_code)
                         .filter_map(|m| tainted.get(m.as_str()).cloned())
                         .collect();
+                    let var = caps["var"].to_string();
                     if let Some(first) = refs.first().cloned() {
                         let all_sanitized = refs.iter().all(|t| t.sanitized);
                         let san = refs.iter().find_map(|t| t.sanitizer.clone());
@@ -612,7 +620,7 @@ pub fn analyze_python(files: &[SourceFile]) -> Vec<SecurityFlow> {
                             || rhs.contains("f\"")
                             || rhs.contains("f'");
                         tainted.insert(
-                            caps["var"].to_string(),
+                            var,
                             Taint {
                                 sanitized: all_sanitized,
                                 sanitizer: san,
@@ -620,6 +628,9 @@ pub fn analyze_python(files: &[SourceFile]) -> Vec<SecurityFlow> {
                                 ..first
                             },
                         );
+                    } else {
+                        // Reassigned to a value with no tainted input → taint clears.
+                        tainted.remove(&var);
                     }
                 }
             }
@@ -1027,6 +1038,26 @@ mod tests {
         let flows = analyze_python(&[file("db.py", py)]);
         let f = flows.iter().find(|f| f.sink_kind == "sql_query").expect("sql flow");
         assert!(!f.sanitized, "a concatenated value is injected even if other params exist");
+    }
+
+    #[test]
+    fn taint_clears_when_reassigned_to_a_clean_value() {
+        // `x` is reassigned to a constant before the sink → no longer tainted.
+        let py = "def h():\n    x = request.args.get('x')\n    x = 'constant'\n    os.system(x)\n";
+        assert!(
+            analyze_python(&[file("a.py", py)]).is_empty(),
+            "reassignment to a clean value clears taint"
+        );
+    }
+
+    #[test]
+    fn tainted_name_inside_an_rhs_string_is_not_propagated() {
+        // `name` is tainted; `y`'s RHS merely mentions "name" inside a string.
+        let py = "def h():\n    name = request.args.get('x')\n    y = 'name is nice'\n    os.system(y)\n";
+        assert!(
+            analyze_python(&[file("a.py", py)]).is_empty(),
+            "a var name inside a string literal is not a taint reference"
+        );
     }
 
     #[test]
