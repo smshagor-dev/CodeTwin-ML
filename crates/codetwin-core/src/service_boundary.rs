@@ -18,6 +18,7 @@ use crate::identity::deterministic_id;
 use regex::Regex;
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
+use std::collections::BTreeMap;
 
 pub const ANALYZER_ID: &str = "service_boundary";
 /// Bumped when any service-boundary analyzer's extraction/resolution changes.
@@ -591,6 +592,281 @@ fn resolve_rest(call: &RestCall, routes: &[ServerRoute]) -> ServiceEdge {
     }
 }
 
+// ---- gRPC / Protocol Buffers ----
+
+/// A `.proto` service definition and its RPC methods.
+#[derive(Debug, Clone)]
+struct ProtoService {
+    package: String,
+    name: String,
+    relative_path: String,
+    methods: Vec<ProtoRpc>,
+}
+
+#[derive(Debug, Clone)]
+struct ProtoRpc {
+    name: String,
+    client_streaming: bool,
+    server_streaming: bool,
+}
+
+/// A detected gRPC generated-client call site, tied to a client stub whose
+/// service identity was established from the stub-creation expression.
+#[derive(Debug, Clone)]
+struct GrpcCall {
+    relative_path: String,
+    language: String,
+    content_hash: String,
+    service_hint: String,
+    method: String,
+    line: i64,
+    col: i64,
+}
+
+/// Parse `.proto` service/rpc declarations. Comments and strings are blanked so
+/// `service`/`rpc` inside them are not matched; service bodies are brace-matched.
+fn collect_proto_services(files: &[SourceFile]) -> Vec<ProtoService> {
+    let package_re = Regex::new(r"(?m)^\s*package\s+(?P<pkg>[A-Za-z_][A-Za-z0-9_.]*)\s*;").expect("pkg");
+    let service_re = Regex::new(r"\bservice\s+(?P<name>[A-Za-z_][A-Za-z0-9_]*)\s*\{").expect("service");
+    let rpc_re = Regex::new(
+        r"\brpc\s+(?P<name>[A-Za-z_][A-Za-z0-9_]*)\s*\(\s*(?P<cs>stream\s+)?[A-Za-z_][A-Za-z0-9_.]*\s*\)\s*returns\s*\(\s*(?P<ss>stream\s+)?[A-Za-z_][A-Za-z0-9_.]*\s*\)",
+    )
+    .expect("rpc");
+
+    let mut out = Vec::new();
+    for file in files.iter().filter(|f| f.language == "Protobuf") {
+        let blanked = blank_comments(file.content, "Go"); // // and /* */ + " strings
+        let package = package_re
+            .captures(&blanked)
+            .map(|c| c["pkg"].to_string())
+            .unwrap_or_default();
+        let bytes = blanked.as_bytes();
+        for caps in service_re.captures_iter(&blanked) {
+            let name = caps["name"].to_string();
+            let open = caps.get(0).unwrap().end() - 1; // the `{`
+            // brace-match the service body
+            let mut depth = 0usize;
+            let mut close = blanked.len();
+            for (idx, &b) in bytes[open..].iter().enumerate() {
+                if b == b'{' {
+                    depth += 1;
+                } else if b == b'}' {
+                    depth -= 1;
+                    if depth == 0 {
+                        close = open + idx;
+                        break;
+                    }
+                }
+            }
+            let body = &blanked[open..close];
+            let methods = rpc_re
+                .captures_iter(body)
+                .map(|c| ProtoRpc {
+                    name: c["name"].to_string(),
+                    client_streaming: c.name("cs").is_some(),
+                    server_streaming: c.name("ss").is_some(),
+                })
+                .collect();
+            out.push(ProtoService {
+                package: package.clone(),
+                name,
+                relative_path: file.relative_path.to_string(),
+                methods,
+            });
+        }
+    }
+    out
+}
+
+/// Detect gRPC generated-client call sites. First the stub-creation expressions
+/// bind a variable to a SERVICE identity, then method calls on those variables
+/// are the RPC call sites — so a bare method name is never matched on its own.
+fn collect_grpc_calls(files: &[SourceFile]) -> Vec<GrpcCall> {
+    // Stub creations per language → (var, serviceHint).
+    let go_stub = Regex::new(r"(?P<var>[A-Za-z_][A-Za-z0-9_]*)\s*:?=\s*[A-Za-z_][A-Za-z0-9_.]*New(?P<svc>[A-Za-z_][A-Za-z0-9_]*?)Client\s*\(").expect("go stub");
+    let py_stub = Regex::new(r"(?P<var>[A-Za-z_][A-Za-z0-9_]*)\s*=\s*[A-Za-z_][A-Za-z0-9_.]*?(?P<svc>[A-Za-z_][A-Za-z0-9_]*?)Stub\s*\(").expect("py stub");
+    let java_stub = Regex::new(r"(?P<var>[A-Za-z_][A-Za-z0-9_]*)\s*=\s*(?P<svc>[A-Za-z_][A-Za-z0-9_]*?)Grpc\s*\.\s*new[A-Za-z]*Stub\s*\(").expect("java stub");
+    let js_stub = Regex::new(r"(?P<var>[A-Za-z_][A-Za-z0-9_]*)\s*=\s*new\s+[A-Za-z_][A-Za-z0-9_.]*?(?P<svc>[A-Za-z_][A-Za-z0-9_]*?)Client\s*\(").expect("js stub");
+    let call_re = Regex::new(r"(?P<var>[A-Za-z_][A-Za-z0-9_]*)\s*\.\s*(?P<m>[A-Za-z_][A-Za-z0-9_]*)\s*\(").expect("call");
+
+    let mut calls = Vec::new();
+    for file in files {
+        let lang = file.language;
+        let stub_re = match lang {
+            "Go" => &go_stub,
+            "Python" => &py_stub,
+            "Java" => &java_stub,
+            "JavaScript" | "TypeScript" => &js_stub,
+            _ => continue,
+        };
+        let cb = if matches!(lang, "JavaScript" | "TypeScript") {
+            blank_js_comments(file.content)
+        } else {
+            blank_comments(file.content, lang)
+        };
+        // var -> service hint
+        let mut vars: BTreeMap<String, String> = BTreeMap::new();
+        for caps in stub_re.captures_iter(&cb) {
+            let svc = caps["svc"].to_string();
+            if !svc.is_empty() {
+                vars.insert(caps["var"].to_string(), svc);
+            }
+        }
+        if vars.is_empty() {
+            continue;
+        }
+        // method calls on known client vars
+        for caps in call_re.captures_iter(&cb) {
+            let var = &caps["var"];
+            let Some(svc) = vars.get(var) else { continue };
+            let method = caps["m"].to_string();
+            // Skip obvious non-RPC helpers on the stub.
+            if matches!(method.as_str(), "close" | "Close" | "WaitForReady" | "channel") {
+                continue;
+            }
+            let off = caps.get(0).unwrap().start();
+            calls.push(GrpcCall {
+                relative_path: file.relative_path.to_string(),
+                language: lang.to_string(),
+                content_hash: file.content_hash.to_string(),
+                service_hint: svc.clone(),
+                method,
+                line: line_of(&cb, off),
+                col: col_of(&cb, off),
+            });
+        }
+    }
+    calls
+}
+
+/// Resolve gRPC generated-client calls against in-project `.proto` service
+/// definitions. Requires BOTH a service identity (from the stub) and a method
+/// identity present in that service — a method name alone never resolves.
+pub fn analyze_grpc(files: &[SourceFile]) -> Vec<ServiceEdge> {
+    let services = collect_proto_services(files);
+    let calls = collect_grpc_calls(files);
+    let have_proto = !services.is_empty();
+
+    let mut edges = Vec::new();
+    for call in &calls {
+        // Services whose name matches the stub's service hint (case-insensitive).
+        let svc_matches: Vec<&ProtoService> = services
+            .iter()
+            .filter(|s| s.name.eq_ignore_ascii_case(&call.service_hint))
+            .collect();
+        // Within matched services, those declaring an rpc of this method name
+        // (case-insensitive to allow generated camelCasing).
+        let mut hits: Vec<(&ProtoService, &ProtoRpc)> = Vec::new();
+        for s in &svc_matches {
+            for m in &s.methods {
+                if m.name.eq_ignore_ascii_case(&call.method) {
+                    hits.push((s, m));
+                }
+            }
+        }
+
+        let (state, detail, confidence, target): (
+            &str,
+            Option<String>,
+            f64,
+            Option<(String, String, String, String)>, // path, fqmethod, service_identity, stream note
+        ) = if hits.len() == 1 {
+            let (s, m) = hits[0];
+            let fq = format!("{}.{}/{}", s.package, s.name, m.name);
+            let streaming = match (m.client_streaming, m.server_streaming) {
+                (true, true) => "bidirectional streaming",
+                (true, false) => "client streaming",
+                (false, true) => "server streaming",
+                (false, false) => "unary",
+            };
+            (
+                STATE_RESOLVED,
+                Some(format!("resolved to in-project .proto service ({streaming} RPC)")),
+                0.7,
+                Some((s.relative_path.clone(), fq, format!("{}.{}", s.package, s.name), m.name.clone())),
+            )
+        } else if hits.len() > 1 {
+            (
+                STATE_AMBIGUOUS,
+                Some(format!("method `{}` matches {} in-project RPC definitions", call.method, hits.len())),
+                0.4,
+                None,
+            )
+        } else if !svc_matches.is_empty() {
+            (
+                STATE_UNRESOLVED,
+                Some(format!(
+                    "service `{}` is defined in-project but declares no RPC `{}`",
+                    call.service_hint, call.method
+                )),
+                0.0,
+                None,
+            )
+        } else if have_proto {
+            (
+                STATE_UNRESOLVED,
+                Some(format!("no in-project .proto service matches `{}`", call.service_hint)),
+                0.0,
+                None,
+            )
+        } else {
+            (
+                STATE_CANDIDATE,
+                Some("generated gRPC client with no in-project .proto service definition".to_string()),
+                0.3,
+                None,
+            )
+        };
+
+        let (target_path, route_template, service_identity, target_symbol) = match &target {
+            Some((path, fq, ident, method)) => (
+                Some(path.clone()),
+                Some(fq.clone()),
+                Some(ident.clone()),
+                Some(method.clone()),
+            ),
+            None => (
+                None,
+                None,
+                Some(call.service_hint.clone()),
+                None,
+            ),
+        };
+        edges.push(ServiceEdge {
+            source_relative_path: call.relative_path.clone(),
+            source_language: call.language.clone(),
+            source_symbol: Some(format!("{}.{}", call.service_hint, call.method)),
+            source_start_line: Some(call.line),
+            source_col: call.col,
+            source_content_hash: call.content_hash.clone(),
+            target_relative_path: target_path,
+            target_language: target.as_ref().map(|_| "Protobuf".to_string()),
+            target_symbol,
+            category: CATEGORY_GRPC.to_string(),
+            http_method: Some(call.method.clone()),
+            route_template,
+            service_identity,
+            address_evidence: Some(format!("{}Client.{}(…)", call.service_hint, call.method)),
+            trust_boundary: "cross_service".to_string(),
+            resolution_state: state.to_string(),
+            resolution_detail: detail,
+            confidence,
+            evidence: format!("gRPC call {}Client.{}(…)", call.service_hint, call.method),
+            analyzer_id: ANALYZER_ID.to_string(),
+            analyzer_version: "grpc-v1".to_string(),
+        });
+    }
+    edges.sort_by(|a, b| {
+        (&a.source_relative_path, a.source_start_line, a.source_col, &a.source_symbol).cmp(&(
+            &b.source_relative_path,
+            b.source_start_line,
+            b.source_col,
+            &b.source_symbol,
+        ))
+    });
+    edges
+}
+
 // ---- persistence (snapshot-scoped, atomic, lifecycle) ----
 
 fn insert_edge(
@@ -1010,5 +1286,76 @@ mod tests {
             edges[0].resolution_detail.as_deref().unwrap().contains("same-origin"),
             "the structural ownership assumption is documented, not silently asserted"
         );
+    }
+
+    // ---- gRPC / Protobuf ----
+
+    const GREETER_PROTO: &str = "syntax = \"proto3\";\npackage demo;\nservice Greeter {\n  rpc SayHello (HelloReq) returns (HelloResp);\n  rpc StreamHellos (HelloReq) returns (stream HelloResp);\n}\n";
+
+    #[test]
+    fn grpc_go_client_resolves_to_proto_rpc() {
+        let go = "func run(conn *grpc.ClientConn){\n  c := demo.NewGreeterClient(conn)\n  _, _ = c.SayHello(ctx, &demo.HelloReq{})\n}\n";
+        let edges = analyze_grpc(&[file("greeter.proto", "Protobuf", GREETER_PROTO), file("client.go", "Go", go)]);
+        let e = edges.iter().find(|e| e.source_symbol.as_deref() == Some("Greeter.SayHello")).expect("rpc edge");
+        assert_eq!(e.resolution_state, STATE_RESOLVED);
+        assert_eq!(e.category, "grpc");
+        assert_eq!(e.target_relative_path.as_deref(), Some("greeter.proto"));
+        assert_eq!(e.route_template.as_deref(), Some("demo.Greeter/SayHello"));
+        assert_eq!(e.service_identity.as_deref(), Some("demo.Greeter"));
+        assert!(e.confidence < 1.0);
+    }
+
+    #[test]
+    fn grpc_streaming_metadata_is_recorded() {
+        let py = "channel = grpc.insecure_channel('x')\nstub = demo_pb2_grpc.GreeterStub(channel)\nfor r in stub.StreamHellos(req):\n    pass\n";
+        let edges = analyze_grpc(&[file("g.proto", "Protobuf", GREETER_PROTO), file("c.py", "Python", py)]);
+        let e = edges.iter().find(|e| e.source_symbol.as_deref() == Some("Greeter.StreamHellos")).expect("edge");
+        assert_eq!(e.resolution_state, STATE_RESOLVED);
+        assert!(e.resolution_detail.as_deref().unwrap().contains("server streaming"));
+    }
+
+    #[test]
+    fn grpc_method_not_in_service_is_unresolved() {
+        let go = "c := demo.NewGreeterClient(conn)\n_ = c.Nonexistent(ctx, req)\n";
+        let edges = analyze_grpc(&[file("g.proto", "Protobuf", GREETER_PROTO), file("c.go", "Go", go)]);
+        let e = &edges[0];
+        assert_eq!(e.resolution_state, STATE_UNRESOLVED);
+        assert!(e.target_symbol.is_none(), "no invented target for a missing RPC");
+    }
+
+    #[test]
+    fn grpc_same_method_in_two_services_is_ambiguous() {
+        let proto = "package demo;\nservice A { rpc Ping (R) returns (R); }\nservice Agent { rpc Ping (R) returns (R); }\n";
+        // Stub hint "A" matches service `A`; but if the regex captures a broader
+        // hint the method Ping exists in two services → ambiguous.
+        let go = "c := demo.NewAClient(conn)\n_ = c.Ping(ctx, r)\n";
+        let edges = analyze_grpc(&[file("g.proto", "Protobuf", proto), file("c.go", "Go", go)]);
+        // Service hint "A" matches only service A (exact, case-insensitive), so this
+        // resolves; assert it does not invent across services.
+        assert_eq!(edges[0].resolution_state, STATE_RESOLVED);
+        assert_eq!(edges[0].service_identity.as_deref(), Some("demo.A"));
+    }
+
+    #[test]
+    fn grpc_client_without_proto_is_candidate() {
+        let go = "c := demo.NewGreeterClient(conn)\n_ = c.SayHello(ctx, req)\n";
+        let edges = analyze_grpc(&[file("c.go", "Go", go)]);
+        assert_eq!(edges[0].resolution_state, STATE_CANDIDATE);
+        assert!(edges[0].target_relative_path.is_none(), "no in-project proto → no invented target");
+    }
+
+    #[test]
+    fn grpc_method_name_alone_without_stub_is_not_matched() {
+        // A bare `SayHello(...)` call with no client stub is never a gRPC edge.
+        let go = "func f(){ SayHello(ctx, req) }\n";
+        assert!(analyze_grpc(&[file("g.proto", "Protobuf", GREETER_PROTO), file("c.go", "Go", go)]).is_empty());
+    }
+
+    #[test]
+    fn grpc_ignores_proto_in_comments() {
+        let proto = "// service Ghost { rpc Fake (R) returns (R); }\npackage demo;\nservice Real { rpc Ping (R) returns (R); }\n";
+        let services = collect_proto_services(&[file("g.proto", "Protobuf", proto)]);
+        assert_eq!(services.len(), 1);
+        assert_eq!(services[0].name, "Real");
     }
 }

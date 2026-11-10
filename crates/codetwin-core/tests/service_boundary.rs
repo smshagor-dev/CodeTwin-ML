@@ -86,6 +86,64 @@ fn real_scan_resolves_ts_client_to_python_fastapi_route_with_rescan_and_isolatio
 }
 
 #[test]
+fn real_scan_resolves_go_grpc_client_to_proto_service() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("greeter.proto"),
+        "syntax = \"proto3\";\npackage demo;\nservice Greeter {\n  rpc SayHello (HelloReq) returns (HelloResp);\n}\nmessage HelloReq { string name = 1; }\nmessage HelloResp { string msg = 1; }\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("client.go"),
+        "package main\nimport \"context\"\nfunc run(conn interface{}, ctx context.Context){\n  c := demo.NewGreeterClient(conn)\n  _, _ = c.SayHello(ctx, &demo.HelloReq{})\n}\n",
+    )
+    .unwrap();
+
+    let db = Database::open_in_memory().unwrap();
+    let service = ProjectIndexService::new(&db);
+    let a = service.index_project(dir.path()).unwrap();
+
+    let grpc: Vec<_> = service_boundary::list_edges(db.connection(), &a.project_id, &a.run_id)
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.category == "grpc")
+        .collect();
+    assert_eq!(grpc.len(), 1, "one gRPC call edge");
+    assert_eq!(grpc[0].resolution_state, "resolved");
+    assert_eq!(grpc[0].target_relative_path.as_deref(), Some("greeter.proto"));
+    assert_eq!(grpc[0].route_template.as_deref(), Some("demo.Greeter/SayHello"));
+    assert!(grpc[0].confidence < 1.0, "structural, not a confirmed vuln");
+
+    // The gRPC category has its own completed execution record.
+    let run = service_boundary::load_run(db.connection(), &a.project_id, &a.run_id, "grpc")
+        .unwrap()
+        .expect("grpc execution record");
+    assert_eq!(run.state, "completed");
+
+    // Rescan B: remove the RPC from the .proto; the Go client is UNCHANGED.
+    fs::write(
+        dir.path().join("greeter.proto"),
+        "syntax = \"proto3\";\npackage demo;\nservice Greeter {\n  rpc Other (HelloReq) returns (HelloResp);\n}\nmessage HelloReq { string name = 1; }\nmessage HelloResp { string msg = 1; }\n",
+    )
+    .unwrap();
+    let b = service.index_project(dir.path()).unwrap();
+    let grpc_b: Vec<_> = service_boundary::list_edges(db.connection(), &b.project_id, &b.run_id)
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.category == "grpc")
+        .collect();
+    assert_eq!(grpc_b[0].resolution_state, "unresolved", "removed RPC → unchanged client unresolved");
+
+    // Historical A immutable.
+    let grpc_a_again: Vec<_> = service_boundary::list_edges(db.connection(), &a.project_id, &a.run_id)
+        .unwrap()
+        .into_iter()
+        .filter(|e| e.category == "grpc")
+        .collect();
+    assert_eq!(grpc_a_again[0].resolution_state, "resolved", "A's history is immutable");
+}
+
+#[test]
 fn project_without_http_clients_records_unavailable_rest() {
     let dir = tempfile::tempdir().unwrap();
     fs::write(dir.path().join("README.md"), "# docs\n").unwrap();

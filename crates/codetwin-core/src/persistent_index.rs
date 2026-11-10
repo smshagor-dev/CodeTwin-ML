@@ -2504,6 +2504,8 @@ fn service_client_language(relative_path: &str) -> Option<&'static str> {
         "go" => Some("Go"),
         "rs" => Some("Rust"),
         "java" => Some("Java"),
+        // Protobuf service definitions (no native parser → read via inventory).
+        "proto" => Some("Protobuf"),
         _ => None,
     }
 }
@@ -2545,48 +2547,18 @@ fn load_server_routes(
 /// Record service-boundary (currently REST) relationships for this run, with the
 /// same explicit lifecycle as the FFI stage: `running` before analysis, terminal
 /// only on success, any failure recorded durably (never a silent or false state).
+/// Record service-boundary relationships (REST + gRPC) for this run. The shared,
+/// snapshot-validated source set is collected once; each category then runs
+/// independently with its own `running → terminal` lifecycle and per-category
+/// execution record, so an incomplete gRPC analysis is never reported completed
+/// merely because REST succeeded.
 fn record_service_boundary_edges(
     connection: &Connection,
     project: &ProjectRecord,
     run_id: &str,
     result: &IndexResult,
 ) -> Result<(), IndexServiceError> {
-    crate::service_boundary::record_run(
-        connection,
-        &project.id,
-        run_id,
-        crate::service_boundary::CATEGORY_REST,
-        crate::service_boundary::RUN_RUNNING,
-        0,
-        0,
-        0,
-        None,
-    )?;
-    let outcome = analyze_and_persist_rest(connection, project, run_id, result);
-    if let Err(error) = &outcome {
-        let _ = crate::service_boundary::record_run(
-            connection,
-            &project.id,
-            run_id,
-            crate::service_boundary::CATEGORY_REST,
-            crate::service_boundary::RUN_FAILED,
-            0,
-            0,
-            0,
-            Some(&error.to_string()),
-        );
-    }
-    outcome
-}
-
-fn analyze_and_persist_rest(
-    connection: &Connection,
-    project: &ProjectRecord,
-    run_id: &str,
-    result: &IndexResult,
-) -> Result<(), IndexServiceError> {
     let root = Path::new(&project.root_path);
-    // Client-call candidate files (indexed + unchanged + no-parser), classified.
     let mut candidates: Vec<(String, String)> = Vec::new();
     for indexed in &result.indexed_files {
         if let Some(language) = service_client_language(&indexed.relative_path) {
@@ -2604,26 +2576,8 @@ fn analyze_and_persist_rest(
         }
     }
 
-    if candidates.is_empty() {
-        return crate::service_boundary::record_run(
-            connection,
-            &project.id,
-            run_id,
-            crate::service_boundary::CATEGORY_REST,
-            crate::service_boundary::RUN_UNAVAILABLE,
-            0,
-            0,
-            0,
-            Some("no HTTP client source files in this snapshot"),
-        )
-        .map_err(Into::into);
-    }
-
-    // The run's server endpoints, resolved against the SAME snapshot.
-    let routes = load_server_routes(connection, &project.id, run_id)?;
-
-    // Validate each client file against the run-pinned inventory snapshot, exactly
-    // as the FFI stage does, so evidence never comes from a changed/unreadable file.
+    // Validate every candidate against the run-pinned inventory snapshot, so
+    // evidence never comes from a changed/unreadable file (→ partial).
     let pinned = load_inventory_hashes(connection, &project.id, run_id)?;
     let mut owned: Vec<(String, String, String, String)> = Vec::new();
     let mut skipped = 0u64;
@@ -2647,7 +2601,6 @@ fn analyze_and_persist_rest(
         };
         owned.push((path, language, content, hash));
     }
-
     let files: Vec<crate::service_boundary::SourceFile> = owned
         .iter()
         .map(|(path, language, content, hash)| crate::service_boundary::SourceFile {
@@ -2657,31 +2610,118 @@ fn analyze_and_persist_rest(
             content_hash: hash,
         })
         .collect();
-    let edges = crate::service_boundary::analyze_rest(&files, &routes);
+    let routes = load_server_routes(connection, &project.id, run_id)?;
 
-    let (state, reason) = if skipped > 0 {
-        (
-            crate::service_boundary::RUN_PARTIAL,
-            Some(format!(
-                "{skipped} client file(s) could not be validated against the pinned snapshot; \
-                 excluded from service-boundary evidence"
-            )),
-        )
-    } else {
-        (crate::service_boundary::RUN_COMPLETED, None)
-    };
-    crate::service_boundary::persist_with_record(
+    let is_rest =
+        |l: &str| matches!(l, "JavaScript" | "TypeScript" | "Python" | "Go" | "Rust" | "Java");
+    let is_grpc =
+        |l: &str| matches!(l, "Protobuf" | "JavaScript" | "TypeScript" | "Python" | "Go" | "Java");
+    let has_rest = owned.iter().any(|(_, l, _, _)| is_rest(l));
+    let has_grpc = owned.iter().any(|(_, l, _, _)| is_grpc(l));
+    let analyzed = owned.len() as u64;
+
+    let rest = run_service_category(
         connection,
         &project.id,
         run_id,
         crate::service_boundary::CATEGORY_REST,
-        &edges,
-        state,
-        owned.len() as u64,
+        has_rest,
         skipped,
-        reason.as_deref(),
-    )
-    .map_err(Into::into)
+        analyzed,
+        || crate::service_boundary::analyze_rest(&files, &routes),
+    );
+    let grpc = run_service_category(
+        connection,
+        &project.id,
+        run_id,
+        crate::service_boundary::CATEGORY_GRPC,
+        has_grpc,
+        skipped,
+        analyzed,
+        || crate::service_boundary::analyze_grpc(&files),
+    );
+    rest.and(grpc)
+}
+
+/// Run one service-boundary category with the standard lifecycle: publish
+/// `running`, then either record `unavailable` (no relevant files), persist the
+/// edge set atomically with its terminal state, or (on any failure) record
+/// `failed` — so each category's outcome is honest and independent of the others.
+#[allow(clippy::too_many_arguments)]
+fn run_service_category(
+    connection: &Connection,
+    project_id: &str,
+    run_id: &str,
+    category: &str,
+    available: bool,
+    skipped: u64,
+    analyzed: u64,
+    analyze: impl FnOnce() -> Vec<crate::service_boundary::ServiceEdge>,
+) -> Result<(), IndexServiceError> {
+    crate::service_boundary::record_run(
+        connection,
+        project_id,
+        run_id,
+        category,
+        crate::service_boundary::RUN_RUNNING,
+        0,
+        0,
+        0,
+        None,
+    )?;
+    let res = (|| -> Result<(), IndexServiceError> {
+        if !available {
+            return crate::service_boundary::record_run(
+                connection,
+                project_id,
+                run_id,
+                category,
+                crate::service_boundary::RUN_UNAVAILABLE,
+                0,
+                0,
+                0,
+                Some("no source files for this category in this snapshot"),
+            )
+            .map_err(Into::into);
+        }
+        let edges = analyze();
+        let (state, reason) = if skipped > 0 {
+            (
+                crate::service_boundary::RUN_PARTIAL,
+                Some(format!(
+                    "{skipped} file(s) could not be validated against the pinned snapshot; excluded"
+                )),
+            )
+        } else {
+            (crate::service_boundary::RUN_COMPLETED, None)
+        };
+        crate::service_boundary::persist_with_record(
+            connection,
+            project_id,
+            run_id,
+            category,
+            &edges,
+            state,
+            analyzed,
+            skipped,
+            reason.as_deref(),
+        )
+        .map_err(Into::into)
+    })();
+    if let Err(error) = &res {
+        let _ = crate::service_boundary::record_run(
+            connection,
+            project_id,
+            run_id,
+            category,
+            crate::service_boundary::RUN_FAILED,
+            0,
+            0,
+            0,
+            Some(&error.to_string()),
+        );
+    }
+    res
 }
 
 /// Record this index run's route snapshot: the exact set of currently-active
