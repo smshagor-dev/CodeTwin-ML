@@ -948,12 +948,491 @@ fn collect_java_native_methods(files: &[SourceFile]) -> Vec<JavaNativeMethod> {
     methods
 }
 
+/// The module name of this metadata file if it is a Node native-build input we
+/// read (as bounded metadata, never parsed as source): `binding.gyp` or
+/// `package.json`.
+fn node_metadata_basename(relative_path: &str) -> Option<&'static str> {
+    match std::path::Path::new(relative_path)
+        .file_name()
+        .and_then(|n| n.to_str())
+    {
+        Some("binding.gyp") => Some("binding.gyp"),
+        Some("package.json") => Some("package.json"),
+        _ => None,
+    }
+}
+
+/// Blank the INTERIOR of single/double-quoted JS/TS string literals (keeping the
+/// quotes), preserving length and newlines — so a `require(...)` written inside a
+/// string literal is not mistaken for a real call. Template literals (backticks)
+/// are left intact so runtime-constructed `require(\`…\`)` paths remain visible
+/// (and are classified as dynamic). Applied to already comment-blanked text.
+fn blank_js_strings(content: &str) -> String {
+    let chars: Vec<char> = content.chars().collect();
+    let mut out = String::with_capacity(content.len());
+    let mut i = 0usize;
+    #[derive(PartialEq)]
+    enum S {
+        Normal,
+        Single,
+        Double,
+    }
+    let mut state = S::Normal;
+    while i < chars.len() {
+        let c = chars[i];
+        match state {
+            S::Normal => {
+                match c {
+                    '\'' => state = S::Single,
+                    '"' => state = S::Double,
+                    _ => {}
+                }
+                out.push(c);
+            }
+            S::Single | S::Double => {
+                let closer = if state == S::Single { '\'' } else { '"' };
+                if c == '\\' {
+                    out.push(' ');
+                    if i + 1 < chars.len() {
+                        out.push(if chars[i + 1] == '\n' { '\n' } else { ' ' });
+                        i += 2;
+                        continue;
+                    }
+                } else if c == closer {
+                    state = S::Normal;
+                    out.push(c);
+                } else {
+                    out.push(if c == '\n' { '\n' } else { ' ' });
+                }
+            }
+        }
+        i += 1;
+    }
+    out
+}
+
+/// A JavaScript/TypeScript native-addon load site.
+#[derive(Debug, Clone)]
+struct NodeLoad {
+    relative_path: String,
+    content_hash: String,
+    line: i64,
+    /// The addon/module name, when statically determinable (`None` if dynamic or
+    /// a bare loader with no determinable name).
+    addon: Option<String>,
+    /// A locally-referenced artifact (a relative/absolute `.node` path or a
+    /// `bindings`/`node-gyp-build` loader) vs. a bare external specifier.
+    local: bool,
+    /// The addon path/argument was runtime-constructed (template with `${…}`).
+    dynamic: bool,
+    mechanism: &'static str,
+}
+
+/// A native N-API module registration found in C/C++.
+#[derive(Debug, Clone)]
+struct NodeReg {
+    module_name: String,
+    init_fn: Option<String>,
+    relative_path: String,
+    language: String,
+}
+
+/// Phase 3 (new prompt): Node.js ↔ native addons. Detects JS/TS native-addon
+/// load sites (`require('….node')`, `require('bindings')('addon')`,
+/// `require('node-gyp-build')(...)`, ESM `import … from '….node'`, and
+/// runtime-constructed template paths) and resolves them against in-project
+/// native evidence: C/C++ N-API module registrations (`NODE_API_MODULE` /
+/// `NAPI_MODULE` / `NODE_MODULE`) and `binding.gyp` build targets. `.node` files
+/// are binary artifacts and are never parsed; `binding.gyp`/`package.json` are
+/// read as bounded metadata. Resolution is evidence-based and never fabricated.
+pub fn analyze_node_native(files: &[SourceFile]) -> Vec<CrossLanguageEdge> {
+    let loads = collect_node_loads(files);
+    if loads.is_empty() {
+        return Vec::new();
+    }
+    let regs = collect_node_registrations(files);
+    let gyp_targets = collect_binding_gyp_targets(files);
+    let package_name = read_package_json_name(files);
+
+    let mut edges = Vec::new();
+    for load in &loads {
+        // Resolve the addon name: node-gyp-build with no explicit name falls back
+        // to package.json "name" or a single binding.gyp target.
+        let addon = load.addon.clone().or_else(|| {
+            if load.mechanism == "node_gyp_build" {
+                package_name
+                    .clone()
+                    .or_else(|| (gyp_targets.len() == 1).then(|| gyp_targets.keys().next().unwrap().clone()))
+            } else {
+                None
+            }
+        });
+
+        let (state, detail, confidence, target): (
+            &str,
+            Option<String>,
+            f64,
+            Option<(String, String, Option<String>)>,
+        ) = resolve_node_load(load, addon.as_deref(), &regs, &gyp_targets);
+
+        let (target_path, target_lang, target_symbol) = match (state, target) {
+            // Targets are only attached for states backed by real in-project
+            // evidence — never invented for unresolved/ambiguous/unsupported.
+            (STATE_RESOLVED | STATE_CANDIDATE, Some((path, lang, sym))) => {
+                (Some(path), Some(lang), sym)
+            }
+            _ => (None, None, None),
+        };
+        edges.push(CrossLanguageEdge {
+            source_relative_path: load.relative_path.clone(),
+            source_language: "JavaScript".to_string(),
+            source_symbol: addon.clone().or_else(|| Some(load.mechanism.to_string())),
+            source_start_line: Some(load.line),
+            source_content_hash: load.content_hash.clone(),
+            target_relative_path: target_path,
+            target_language: target_lang,
+            target_symbol,
+            boundary_type: "node_native".to_string(),
+            trust_boundary: "managed_to_native".to_string(),
+            resolution_state: state.to_string(),
+            resolution_detail: detail,
+            confidence,
+            evidence: format!(
+                "Node native addon load via {} ({})",
+                load.mechanism,
+                addon.as_deref().unwrap_or("runtime-determined")
+            ),
+        });
+    }
+
+    edges.sort_by(|a, b| {
+        (&a.source_relative_path, a.source_start_line, &a.source_symbol).cmp(&(
+            &b.source_relative_path,
+            b.source_start_line,
+            &b.source_symbol,
+        ))
+    });
+    edges
+}
+
+/// Resolve one Node load site against native registrations and binding.gyp.
+fn resolve_node_load(
+    load: &NodeLoad,
+    addon: Option<&str>,
+    regs: &[NodeReg],
+    gyp_targets: &BTreeMap<String, Vec<String>>,
+) -> (&'static str, Option<String>, f64, Option<(String, String, Option<String>)>) {
+    if load.dynamic {
+        return (
+            STATE_CANDIDATE,
+            Some("runtime-constructed native addon path; target resolved at runtime".to_string()),
+            0.3,
+            None,
+        );
+    }
+    let Some(name) = addon else {
+        return (
+            STATE_CANDIDATE,
+            Some("native addon loader with no statically determinable module name".to_string()),
+            0.3,
+            None,
+        );
+    };
+
+    // Primary evidence: a native module registration whose name matches the addon.
+    let named: Vec<&NodeReg> = regs.iter().filter(|r| r.module_name == name).collect();
+    match named.len() {
+        1 => {
+            let r = named[0];
+            return (
+                STATE_RESOLVED,
+                None,
+                0.8,
+                Some((r.relative_path.clone(), r.language.clone(), r.init_fn.clone())),
+            );
+        }
+        n if n > 1 => {
+            return (
+                STATE_AMBIGUOUS,
+                Some(format!("{n} in-project native module registrations named `{name}`")),
+                0.4,
+                None,
+            );
+        }
+        _ => {}
+    }
+
+    // Secondary evidence: a binding.gyp target with that name, resolved to its
+    // in-project source(s) and any registration therein.
+    if let Some(sources) = gyp_targets.get(name) {
+        let regs_in_sources: Vec<&NodeReg> = regs
+            .iter()
+            .filter(|r| sources.iter().any(|s| s.ends_with(&r.relative_path) || r.relative_path.ends_with(s.as_str())))
+            .collect();
+        return match regs_in_sources.len() {
+            1 => (
+                STATE_RESOLVED,
+                Some(format!("binding.gyp target `{name}` → registering source")),
+                0.7,
+                Some((
+                    regs_in_sources[0].relative_path.clone(),
+                    regs_in_sources[0].language.clone(),
+                    regs_in_sources[0].init_fn.clone(),
+                )),
+            ),
+            n if n > 1 => (
+                STATE_AMBIGUOUS,
+                Some(format!("binding.gyp target `{name}` has {n} registering sources")),
+                0.4,
+                None,
+            ),
+            _ => (
+                STATE_CANDIDATE,
+                Some(format!(
+                    "binding.gyp target `{name}` found, but no N-API registration detected in its sources"
+                )),
+                0.4,
+                None,
+            ),
+        };
+    }
+
+    // A single build-named registration (`NODE_GYP_MODULE_NAME`) in a local load:
+    // very likely the addon, but the name is build-provided and unconfirmed.
+    let build_named: Vec<&NodeReg> =
+        regs.iter().filter(|r| r.module_name == "NODE_GYP_MODULE_NAME").collect();
+    if load.local && build_named.len() == 1 {
+        let r = build_named[0];
+        return (
+            STATE_CANDIDATE,
+            Some(format!(
+                "one native registration found; its module name is build-provided (NODE_GYP_MODULE_NAME), \
+                 not confirmed to equal `{name}`"
+            )),
+            0.4,
+            Some((r.relative_path.clone(), r.language.clone(), r.init_fn.clone())),
+        );
+    }
+
+    if load.local {
+        (
+            STATE_UNRESOLVED,
+            Some(format!(
+                "no in-project N-API registration or binding.gyp target for local addon `{name}`"
+            )),
+            0.0,
+            None,
+        )
+    } else {
+        (
+            STATE_UNRESOLVED,
+            Some(format!(
+                "external native dependency `{name}`; its native implementation is not in the project"
+            )),
+            0.0,
+            None,
+        )
+    }
+}
+
+/// Detect JS/TS native-addon load sites. String interiors are blanked for
+/// detection so a `require(...)` written inside a string is ignored, while the
+/// path argument is read from the comment-blanked (strings-preserved) text.
+fn collect_node_loads(files: &[SourceFile]) -> Vec<NodeLoad> {
+    let require_arg =
+        Regex::new(r#"\brequire\s*\(\s*['"](?P<a>[^'"]*)['"]\s*\)"#).expect("require regex");
+    let bindings =
+        Regex::new(r#"\brequire\s*\(\s*['"]bindings['"]\s*\)\s*\(\s*['"](?P<n>[^'"]+)['"]"#)
+            .expect("bindings regex");
+    let node_gyp_build =
+        Regex::new(r#"\brequire\s*\(\s*['"]node-gyp-build['"]\s*\)"#).expect("ngb regex");
+    let import_node =
+        Regex::new(r#"\bimport\b[^;]*?\bfrom\s*['"](?P<p>[^'"]*\.node)['"]"#).expect("import regex");
+    let require_tpl = Regex::new(r"\brequire\s*\(\s*`(?P<p>[^`]*)`").expect("tpl regex");
+
+    let is_code = |code: &str, start: usize, kw: &str| code[start..].starts_with(kw);
+    let stem = |path: &str| -> String {
+        std::path::Path::new(path)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or(path)
+            .to_string()
+    };
+    let is_local = |p: &str| p.starts_with('.') || p.starts_with('/');
+
+    let mut loads = Vec::new();
+    for file in files
+        .iter()
+        .filter(|f| matches!(f.language, "JavaScript" | "TypeScript"))
+    {
+        let cb = blank_comments(file.content, "JavaScript");
+        let code = blank_js_strings(&cb);
+        let mut push = |line: i64, addon: Option<String>, local: bool, dynamic: bool, mech: &'static str, seen: &mut Vec<(i64, &'static str)>| {
+            if seen.contains(&(line, mech)) {
+                return;
+            }
+            seen.push((line, mech));
+            loads.push(NodeLoad {
+                relative_path: file.relative_path.to_string(),
+                content_hash: file.content_hash.to_string(),
+                line,
+                addon,
+                local,
+                dynamic,
+                mechanism: mech,
+            });
+        };
+        let mut seen: Vec<(i64, &'static str)> = Vec::new();
+
+        // bindings('addon') — check before the generic require('bindings').
+        for caps in bindings.captures_iter(&cb) {
+            let s = caps.get(0).unwrap().start();
+            if !is_code(&code, s, "require") {
+                continue;
+            }
+            let name = caps["n"].trim_end_matches(".node").to_string();
+            push(line_of(&cb, s), Some(name), true, false, "bindings", &mut seen);
+        }
+        // node-gyp-build() — name determined later from package.json / single target.
+        for m in node_gyp_build.find_iter(&cb) {
+            if !is_code(&code, m.start(), "require") {
+                continue;
+            }
+            push(line_of(&cb, m.start()), None, true, false, "node_gyp_build", &mut seen);
+        }
+        // Template-literal require(`…`) — dynamic if it interpolates.
+        for caps in require_tpl.captures_iter(&cb) {
+            let s = caps.get(0).unwrap().start();
+            if !is_code(&code, s, "require") {
+                continue;
+            }
+            let p = &caps["p"];
+            if !p.contains(".node") && !p.contains("build/Release") && !p.contains("build\\Release") {
+                continue;
+            }
+            let dynamic = p.contains("${");
+            let addon = (!dynamic).then(|| stem(p));
+            push(line_of(&cb, s), addon, true, dynamic, "require_template", &mut seen);
+        }
+        // require('…') string argument.
+        for caps in require_arg.captures_iter(&cb) {
+            let s = caps.get(0).unwrap().start();
+            if !is_code(&code, s, "require") {
+                continue;
+            }
+            let arg = caps["a"].to_string();
+            if arg == "bindings" || arg == "node-gyp-build" {
+                continue; // handled above
+            }
+            if arg.ends_with(".node") {
+                push(line_of(&cb, s), Some(stem(&arg)), is_local(&arg), false, "require_node", &mut seen);
+            }
+            // Other bare requires are not treated as native loads (no evidence).
+        }
+        // ESM import … from '….node'.
+        for caps in import_node.captures_iter(&cb) {
+            let s = caps.get(0).unwrap().start();
+            if !is_code(&code, s, "import") {
+                continue;
+            }
+            let p = caps["p"].to_string();
+            push(line_of(&cb, s), Some(stem(&p)), is_local(&p), false, "esm_import_node", &mut seen);
+        }
+    }
+    loads
+}
+
+/// Collect C/C++ N-API module registrations (name + init fn).
+fn collect_node_registrations(files: &[SourceFile]) -> Vec<NodeReg> {
+    let module = Regex::new(
+        r"\b(?:NODE_API_MODULE|NAPI_MODULE|NODE_MODULE)\s*\(\s*(?P<name>[A-Za-z_][A-Za-z0-9_]*)\s*,\s*(?P<init>[A-Za-z_][A-Za-z0-9_]*)",
+    )
+    .expect("node module regex");
+    let mut regs = Vec::new();
+    for file in files.iter().filter(|f| is_c_like(f.language)) {
+        let content = blank_comments(file.content, file.language);
+        for caps in module.captures_iter(&content) {
+            regs.push(NodeReg {
+                module_name: caps["name"].to_string(),
+                init_fn: Some(caps["init"].to_string()),
+                relative_path: file.relative_path.to_string(),
+                language: file.language.to_string(),
+            });
+        }
+    }
+    regs
+}
+
+/// Parse `binding.gyp` build targets → their declared source files. Lenient
+/// (gyp is JSON-ish): target names and the string entries of the following
+/// `sources` array. Bounded by the already-bounded file set.
+fn collect_binding_gyp_targets(files: &[SourceFile]) -> BTreeMap<String, Vec<String>> {
+    let target = Regex::new(r#""target_name"\s*:\s*"(?P<t>[^"]+)""#).expect("gyp target");
+    let sources = Regex::new(r#""sources"\s*:\s*\[(?P<body>[^\]]*)\]"#).expect("gyp sources");
+    let src_str = Regex::new(r#""(?P<s>[^"]+)""#).expect("gyp src str");
+    let mut map: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for file in files
+        .iter()
+        .filter(|f| node_metadata_basename(f.relative_path) == Some("binding.gyp"))
+    {
+        // target name positions and sources-block positions, associated by order.
+        let targets: Vec<(usize, String)> = target
+            .captures_iter(file.content)
+            .map(|c| (c.get(0).unwrap().start(), c["t"].to_string()))
+            .collect();
+        let source_blocks: Vec<(usize, Vec<String>)> = sources
+            .captures_iter(file.content)
+            .map(|c| {
+                let start = c.get(0).unwrap().start();
+                let list = src_str
+                    .captures_iter(&c["body"])
+                    .map(|s| s["s"].to_string())
+                    .collect();
+                (start, list)
+            })
+            .collect();
+        for (ti, (toff, tname)) in targets.iter().enumerate() {
+            // Associate with the nearest following sources block before the next target.
+            let next_target = targets.get(ti + 1).map(|(o, _)| *o).unwrap_or(usize::MAX);
+            let srcs = source_blocks
+                .iter()
+                .find(|(soff, _)| *soff > *toff && *soff < next_target)
+                .map(|(_, v)| v.clone())
+                .unwrap_or_default();
+            map.entry(tname.clone()).or_default().extend(srcs);
+        }
+    }
+    map
+}
+
+/// Read the `"name"` field from `package.json` (bounded, validated JSON).
+fn read_package_json_name(files: &[SourceFile]) -> Option<String> {
+    const MAX: usize = 512 * 1024;
+    for file in files
+        .iter()
+        .filter(|f| node_metadata_basename(f.relative_path) == Some("package.json"))
+    {
+        if file.content.len() > MAX {
+            continue;
+        }
+        if let Ok(serde_json::Value::Object(map)) =
+            serde_json::from_str::<serde_json::Value>(file.content)
+        {
+            if let Some(serde_json::Value::String(name)) = map.get("name") {
+                return Some(name.clone());
+            }
+        }
+    }
+    None
+}
+
 /// Run every cross-language adapter over the corpus and return all edges.
 pub fn analyze(files: &[SourceFile]) -> Vec<CrossLanguageEdge> {
     let mut edges = analyze_rust_c_ffi(files);
     edges.extend(analyze_python_native(files));
     edges.extend(analyze_go_cgo(files));
     edges.extend(analyze_java_jni(files));
+    edges.extend(analyze_node_native(files));
     edges
 }
 
@@ -1846,5 +2325,114 @@ JNIEXPORT void JNICALL Java_p_Outer_top(void* e, void* o) {}
             .query_row("SELECT analyzer_version FROM ffi_analysis_runs WHERE run_id='r'", [], |r| r.get(0))
             .unwrap();
         assert_eq!(stage_version, "ffi-stage-v2");
+    }
+
+    // ---- Node.js ↔ native (phase 3) ----
+
+    const GREETER_C: &str =
+        "#include <node_api.h>\nnapi_value Init(napi_env e, napi_value ex){ return ex; }\nNODE_API_MODULE(greeter, Init)\n";
+
+    #[test]
+    fn node_local_dotnode_require_resolves_to_matching_registration() {
+        let js = "const addon = require('./build/Release/greeter.node');\n";
+        let edges = analyze_node_native(&[file("index.js", "JavaScript", js), file("greeter.c", "C", GREETER_C)]);
+        assert_eq!(edges.len(), 1);
+        let e = &edges[0];
+        assert_eq!(e.resolution_state, STATE_RESOLVED);
+        assert_eq!(e.boundary_type, "node_native");
+        assert_eq!(e.source_symbol.as_deref(), Some("greeter"));
+        assert_eq!(e.target_relative_path.as_deref(), Some("greeter.c"));
+        assert_eq!(e.target_symbol.as_deref(), Some("Init"));
+        // Structural boundary only — never a confirmed vulnerability.
+        assert!(e.confidence < 1.0);
+    }
+
+    #[test]
+    fn node_bindings_loader_resolves_local_addon() {
+        let js = "const greeter = require('bindings')('greeter');\n";
+        let edges = analyze_node_native(&[file("app.js", "JavaScript", js), file("greeter.c", "C", GREETER_C)]);
+        assert_eq!(edges.len(), 1, "require('bindings') is not double-counted as a plain require");
+        assert_eq!(edges[0].resolution_state, STATE_RESOLVED);
+        assert_eq!(edges[0].target_relative_path.as_deref(), Some("greeter.c"));
+    }
+
+    #[test]
+    fn node_addon_with_multiple_exports_still_resolves_to_the_module() {
+        let c = "#include <node_api.h>\nnapi_value Init(napi_env e, napi_value ex){\n  napi_define_properties(e, ex, 2, 0);\n  return ex;\n}\nNODE_API_MODULE(mathy, Init)\n";
+        let js = "const m = require('./mathy.node');\n";
+        let edges = analyze_node_native(&[file("m.js", "JavaScript", js), file("mathy.c", "C", c)]);
+        assert_eq!(edges[0].resolution_state, STATE_RESOLVED);
+        assert_eq!(edges[0].target_symbol.as_deref(), Some("Init"));
+    }
+
+    #[test]
+    fn node_external_dependency_without_local_source_is_unresolved() {
+        let js = "const db = require('leveldown/build/Release/leveldown.node');\n";
+        let edges = analyze_node_native(&[file("db.js", "JavaScript", js)]);
+        assert_eq!(edges[0].resolution_state, STATE_UNRESOLVED);
+        assert!(edges[0].target_symbol.is_none(), "no invented target for an external dep");
+        assert!(edges[0].resolution_detail.as_deref().unwrap().contains("external"));
+    }
+
+    #[test]
+    fn node_dynamically_constructed_path_is_a_candidate() {
+        let js = "const name = 'greeter';\nconst a = require(`./build/Release/${name}.node`);\n";
+        let edges = analyze_node_native(&[file("dyn.js", "JavaScript", js), file("greeter.c", "C", GREETER_C)]);
+        assert_eq!(edges.len(), 1);
+        assert_eq!(edges[0].resolution_state, STATE_CANDIDATE, "runtime-constructed path is not resolved");
+        assert!(edges[0].target_symbol.is_none());
+        assert!(edges[0].resolution_detail.as_deref().unwrap().contains("runtime"));
+    }
+
+    #[test]
+    fn node_ambiguous_when_multiple_registrations_share_a_name() {
+        let c1 = "#include <node_api.h>\nnapi_value A(napi_env e, napi_value ex){return ex;}\nNODE_API_MODULE(greeter, A)\n";
+        let c2 = "#include <node_api.h>\nnapi_value B(napi_env e, napi_value ex){return ex;}\nNODE_API_MODULE(greeter, B)\n";
+        let js = "const g = require('./greeter.node');\n";
+        let edges = analyze_node_native(&[
+            file("g.js", "JavaScript", js),
+            file("a.c", "C", c1),
+            file("b.c", "C", c2),
+        ]);
+        assert_eq!(edges[0].resolution_state, STATE_AMBIGUOUS);
+        assert!(edges[0].target_symbol.is_none());
+    }
+
+    #[test]
+    fn node_ignores_require_inside_comments_and_strings() {
+        let js = r#"
+// const fake = require('./fake.node');
+/* const also = require('./also.node'); */
+const s = "require('./instr.node')";
+const t = 'require("./instr2.node")';
+const real = require('./real.node');
+"#;
+        let c = "#include <node_api.h>\nnapi_value Init(napi_env e, napi_value ex){return ex;}\nNODE_API_MODULE(real, Init)\n";
+        let edges = analyze_node_native(&[file("i.js", "JavaScript", js), file("real.c", "C", c)]);
+        assert_eq!(edges.len(), 1, "only the real require is detected");
+        assert_eq!(edges[0].source_symbol.as_deref(), Some("real"));
+        assert_eq!(edges[0].resolution_state, STATE_RESOLVED);
+    }
+
+    #[test]
+    fn node_binding_gyp_target_resolves_to_its_registering_source() {
+        // Registration uses the build-provided macro name; binding.gyp maps the
+        // addon name to the source that registers it.
+        let c = "#include <node_api.h>\nnapi_value Init(napi_env e, napi_value ex){return ex;}\nNODE_API_MODULE(NODE_GYP_MODULE_NAME, Init)\n";
+        let gyp = "{\n  \"targets\": [\n    { \"target_name\": \"greeter\", \"sources\": [ \"src/greeter.c\" ] }\n  ]\n}\n";
+        let js = "const g = require('bindings')('greeter');\n";
+        let edges = analyze_node_native(&[
+            file("app.js", "JavaScript", js),
+            file("src/greeter.c", "C", c),
+            file("binding.gyp", "NodeBuildMeta", gyp),
+        ]);
+        assert_eq!(edges[0].resolution_state, STATE_RESOLVED, "gyp target → registering source");
+        assert_eq!(edges[0].target_relative_path.as_deref(), Some("src/greeter.c"));
+    }
+
+    #[test]
+    fn node_no_loads_means_no_edges() {
+        let js = "const x = 1; function f(){ return require; }\n";
+        assert!(analyze_node_native(&[file("plain.js", "JavaScript", js)]).is_empty());
     }
 }

@@ -2322,13 +2322,25 @@ fn analyze_and_persist_ffi(
     // this run's id, so a rescan produces a fresh, complete, non-stale set.
     let mut candidates: Vec<(String, String)> = Vec::new();
     for indexed in &result.indexed_files {
-        if ffi_language_name(&indexed.language).is_some() {
-            candidates.push((indexed.relative_path.clone(), indexed.language.clone()));
+        // Prefer the indexer's language; fall back to a path-based classification
+        // so Node build metadata (e.g. package.json indexed as JSON) is included.
+        let language = ffi_language_name(&indexed.language)
+            .map(str::to_string)
+            .or_else(|| ffi_language_for_path(&indexed.relative_path).map(str::to_string));
+        if let Some(language) = language {
+            candidates.push((indexed.relative_path.clone(), language));
         }
     }
     for path in &result.unchanged_files {
         if let Some(language) = ffi_language_for_path(path) {
             candidates.push((path.clone(), language.to_string()));
+        }
+    }
+    // Files with no native parser (e.g. binding.gyp) are still FFI-relevant
+    // metadata; include them, classified by path, so they are read + hash-pinned.
+    for entry in &result.inventoried_unparsed {
+        if let Some(language) = ffi_language_for_path(&entry.relative_path) {
+            candidates.push((entry.relative_path.clone(), language.to_string()));
         }
     }
 
@@ -2431,6 +2443,8 @@ fn ffi_language_name(language: &str) -> Option<&'static str> {
         "Python" => Some("Python"),
         "Go" => Some("Go"),
         "Java" => Some("Java"),
+        "JavaScript" => Some("JavaScript"),
+        "TypeScript" => Some("TypeScript"),
         _ => None,
     }
 }
@@ -2449,7 +2463,17 @@ fn ffi_language_for_path(relative_path: &str) -> Option<&'static str> {
         "py" => Some("Python"),
         "go" => Some("Go"),
         "java" => Some("Java"),
-        _ => None,
+        "js" | "mjs" | "cjs" | "jsx" => Some("JavaScript"),
+        "ts" | "mts" | "cts" | "tsx" => Some("TypeScript"),
+        _ => {
+            // Node native-build metadata is read as bounded metadata input (not
+            // parsed as source), classified by basename.
+            match Path::new(relative_path).file_name().and_then(|n| n.to_str()) {
+                Some("binding.gyp") => Some("NodeBuildMeta"),
+                Some("package.json") => Some("NodeBuildMeta"),
+                _ => None,
+            }
+        }
     }
 }
 
@@ -3646,15 +3670,58 @@ class UserController
     }
 
     #[test]
+    fn ffi_node_metadata_changed_since_snapshot_yields_partial() {
+        use crate::cross_language;
+        let repository = tempdir().expect("repository");
+        fs::create_dir_all(repository.path().join("src")).expect("src");
+        let js = "const a = require('./build/Release/secure.node');\n";
+        let c = "#include <node_api.h>\nnapi_value Init(napi_env e, napi_value ex){return ex;}\nNODE_API_MODULE(secure, Init)\n";
+        let gyp = "{ \"targets\": [ { \"target_name\": \"secure\", \"sources\": [ \"src/secure.c\" ] } ] }\n";
+        fs::write(repository.path().join("index.js"), js).expect("js");
+        fs::write(repository.path().join("src/secure.c"), c).expect("c");
+        fs::write(repository.path().join("binding.gyp"), gyp).expect("gyp");
+
+        let database = Database::open_in_memory().expect("database");
+        let conn = database.connection();
+        let project = seed_ffi_project(&database, repository.path());
+        pin_inventory(conn, "index.js", &crate::collaboration::sha256_hex(js.as_bytes()), "JavaScript");
+        pin_inventory(conn, "src/secure.c", &crate::collaboration::sha256_hex(c.as_bytes()), "C");
+        // binding.gyp is pinned to a STALE hash: it changed after the snapshot.
+        let stale = crate::collaboration::sha256_hex(b"{ \"targets\": [] } // old\n");
+        pin_inventory(conn, "binding.gyp", &stale, "NodeBuildMeta");
+
+        let result = source_indexer::IndexResult {
+            unchanged_files: vec!["index.js".to_string(), "src/secure.c".to_string()],
+            inventoried_unparsed: vec![source_indexer::SkippedFile {
+                relative_path: "binding.gyp".to_string(),
+                reason: "no native parser".to_string(),
+            }],
+            ..Default::default()
+        };
+        super::record_cross_language_edges(conn, &project, "r", &result).expect("ffi records");
+
+        // The changed metadata file is excluded → honest partial; the valid JS/C
+        // files still resolve the native boundary.
+        let run = cross_language::load_run(conn, "p", "r").expect("load").expect("run");
+        assert_eq!(run.state, cross_language::RUN_PARTIAL);
+        assert_eq!(run.files_skipped, 1, "the changed binding.gyp is excluded");
+        let edges = cross_language::list_edges(conn, "p", "r").expect("edges");
+        let node = edges.iter().find(|e| e.boundary_type == "node_native").expect("node edge");
+        assert_eq!(node.resolution_state, cross_language::STATE_RESOLVED);
+        assert_eq!(node.target_relative_path.as_deref(), Some("src/secure.c"));
+    }
+
+    #[test]
     fn ffi_is_unavailable_when_no_ffi_relevant_files() {
         use crate::cross_language;
         let repository = tempdir().expect("repository");
-        fs::write(repository.path().join("app.ts"), "export const x = 1;\n").expect("ts");
+        // A non-FFI file (JS/TS are now FFI-relevant for Node).
+        fs::write(repository.path().join("README.md"), "# docs\n").expect("md");
         let database = Database::open_in_memory().expect("database");
         let conn = database.connection();
         let project = seed_ffi_project(&database, repository.path());
         let result = source_indexer::IndexResult {
-            unchanged_files: vec!["app.ts".to_string()],
+            unchanged_files: vec!["README.md".to_string()],
             ..Default::default()
         };
         super::record_cross_language_edges(conn, &project, "r", &result).expect("ffi records");

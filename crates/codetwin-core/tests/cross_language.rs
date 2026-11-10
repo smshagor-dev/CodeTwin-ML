@@ -90,7 +90,9 @@ pub extern "C" fn rust_entry(x: i32) -> i32 { x + 1 }
 #[test]
 fn project_with_no_ffi_files_records_unavailable() {
     let dir = tempfile::tempdir().unwrap();
-    fs::write(dir.path().join("app.ts"), "export const x = 1;\n").unwrap();
+    // A file with no FFI-relevant language (JS/TS are now FFI-relevant for Node,
+    // so use a plain documentation file instead).
+    fs::write(dir.path().join("README.md"), "# docs\n\nnothing to analyze\n").unwrap();
     let db = Database::open_in_memory().unwrap();
     let run = ProjectIndexService::new(&db).index_project(dir.path()).unwrap();
     let ffi_run = cross_language::load_run(db.connection(), &run.project_id, &run.run_id)
@@ -206,4 +208,68 @@ class Crypto {
     assert_eq!(unresolved.resolution_state, "unresolved");
     assert!(unresolved.target_symbol.is_none());
     assert!(unresolved.target_relative_path.is_none());
+}
+
+#[test]
+fn real_scan_node_native_resolves_rescans_and_isolates() {
+    let dir = tempfile::tempdir().unwrap();
+    // JS caller (unchanged across both scans).
+    fs::write(
+        dir.path().join("index.js"),
+        "'use strict';\n// loads the native addon\nconst addon = require('./build/Release/secure.node');\nmodule.exports = addon;\n",
+    )
+    .unwrap();
+    // A native addon with a SECURE control and a realistic VULNERABLE function.
+    // The adapter establishes the structural boundary only — it must NOT declare
+    // the vulnerability confirmed.
+    let addon_with_registration = "#include <node_api.h>\n#include <stdlib.h>\n\
+        napi_value SafeAdd(napi_env e, napi_callback_info i){ return 0; }\n\
+        napi_value RunCmd(napi_env e, napi_callback_info i){ system(\"echo hi\"); return 0; }\n\
+        napi_value Init(napi_env e, napi_value ex){ return ex; }\n\
+        NODE_API_MODULE(secure, Init)\n";
+    fs::create_dir_all(dir.path().join("src")).unwrap();
+    fs::write(dir.path().join("src/secure.c"), addon_with_registration).unwrap();
+
+    let db = Database::open_in_memory().unwrap();
+    let service = ProjectIndexService::new(&db);
+    let a = service.index_project(dir.path()).unwrap();
+
+    let node_state = |pid: &str, rid: &str| -> Vec<(String, Option<String>)> {
+        cross_language::list_edges(db.connection(), pid, rid)
+            .unwrap()
+            .into_iter()
+            .filter(|e| e.boundary_type == "node_native")
+            .map(|e| (e.resolution_state, e.target_relative_path))
+            .collect()
+    };
+    let edges_a = node_state(&a.project_id, &a.run_id);
+    assert_eq!(edges_a.len(), 1, "one native-addon load edge");
+    assert_eq!(edges_a[0].0, "resolved");
+    assert_eq!(edges_a[0].1.as_deref(), Some("src/secure.c"));
+    // Structural boundary only — never a confirmed vulnerability.
+    let resolved_edge = cross_language::list_edges(db.connection(), &a.project_id, &a.run_id)
+        .unwrap()
+        .into_iter()
+        .find(|e| e.boundary_type == "node_native")
+        .unwrap();
+    assert!(resolved_edge.confidence < 1.0, "a resolved boundary is not a confirmed vulnerability");
+    assert_eq!(resolved_edge.trust_boundary, "managed_to_native");
+
+    // Scenario 8/9: the native export is removed; the JS caller is UNCHANGED.
+    // A full-snapshot rescan re-resolves the unchanged caller → unresolved.
+    fs::write(
+        dir.path().join("src/secure.c"),
+        "#include <node_api.h>\nnapi_value Other(napi_env e, napi_value ex){ return ex; }\n",
+    )
+    .unwrap();
+    let b = service.index_project(dir.path()).unwrap();
+    assert_ne!(a.run_id, b.run_id);
+    let edges_b = node_state(&b.project_id, &b.run_id);
+    assert_eq!(edges_b.len(), 1);
+    assert_eq!(edges_b[0].0, "unresolved", "removed native export → unchanged caller re-resolves to unresolved");
+    assert!(edges_b[0].1.is_none());
+
+    // Scenario 12: historical run A is immutable.
+    let edges_a_again = node_state(&a.project_id, &a.run_id);
+    assert_eq!(edges_a_again[0].0, "resolved", "A's history is unchanged by the rescan");
 }
