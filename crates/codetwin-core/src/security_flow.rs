@@ -97,6 +97,12 @@ struct Taint {
     /// needs the value interpolated into the query string; a value bound as a
     /// parameter is not an injection, so this distinguishes the two.
     string_built: bool,
+    /// When this taint originates from a function PARAMETER (not a real untrusted
+    /// source), the parameter's positional index. `None` for a real source
+    /// (`request.*`) or a value derived only from real sources. This is what lets
+    /// the interprocedural layer (Stage 5.4) attribute a reached sink / return to
+    /// the specific parameter that carried the value.
+    param_index: Option<usize>,
 }
 
 /// Replace Python `#` comment content with spaces (newlines kept). Strings are
@@ -394,43 +400,257 @@ fn make_flow(
     }
 }
 
-/// Analyze Python files for request→command-exec data flows.
+// ---- Python taint engine (shared by the intra-procedural analyzer and the
+//      Stage 5.4 interprocedural summary pass) ----
+
+/// Python source / sanitizer / assignment / return / identifier regexes.
+struct PyRegexes {
+    source: Regex,
+    sanitize: Regex,
+    assign: Regex,
+    ret: Regex,
+    word: Regex,
+}
+
+fn py_regexes() -> PyRegexes {
+    PyRegexes {
+        source: Regex::new(
+            r"^\s*(?P<var>[A-Za-z_]\w*)\s*=\s*request\s*\.\s*(?P<field>args|form|values|json|data|cookies|headers|files)\b",
+        )
+        .expect("source"),
+        sanitize: Regex::new(
+            r"^\s*(?P<var>[A-Za-z_]\w*)\s*=\s*(?P<san>shlex\.quote|pipes\.quote|int|shlex\.split)\s*\(\s*(?P<arg>[A-Za-z_]\w*)",
+        )
+        .expect("sanitize"),
+        assign: Regex::new(r"^\s*(?P<var>[A-Za-z_]\w*)\s*=\s*(?P<rhs>.+)$").expect("assign"),
+        ret: Regex::new(r"^\s*return\b(?P<expr>.*)$").expect("return"),
+        word: Regex::new(r"[A-Za-z_]\w*").expect("word"),
+    }
+}
+
+/// Python sink matchers as `(regex, sink_kind, cwe)`, os_command first. A single
+/// shared definition so the analyzer and the summary pass can never drift apart.
+/// Each regex captures the rest of the line after the sink's `(` into `arg` (a
+/// `[^)]*` class would truncate at the first `)`, dropping a tainted var after a
+/// nested call such as `shlex.quote(y) + x`).
+fn python_sink_specs() -> Vec<(Regex, &'static str, &'static str)> {
+    vec![
+        (
+            Regex::new(r"(?P<sink>os\.system|os\.popen|subprocess\.(?:call|run|Popen|check_output|check_call))\s*\(\s*(?P<arg>.*)$").expect("sink"),
+            "os_command",
+            "CWE-78",
+        ),
+        (
+            Regex::new(r"(?P<sink>\.execute|\.executemany|\.executescript|\.raw)\s*\(\s*(?P<arg>.*)$").expect("sql"),
+            "sql_query",
+            "CWE-89",
+        ),
+        (
+            Regex::new(r"(?P<sink>\beval|\bexec)\s*\(\s*(?P<arg>.*)$").expect("dyn"),
+            "dynamic_code",
+            "CWE-94",
+        ),
+        (
+            Regex::new(r"(?P<sink>pickle\.loads?|cPickle\.loads?|yaml\.load|marshal\.loads)\s*\(\s*(?P<arg>.*)$").expect("deser"),
+            "deserialization",
+            "CWE-502",
+        ),
+        (
+            Regex::new(r"(?P<sink>\bopen|os\.remove|os\.unlink|os\.rmdir|shutil\.rmtree|shutil\.copy|shutil\.move)\s*\(\s*(?P<arg>.*)$").expect("path"),
+            "filesystem",
+            "CWE-22",
+        ),
+    ]
+}
+
+/// Whether a matched os_command sink should be treated as a shell sink (true) or
+/// skipped as a safe argument vector (false). `os.system`/`os.popen` always
+/// invoke a shell; `subprocess.*` invokes a shell only with `shell=True`; a
+/// `subprocess` LIST argument without `shell=True` is an argument vector (no
+/// shell-metacharacter interpretation), so a tainted element there is not CWE-78.
+fn python_command_is_shell(line: &str, arg_blanked: &str, sink: &str) -> bool {
+    let is_os_shell = sink.starts_with("os.");
+    let has_shell_true = line.replace(' ', "").contains("shell=True");
+    let arg_is_vector = arg_blanked.trim_start().starts_with('[');
+    (is_os_shell || has_shell_true) || !arg_is_vector
+}
+
+/// Classify a tainted value reaching a sink: (sanitized, evidence, rung).
+fn classify_python_sink(
+    kind: &str,
+    taint: &Taint,
+    raw_arg: &str,
+    arg_blanked: &str,
+    var: &str,
+    line: &str,
+) -> (bool, Option<String>, i64) {
+    if kind == "os_command" {
+        // The sanitizer must wrap THIS tracked value to count, and a carried
+        // sanitizer only counts if it is applicable to a command sink.
+        let inline = sanitizer_wraps(arg_blanked, var);
+        let carried = taint.sanitized
+            && taint
+                .sanitizer
+                .as_deref()
+                .map(|s| sanitizer_applies(s, "os_command"))
+                .unwrap_or(false);
+        let sanitized = carried || inline.is_some();
+        (
+            sanitized,
+            inline.or_else(|| taint.sanitizer.clone()),
+            RUNG_VERIFIED_DATAFLOW,
+        )
+    } else {
+        non_command_sanitized(kind, taint, raw_arg, var, line)
+    }
+}
+
+/// A sink reached by a tracked tainted value during the engine pass.
+struct SinkEvent {
+    var: String,
+    taint: Taint,
+    kind: &'static str,
+    cwe: &'static str,
+    symbol: String,
+    line: i64,
+    sanitized: bool,
+    sanitizer_evidence: Option<String>,
+    rung: i64,
+}
+
+/// The shared intra-procedural Python taint pass over a set of line indices,
+/// starting from `seed` taints (empty for the direct analyzer; the parameters
+/// for a function summary) and also honoring in-body `request.*` sources.
+/// Returns the sinks reached by tracked values and the taints that reached a
+/// `return`. Each scope is isolated: callers pass one scope's indices and a
+/// fresh seed.
+fn run_python_taint(
+    lines: &[&str],
+    indices: &[usize],
+    seed: BTreeMap<String, Taint>,
+    sinks: &[(Regex, &'static str, &'static str)],
+    rx: &PyRegexes,
+) -> (Vec<SinkEvent>, Vec<Taint>) {
+    let mut tainted = seed;
+    let mut events = Vec::new();
+    let mut returns = Vec::new();
+    for &idx in indices {
+        let line = lines[idx];
+        let lineno = (idx + 1) as i64;
+
+        if let Some(caps) = rx.source.captures(line) {
+            tainted.insert(
+                caps["var"].to_string(),
+                Taint {
+                    source_kind: format!("http_request_{}", &caps["field"]),
+                    source_symbol: format!("request.{}", &caps["field"]),
+                    source_line: lineno,
+                    sanitized: false,
+                    sanitizer: None,
+                    string_built: false,
+                    param_index: None,
+                },
+            );
+            continue;
+        }
+        if let Some(caps) = rx.sanitize.captures(line) {
+            if let Some(src) = tainted.get(&caps["arg"]).cloned() {
+                tainted.insert(
+                    caps["var"].to_string(),
+                    Taint {
+                        sanitized: true,
+                        sanitizer: Some(caps["san"].to_string()),
+                        ..src
+                    },
+                );
+                continue;
+            }
+        }
+
+        // Sinks are checked before plain assignment so `x = os.system(t)` works.
+        for (re, kind, cwe) in sinks {
+            if let Some(caps) = re.captures(line) {
+                let raw_arg = caps["arg"].to_string();
+                let arg = blank_str_interiors(&raw_arg);
+                let sink_symbol = caps["sink"].trim_start_matches('.').to_string();
+                if *kind == "os_command" && !python_command_is_shell(line, &arg, &caps["sink"]) {
+                    continue;
+                }
+                for m in rx.word.find_iter(&arg) {
+                    if let Some(t) = tainted.get(m.as_str()).cloned() {
+                        let (sanitized, sanitizer_evidence, rung) =
+                            classify_python_sink(kind, &t, &raw_arg, &arg, m.as_str(), line);
+                        events.push(SinkEvent {
+                            var: m.as_str().to_string(),
+                            taint: t,
+                            kind,
+                            cwe,
+                            symbol: sink_symbol.clone(),
+                            line: lineno,
+                            sanitized,
+                            sanitizer_evidence,
+                            rung,
+                        });
+                        break;
+                    }
+                }
+            }
+        }
+
+        // A `return <expr>` referencing a tracked value records that value as
+        // flowing to the function's return (used by the summary pass).
+        if let Some(caps) = rx.ret.captures(line) {
+            let expr = blank_str_interiors(&caps["expr"]);
+            for m in rx.word.find_iter(&expr) {
+                if let Some(t) = tainted.get(m.as_str()) {
+                    returns.push(t.clone());
+                }
+            }
+        }
+
+        // Plain propagation. The LHS is tainted when the RHS references a tainted
+        // variable; it is UNTAINTED (reassigned to a clean value) when the RHS
+        // references none. References are read from a string-interior-blanked RHS
+        // so a tainted var NAME inside a string literal is not a false reference.
+        if let Some(caps) = rx.assign.captures(line) {
+            let rhs = &caps["rhs"];
+            let rhs_code = blank_str_interiors(rhs);
+            let refs: Vec<Taint> = rx
+                .word
+                .find_iter(&rhs_code)
+                .filter_map(|m| tainted.get(m.as_str()).cloned())
+                .collect();
+            let var = caps["var"].to_string();
+            if let Some(first) = refs.first().cloned() {
+                let all_sanitized = refs.iter().all(|t| t.sanitized);
+                let san = refs.iter().find_map(|t| t.sanitizer.clone());
+                let built = first.string_built
+                    || rhs.contains('+')
+                    || rhs.contains('%')
+                    || rhs.contains(".format")
+                    || rhs.contains("f\"")
+                    || rhs.contains("f'");
+                tainted.insert(
+                    var,
+                    Taint {
+                        sanitized: all_sanitized,
+                        sanitizer: san,
+                        string_built: built,
+                        ..first
+                    },
+                );
+            } else {
+                tainted.remove(&var);
+            }
+        }
+    }
+    (events, returns)
+}
+
+/// Analyze Python files for request→sink data flows (intra-procedural).
 pub fn analyze_python(files: &[SourceFile]) -> Vec<SecurityFlow> {
-    let source_re = Regex::new(
-        r"^\s*(?P<var>[A-Za-z_]\w*)\s*=\s*request\s*\.\s*(?P<field>args|form|values|json|data|cookies|headers|files)\b",
-    )
-    .expect("source");
-    let sanitize_re = Regex::new(
-        r"^\s*(?P<var>[A-Za-z_]\w*)\s*=\s*(?P<san>shlex\.quote|pipes\.quote|int|shlex\.split)\s*\(\s*(?P<arg>[A-Za-z_]\w*)",
-    )
-    .expect("sanitize");
-    let assign_re = Regex::new(r"^\s*(?P<var>[A-Za-z_]\w*)\s*=\s*(?P<rhs>.+)$").expect("assign");
-    // Capture the rest of the line after the sink's `(` (a `[^)]*` class would
-    // truncate at the first `)`, dropping a tainted var after a nested call such
-    // as `shlex.quote(y) + x`).
-    let sink_re = Regex::new(
-        r"(?P<sink>os\.system|os\.popen|subprocess\.(?:call|run|Popen|check_output|check_call))\s*\(\s*(?P<arg>.*)$",
-    )
-    .expect("sink");
-    let word = Regex::new(r"[A-Za-z_]\w*").expect("word");
-    let def_re = Regex::new(r"^(?P<indent>\s*)def\s+[A-Za-z_]\w*\s*\(").expect("def");
-    // Additional sinks (Stage 5.2). `sink` names the matched callee.
-    let sql_re = Regex::new(r"(?P<sink>\.execute|\.executemany|\.executescript|\.raw)\s*\(\s*(?P<arg>.*)$").expect("sql");
-    let dyn_re = Regex::new(r"(?P<sink>\beval|\bexec)\s*\(\s*(?P<arg>.*)$").expect("dyn");
-    let deser_re = Regex::new(
-        r"(?P<sink>pickle\.loads?|cPickle\.loads?|yaml\.load|marshal\.loads)\s*\(\s*(?P<arg>.*)$",
-    )
-    .expect("deser");
-    let path_re = Regex::new(
-        r"(?P<sink>\bopen|os\.remove|os\.unlink|os\.rmdir|shutil\.rmtree|shutil\.copy|shutil\.move)\s*\(\s*(?P<arg>.*)$",
-    )
-    .expect("path");
-    let extra_sinks: [(&Regex, &str, &str); 4] = [
-        (&sql_re, "sql_query", "CWE-89"),
-        (&dyn_re, "dynamic_code", "CWE-94"),
-        (&deser_re, "deserialization", "CWE-502"),
-        (&path_re, "filesystem", "CWE-22"),
-    ];
+    let rx = py_regexes();
+    let sinks = python_sink_specs();
 
     let mut flows = Vec::new();
     for file in files.iter().filter(|f| f.language == "Python") {
@@ -441,25 +661,10 @@ pub fn analyze_python(files: &[SourceFile]) -> Vec<SecurityFlow> {
         // (outside every function) is its own scope. A def's body never shares
         // taint with a sibling function — taint cannot leak between unrelated
         // functions.
-        let mut func_ranges: Vec<(usize, usize)> = Vec::new();
-        let mut i = 0;
-        while i < lines.len() {
-            if let Some(caps) = def_re.captures(lines[i]) {
-                let def_indent = caps["indent"].len();
-                let start = i + 1;
-                let mut end = lines.len();
-                for (j, l) in lines.iter().enumerate().skip(start) {
-                    if !l.trim().is_empty() && indent_width(l) <= def_indent {
-                        end = j;
-                        break;
-                    }
-                }
-                func_ranges.push((start, end));
-                i = end;
-            } else {
-                i += 1;
-            }
-        }
+        let func_ranges: Vec<(usize, usize)> = extract_python_functions(&lines)
+            .iter()
+            .map(|d| (d.body_start_idx, d.body_end_idx))
+            .collect();
         // Module scope = the lines no function body covers (no overlapping scope
         // that would re-process — and cross-contaminate — function bodies).
         let mut covered = vec![false; lines.len()];
@@ -473,172 +678,22 @@ pub fn analyze_python(files: &[SourceFile]) -> Vec<SecurityFlow> {
         scopes.push((0..lines.len()).filter(|idx| !covered[*idx]).collect());
 
         for scope in scopes {
-            let mut tainted: BTreeMap<String, Taint> = BTreeMap::new();
-            for idx in scope {
-                let line = lines[idx];
-                let lineno = (idx + 1) as i64;
-
-                if let Some(caps) = source_re.captures(line) {
-                    tainted.insert(
-                        caps["var"].to_string(),
-                        Taint {
-                            source_kind: format!("http_request_{}", &caps["field"]),
-                            source_symbol: format!("request.{}", &caps["field"]),
-                            source_line: lineno,
-                            sanitized: false,
-                            sanitizer: None,
-                            string_built: false,
-                        },
-                    );
-                    continue;
-                }
-                if let Some(caps) = sanitize_re.captures(line) {
-                    if let Some(src) = tainted.get(&caps["arg"]).cloned() {
-                        tainted.insert(
-                            caps["var"].to_string(),
-                            Taint {
-                                sanitized: true,
-                                sanitizer: Some(caps["san"].to_string()),
-                                ..src
-                            },
-                        );
-                        continue;
-                    }
-                }
-
-                // Sinks are checked before plain assignment so `x = os.system(t)` works.
-                if let Some(caps) = sink_re.captures(line) {
-                    let sink = caps["sink"].to_string();
-                    let arg = blank_str_interiors(&caps["arg"]);
-                    // Shell vs safe argument-vector execution: `os.system`/`os.popen`
-                    // always invoke a shell; `subprocess.*` invokes a shell only
-                    // with `shell=True`. A `subprocess` LIST argument without
-                    // `shell=True` is an argument vector (no shell metacharacter
-                    // interpretation) — a tainted element there is NOT command
-                    // injection, so it is not a CWE-78 flow.
-                    let is_os_shell = sink.starts_with("os.");
-                    let has_shell_true =
-                        line.replace(' ', "").contains("shell=True");
-                    let arg_is_vector = arg.trim_start().starts_with('[');
-                    let shell = is_os_shell || has_shell_true;
-                    if !shell && arg_is_vector {
-                        // Safe argument vector — no command-injection flow.
-                    } else {
-                        for m in word.find_iter(&arg) {
-                            if let Some(t) = tainted.get(m.as_str()) {
-                                // The sanitizer must wrap THIS tracked value to
-                                // count, and a carried sanitizer only counts if it
-                                // applies to a command sink (an SQL/path sanitizer
-                                // would not neutralize shell injection).
-                                let inline = sanitizer_wraps(&arg, m.as_str());
-                                let carried = t.sanitized
-                                    && t
-                                        .sanitizer
-                                        .as_deref()
-                                        .map(|s| sanitizer_applies(s, "os_command"))
-                                        .unwrap_or(false);
-                                let sanitized = carried || inline.is_some();
-                                let sanitizer_evidence = inline.or_else(|| t.sanitizer.clone());
-                                flows.push(SecurityFlow {
-                                source_relative_path: file.relative_path.to_string(),
-                                source_line: Some(t.source_line),
-                                source_kind: t.source_kind.clone(),
-                                source_symbol: Some(t.source_symbol.clone()),
-                                sink_relative_path: file.relative_path.to_string(),
-                                sink_line: Some(lineno),
-                                sink_kind: "os_command".to_string(),
-                                sink_symbol: Some(caps["sink"].to_string()),
-                                tainted_symbol: Some(m.as_str().to_string()),
-                                language: "Python".to_string(),
-                                source_content_hash: file.content_hash.to_string(),
-                                confidence_rung: RUNG_VERIFIED_DATAFLOW,
-                                sanitized,
-                                sanitizer_evidence,
-                                cwe: Some("CWE-78".to_string()),
-                                path_json: Some(format!(
-                                    "[{{\"source\":\"{}\",\"line\":{}}},{{\"sink\":\"{}\",\"line\":{}}}]",
-                                    t.source_symbol, t.source_line, &caps["sink"], lineno
-                                )),
-                                evidence: format!(
-                                    "{} value `{}` reaches {}() — tracked data flow",
-                                    t.source_symbol,
-                                    m.as_str(),
-                                    &caps["sink"]
-                                ),
-                                resolution_detail: Some(if sanitized {
-                                    "tainted value passes through a sanitizer before the sink (mitigated)"
-                                        .to_string()
-                                } else {
-                                    "unsanitized tainted value reaches an OS command sink".to_string()
-                                }),
-                            });
-                                break;
-                            }
-                        }
-                    }
-                }
-
-                // Additional sinks: SQL (CWE-89), dynamic code (CWE-94),
-                // deserialization (CWE-502), filesystem/path traversal (CWE-22).
-                // A tracked tainted var reaching the sink arg is a rung-4 flow;
-                // sink-specific sanitizers / parameterization mark it mitigated.
-                for (re, kind, cwe) in extra_sinks {
-                    if let Some(caps) = re.captures(line) {
-                        let raw_arg = caps["arg"].to_string();
-                        let arg = blank_str_interiors(&raw_arg);
-                        let sink_symbol = caps["sink"].trim_start_matches('.').to_string();
-                        for m in word.find_iter(&arg) {
-                            if let Some(t) = tainted.get(m.as_str()).cloned() {
-                                let (sanitized, evidence, rung) =
-                                    non_command_sanitized(kind, &t, &raw_arg, m.as_str(), line);
-                                flows.push(make_flow(
-                                    file, "Python", &t, m.as_str(), kind, &sink_symbol, cwe, lineno,
-                                    sanitized, evidence, rung,
-                                ));
-                                break;
-                            }
-                        }
-                    }
-                }
-
-                // Plain propagation. The LHS is tainted when the RHS references a
-                // tainted variable; it is UNTAINTED (reassigned to a clean value)
-                // when the RHS references none. Variable references are read from
-                // a string-interior-blanked RHS so a tainted var NAME appearing
-                // inside a string literal is not a false reference.
-                if let Some(caps) = assign_re.captures(line) {
-                    let rhs = &caps["rhs"];
-                    let rhs_code = blank_str_interiors(rhs);
-                    let refs: Vec<Taint> = word
-                        .find_iter(&rhs_code)
-                        .filter_map(|m| tainted.get(m.as_str()).cloned())
-                        .collect();
-                    let var = caps["var"].to_string();
-                    if let Some(first) = refs.first().cloned() {
-                        let all_sanitized = refs.iter().all(|t| t.sanitized);
-                        let san = refs.iter().find_map(|t| t.sanitizer.clone());
-                        // The value becomes a built string if the RHS interpolates
-                        // it (concatenation, f-string, %-format or .format).
-                        let built = first.string_built
-                            || rhs.contains('+')
-                            || rhs.contains('%')
-                            || rhs.contains(".format")
-                            || rhs.contains("f\"")
-                            || rhs.contains("f'");
-                        tainted.insert(
-                            var,
-                            Taint {
-                                sanitized: all_sanitized,
-                                sanitizer: san,
-                                string_built: built,
-                                ..first
-                            },
-                        );
-                    } else {
-                        // Reassigned to a value with no tainted input → taint clears.
-                        tainted.remove(&var);
-                    }
-                }
+            let (events, _returns) =
+                run_python_taint(&lines, &scope, BTreeMap::new(), &sinks, &rx);
+            for e in events {
+                flows.push(make_flow(
+                    file,
+                    "Python",
+                    &e.taint,
+                    &e.var,
+                    e.kind,
+                    &e.symbol,
+                    e.cwe,
+                    e.line,
+                    e.sanitized,
+                    e.sanitizer_evidence,
+                    e.rung,
+                ));
             }
         }
     }
@@ -652,6 +707,295 @@ pub fn analyze_python(files: &[SourceFile]) -> Vec<SecurityFlow> {
     });
     flows.dedup();
     flows
+}
+
+// ---- Stage 5.4: per-function taint summaries ----
+//
+// A summary records, for ONE function, how each positional parameter propagates:
+//   - `param_sinks`:   parameter index → a sink the value reaches (with the
+//                       sink kind / symbol / CWE / line and whether an applicable
+//                       sanitizer mitigated it on the way).
+//   - `param_returns`: parameter indices whose value flows into the function's
+//                       return expression.
+// These are the building blocks the interprocedural layer stitches via resolved
+// call edges: when a tainted argument is passed at a call site to a function
+// whose summary has `param_sinks` for that index, the source→call→sink path is a
+// real tracked flow; when the summary has `param_returns` for that index, the
+// call result carries the taint back to the caller.
+
+/// A function extracted from a source file, with its ordered parameter names and
+/// the 0-based body line range `[body_start_idx, body_end_idx)`. Internal to the
+/// summary machinery (the public output is [`FunctionSummary`]).
+struct FunctionDef {
+    name: String,
+    params: Vec<String>,
+    decl_line: i64,
+    body_start_idx: usize,
+    body_end_idx: usize,
+}
+
+/// A sink that a specific parameter's value reaches inside a function.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ParamSink {
+    pub param_index: usize,
+    pub param_name: String,
+    pub sink_kind: String,
+    pub sink_symbol: String,
+    pub cwe: String,
+    pub sink_line: i64,
+    /// Whether an applicable sanitizer mitigated the value before this sink.
+    pub sanitized: bool,
+    pub sanitizer_evidence: Option<String>,
+}
+
+/// A per-function taint summary (Stage 5.4). Pure analysis output — not persisted
+/// on its own; consumed by the interprocedural stitcher.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct FunctionSummary {
+    pub relative_path: String,
+    pub language: String,
+    pub function_name: String,
+    pub params: Vec<String>,
+    pub decl_line: i64,
+    pub param_sinks: Vec<ParamSink>,
+    pub param_returns: Vec<usize>,
+}
+
+/// Split a parameter / argument list at its TOP-LEVEL commas (outside strings,
+/// parens, brackets and braces), so a default value such as `f(a, b=g(1, 2))`
+/// yields two parameters, not three.
+fn split_top_level_commas(s: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut depth = 0i32;
+    let mut quote: Option<char> = None;
+    let mut cur = String::new();
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        match quote {
+            Some(q) => {
+                cur.push(c);
+                if c == '\\' {
+                    if let Some(n) = chars.next() {
+                        cur.push(n);
+                    }
+                } else if c == q {
+                    quote = None;
+                }
+            }
+            None => match c {
+                '\'' | '"' => {
+                    quote = Some(c);
+                    cur.push(c);
+                }
+                '(' | '[' | '{' => {
+                    depth += 1;
+                    cur.push(c);
+                }
+                ')' | ']' | '}' => {
+                    depth -= 1;
+                    cur.push(c);
+                }
+                ',' if depth == 0 => out.push(std::mem::take(&mut cur)),
+                _ => cur.push(c),
+            },
+        }
+    }
+    if !cur.trim().is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
+/// Extract the ordered parameter NAMES from a Python parameter list, stripping
+/// `*`/`**` markers, type annotations and defaults. A `/` or `*` positional
+/// marker yields no name (skipped). `*args`/`**kwargs` keep their identifier.
+fn parse_python_params(list: &str) -> Vec<String> {
+    split_top_level_commas(list)
+        .into_iter()
+        .filter_map(|seg| {
+            let seg = seg.trim().trim_start_matches('*').trim();
+            if seg.is_empty() || seg == "/" {
+                return None;
+            }
+            let name: String = seg
+                .chars()
+                .take_while(|c| c.is_alphanumeric() || *c == '_')
+                .collect();
+            if name.is_empty() {
+                None
+            } else {
+                Some(name)
+            }
+        })
+        .collect()
+}
+
+/// Parse a Python `def` signature starting at `def_idx`, following the parameter
+/// list across continuation lines until its matching close paren. Returns the
+/// parameter names and the 0-based index of the line holding the closing `)`.
+fn parse_python_signature(lines: &[&str], def_idx: usize) -> (Vec<String>, usize) {
+    let mut params_text = String::new();
+    let mut depth = 0i32;
+    let mut started = false;
+    for (idx, line) in lines.iter().enumerate().skip(def_idx) {
+        for ch in line.chars() {
+            match ch {
+                '(' => {
+                    depth += 1;
+                    started = true;
+                    if depth == 1 {
+                        continue;
+                    }
+                }
+                ')' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return (parse_python_params(&params_text), idx);
+                    }
+                }
+                _ => {}
+            }
+            if started {
+                params_text.push(ch);
+            }
+        }
+        // A newline inside the signature separates tokens.
+        params_text.push(' ');
+    }
+    (
+        parse_python_params(&params_text),
+        lines.len().saturating_sub(1),
+    )
+}
+
+/// Extract top-level and first-level Python functions (name, params, body range).
+/// A nested function is processed as part of its enclosing body (its range is not
+/// emitted separately) — the same scoping the intra-procedural analyzer uses.
+fn extract_python_functions(lines: &[&str]) -> Vec<FunctionDef> {
+    let def_re = Regex::new(r"^(?P<indent>\s*)def\s+(?P<name>[A-Za-z_]\w*)\s*\(").expect("def");
+    let mut defs = Vec::new();
+    let mut i = 0;
+    while i < lines.len() {
+        if let Some(caps) = def_re.captures(lines[i]) {
+            let def_indent = caps["indent"].len();
+            let name = caps["name"].to_string();
+            let (params, sig_end_idx) = parse_python_signature(lines, i);
+            let start = sig_end_idx + 1;
+            let mut end = lines.len();
+            for (j, l) in lines.iter().enumerate().skip(start) {
+                if !l.trim().is_empty() && indent_width(l) <= def_indent {
+                    end = j;
+                    break;
+                }
+            }
+            defs.push(FunctionDef {
+                name,
+                params,
+                decl_line: (i + 1) as i64,
+                body_start_idx: start,
+                body_end_idx: end,
+            });
+            i = end;
+        } else {
+            i += 1;
+        }
+    }
+    defs
+}
+
+/// Build a function summary from the sink/return events of a parameter-seeded
+/// taint pass. Shared by every language's summary entry point.
+fn summary_from_events(
+    relative_path: &str,
+    language: &str,
+    name: &str,
+    params: &[String],
+    decl_line: i64,
+    events: Vec<SinkEvent>,
+    returns: Vec<Taint>,
+) -> FunctionSummary {
+    let mut param_sinks: Vec<ParamSink> = events
+        .into_iter()
+        .filter_map(|e| {
+            e.taint.param_index.map(|pi| ParamSink {
+                param_index: pi,
+                param_name: params.get(pi).cloned().unwrap_or_default(),
+                sink_kind: e.kind.to_string(),
+                sink_symbol: e.symbol,
+                cwe: e.cwe.to_string(),
+                sink_line: e.line,
+                sanitized: e.sanitized,
+                sanitizer_evidence: e.sanitizer_evidence,
+            })
+        })
+        .collect();
+    param_sinks.sort_by(|a, b| {
+        (a.param_index, &a.sink_kind, a.sink_line, &a.sink_symbol).cmp(&(
+            b.param_index,
+            &b.sink_kind,
+            b.sink_line,
+            &b.sink_symbol,
+        ))
+    });
+    param_sinks.dedup();
+    let mut param_returns: Vec<usize> = returns.iter().filter_map(|t| t.param_index).collect();
+    param_returns.sort_unstable();
+    param_returns.dedup();
+    FunctionSummary {
+        relative_path: relative_path.to_string(),
+        language: language.to_string(),
+        function_name: name.to_string(),
+        params: params.to_vec(),
+        decl_line,
+        param_sinks,
+        param_returns,
+    }
+}
+
+/// Seed each parameter of a function as a distinct symbolic taint.
+fn seed_params(params: &[String], decl_line: i64) -> BTreeMap<String, Taint> {
+    let mut seed = BTreeMap::new();
+    for (i, p) in params.iter().enumerate() {
+        seed.insert(
+            p.clone(),
+            Taint {
+                source_kind: "param".to_string(),
+                source_symbol: p.clone(),
+                source_line: decl_line,
+                sanitized: false,
+                sanitizer: None,
+                string_built: false,
+                param_index: Some(i),
+            },
+        );
+    }
+    seed
+}
+
+/// Per-function taint summaries for Python (Stage 5.4).
+pub fn summarize_python(files: &[SourceFile]) -> Vec<FunctionSummary> {
+    let rx = py_regexes();
+    let sinks = python_sink_specs();
+    let mut summaries = Vec::new();
+    for file in files.iter().filter(|f| f.language == "Python") {
+        let blanked = blank_py_comments(file.content);
+        let lines: Vec<&str> = blanked.lines().collect();
+        for def in extract_python_functions(&lines) {
+            let indices: Vec<usize> = (def.body_start_idx..def.body_end_idx).collect();
+            let seed = seed_params(&def.params, def.decl_line);
+            let (events, returns) = run_python_taint(&lines, &indices, seed, &sinks, &rx);
+            summaries.push(summary_from_events(
+                file.relative_path,
+                "Python",
+                &def.name,
+                &def.params,
+                def.decl_line,
+                events,
+                returns,
+            ));
+        }
+    }
+    summaries
 }
 
 /// Byte ranges of JS/TS function bodies (named functions and arrow functions),
@@ -748,6 +1092,7 @@ fn analyze_brace_language(files: &[SourceFile], spec: &BraceLangSpec) -> Vec<Sec
                             sanitized: false,
                             sanitizer: None,
                             string_built: false,
+                            param_index: None,
                         },
                     );
                     continue;
@@ -1465,6 +1810,89 @@ mod tests {
         let precision = tp as f64 / (tp + fp) as f64;
         let recall = tp as f64 / (tp + fn_) as f64;
         assert!((precision - 1.0).abs() < 1e-9 && (recall - 1.0).abs() < 1e-9);
+    }
+
+    // ---- Stage 5.4: per-function taint summaries ----
+
+    #[test]
+    fn summary_records_parameter_reaching_a_command_sink() {
+        let py = "def run(cmd):\n    os.system(cmd)\n";
+        let summaries = summarize_python(&[file("a.py", py)]);
+        let s = summaries.iter().find(|s| s.function_name == "run").expect("run");
+        assert_eq!(s.params, vec!["cmd".to_string()]);
+        assert_eq!(s.param_sinks.len(), 1);
+        let ps = &s.param_sinks[0];
+        assert_eq!(ps.param_index, 0);
+        assert_eq!(ps.param_name, "cmd");
+        assert_eq!(ps.sink_kind, "os_command");
+        assert_eq!(ps.cwe, "CWE-78");
+        assert!(!ps.sanitized);
+    }
+
+    #[test]
+    fn summary_attributes_the_correct_positional_parameter() {
+        // Only the SECOND parameter reaches the sink.
+        let py = "def run(safe, danger):\n    os.system(danger)\n";
+        let summaries = summarize_python(&[file("a.py", py)]);
+        let s = &summaries[0];
+        assert_eq!(s.param_sinks.len(), 1);
+        assert_eq!(s.param_sinks[0].param_index, 1);
+        assert_eq!(s.param_sinks[0].param_name, "danger");
+    }
+
+    #[test]
+    fn summary_records_parameter_flowing_to_return() {
+        let py = "def tag(x):\n    y = 'v' + x\n    return y\n";
+        let summaries = summarize_python(&[file("a.py", py)]);
+        let s = &summaries[0];
+        assert_eq!(s.param_returns, vec![0]);
+        assert!(s.param_sinks.is_empty(), "no sink in this function");
+    }
+
+    #[test]
+    fn summary_marks_sanitized_parameter_as_mitigated() {
+        let py = "def run(cmd):\n    os.system(shlex.quote(cmd))\n";
+        let summaries = summarize_python(&[file("a.py", py)]);
+        let ps = &summaries[0].param_sinks[0];
+        assert!(ps.sanitized, "an applicable inline sanitizer mitigates the param flow");
+        assert_eq!(ps.sanitizer_evidence.as_deref(), Some("shlex.quote"));
+    }
+
+    #[test]
+    fn summary_has_no_param_flow_when_parameter_is_unused_or_cleared() {
+        let unused = "def run(cmd):\n    os.system('ls')\n";
+        assert!(summarize_python(&[file("a.py", unused)])[0].param_sinks.is_empty());
+        // Reassigned to a constant before the sink → taint cleared, no param flow.
+        let cleared = "def run(cmd):\n    cmd = 'ls'\n    os.system(cmd)\n";
+        let s = &summarize_python(&[file("a.py", cleared)])[0];
+        assert!(s.param_sinks.is_empty(), "reassignment to a clean value clears the param taint");
+    }
+
+    #[test]
+    fn summary_parameter_scopes_do_not_leak_between_functions() {
+        let py = "def a(cmd):\n    pass\ndef b():\n    os.system(cmd)\n";
+        let summaries = summarize_python(&[file("a.py", py)]);
+        let a = summaries.iter().find(|s| s.function_name == "a").expect("a");
+        let b = summaries.iter().find(|s| s.function_name == "b").expect("b");
+        assert!(a.param_sinks.is_empty(), "a's param `cmd` is never used");
+        assert!(b.param_sinks.is_empty(), "b has no params and cannot see a's `cmd`");
+    }
+
+    #[test]
+    fn summary_parses_multiline_signature_parameters() {
+        let py = "def run(\n    first,\n    second,\n):\n    os.system(second)\n";
+        let summaries = summarize_python(&[file("a.py", py)]);
+        let s = &summaries[0];
+        assert_eq!(s.params, vec!["first".to_string(), "second".to_string()]);
+        assert_eq!(s.param_sinks.len(), 1);
+        assert_eq!(s.param_sinks[0].param_index, 1, "the second param reaches the sink");
+    }
+
+    #[test]
+    fn summary_handles_annotations_defaults_and_varargs_in_params() {
+        let py = "def run(a: int, b = 5, *args, **kwargs):\n    pass\n";
+        let s = &summarize_python(&[file("a.py", py)])[0];
+        assert_eq!(s.params, vec!["a".to_string(), "b".to_string(), "args".to_string(), "kwargs".to_string()]);
     }
 
     #[test]
