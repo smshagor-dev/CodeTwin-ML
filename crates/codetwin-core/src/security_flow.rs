@@ -787,12 +787,18 @@ fn split_top_level_commas(s: &str) -> Vec<String> {
                     quote = Some(c);
                     cur.push(c);
                 }
-                '(' | '[' | '{' => {
+                '(' | '[' | '{' | '<' => {
+                    // `<` tracks a generic type's angle brackets (TS/Java) so a
+                    // comma inside `Map<String, Integer>` does not split a param.
                     depth += 1;
                     cur.push(c);
                 }
-                ')' | ']' | '}' => {
-                    depth -= 1;
+                ')' | ']' | '}' | '>' => {
+                    // A stray `>` (e.g. the `>` of a `=>` arrow) must not push
+                    // depth negative, so only decrement when inside a group.
+                    if depth > 0 {
+                        depth -= 1;
+                    }
                     cur.push(c);
                 }
                 ',' if depth == 0 => out.push(std::mem::take(&mut cur)),
@@ -1003,26 +1009,31 @@ pub fn summarize_python(files: &[SourceFile]) -> Vec<FunctionSummary> {
 /// taint scope. Class-method shorthand is not isolated (processed in the
 /// enclosing scope) — a known limitation.
 fn brace_scopes(struct_code: &str, header: &Regex) -> Vec<(usize, usize)> {
+    header
+        .find_iter(struct_code)
+        .map(|m| brace_body_range(struct_code, m.end() - 1))
+        .collect()
+}
+
+/// Given the byte offset of a `{`, return the body interior byte range
+/// `(open+1, close)` by brace-matching to the balancing `}` (end of string if
+/// unbalanced).
+fn brace_body_range(struct_code: &str, open: usize) -> (usize, usize) {
     let bytes = struct_code.as_bytes();
-    let mut ranges = Vec::new();
-    for m in header.find_iter(struct_code) {
-        let open = m.end() - 1; // the `{`
-        let mut depth = 0usize;
-        let mut close = struct_code.len();
-        for (idx, &b) in bytes[open..].iter().enumerate() {
-            if b == b'{' {
-                depth += 1;
-            } else if b == b'}' {
-                depth -= 1;
-                if depth == 0 {
-                    close = open + idx;
-                    break;
-                }
+    let mut depth = 0usize;
+    let mut close = struct_code.len();
+    for (idx, &b) in bytes[open..].iter().enumerate() {
+        if b == b'{' {
+            depth += 1;
+        } else if b == b'}' {
+            depth -= 1;
+            if depth == 0 {
+                close = open + idx;
+                break;
             }
         }
-        ranges.push((open + 1, close));
     }
-    ranges
+    (open + 1, close)
 }
 
 /// A brace-scoped language's taint specification (JS/TS, Go, Java). The shared
@@ -1043,6 +1054,15 @@ struct BraceLangSpec {
     sinks: Vec<(Regex, &'static str, &'static str)>,
     /// RHS substrings that indicate the value was built into a string.
     built_markers: Vec<&'static str>,
+    /// `return <expr>` matcher capturing `expr` (Stage 5.4 summaries).
+    return_re: Regex,
+    /// Named-function signature matchers, each capturing `name` + `params` and
+    /// ending at the body `{` (Stage 5.4 summaries). Several forms per language
+    /// (e.g. JS `function f(){}`, `const f = () => {}`).
+    sig_specs: Vec<Regex>,
+    /// Whether a parameter's NAME is its last identifier token (Java: `String x`)
+    /// rather than its first (Python/JS/Go: `x`, `x int`, `x: T`).
+    param_name_is_last: bool,
 }
 
 /// Shared source→sink taint engine for brace-scoped languages. Per-function
@@ -1055,12 +1075,7 @@ fn analyze_brace_language(files: &[SourceFile], spec: &BraceLangSpec) -> Vec<Sec
         let cb = blank_js_comments(file.content);
         let struct_code = blank_str_interiors(&cb);
         let lines: Vec<&str> = cb.lines().collect();
-        let mut line_start = Vec::with_capacity(lines.len());
-        let mut off = 0usize;
-        for l in &lines {
-            line_start.push(off);
-            off += l.len() + 1;
-        }
+        let line_start = line_start_offsets(&lines);
         let ranges = brace_scopes(&struct_code, &spec.header);
         let scope_of = |li: usize| -> Option<usize> {
             let start = line_start[li];
@@ -1077,85 +1092,21 @@ fn analyze_brace_language(files: &[SourceFile], spec: &BraceLangSpec) -> Vec<Sec
         }
 
         for (_scope, line_idxs) in scope_lines {
-            let mut tainted: BTreeMap<String, Taint> = BTreeMap::new();
-            for li in line_idxs {
-                let line = lines[li];
-                let lineno = (li + 1) as i64;
-
-                if let Some(caps) = spec.source_re.captures(line) {
-                    tainted.insert(
-                        caps["var"].to_string(),
-                        Taint {
-                            source_kind: "http_request_input".to_string(),
-                            source_symbol: caps["src"].to_string(),
-                            source_line: lineno,
-                            sanitized: false,
-                            sanitizer: None,
-                            string_built: false,
-                            param_index: None,
-                        },
-                    );
-                    continue;
-                }
-
-                for (re, kind, cwe) in &spec.sinks {
-                    if let Some(caps) = re.captures(line) {
-                        let raw_arg = caps["arg"].to_string();
-                        let arg = blank_str_interiors(&raw_arg);
-                        let sink_symbol = caps["sink"].trim_start_matches('.').to_string();
-                        for m in spec.word.find_iter(&arg) {
-                            if let Some(t) = tainted.get(m.as_str()).cloned() {
-                                let (sanitized, evidence, rung) =
-                                    non_command_sanitized(kind, &t, &raw_arg, m.as_str(), line);
-                                flows.push(make_flow(
-                                    file,
-                                    file.language,
-                                    &t,
-                                    m.as_str(),
-                                    kind,
-                                    &sink_symbol,
-                                    cwe,
-                                    lineno,
-                                    sanitized,
-                                    evidence,
-                                    rung,
-                                ));
-                                break;
-                            }
-                        }
-                    }
-                }
-
-                if let Some(caps) = spec.assign_re.captures(line) {
-                    let rhs = &caps["rhs"];
-                    // `==` comparison (the matched `=` was the first of `==`): the
-                    // RHS then starts with `=` — not an assignment.
-                    if rhs.trim_start().starts_with('=') {
-                        continue;
-                    }
-                    let rhs_code = blank_str_interiors(rhs);
-                    let refs: Vec<Taint> = spec
-                        .word
-                        .find_iter(&rhs_code)
-                        .filter_map(|m| tainted.get(m.as_str()).cloned())
-                        .collect();
-                    let var = caps["var"].to_string();
-                    if let Some(first) = refs.first().cloned() {
-                        let built = first.string_built
-                            || spec.built_markers.iter().any(|mk| rhs.contains(mk));
-                        tainted.insert(
-                            var,
-                            Taint {
-                                sanitized: refs.iter().all(|t| t.sanitized),
-                                sanitizer: refs.iter().find_map(|t| t.sanitizer.clone()),
-                                string_built: built,
-                                ..first
-                            },
-                        );
-                    } else {
-                        tainted.remove(&var);
-                    }
-                }
+            let (events, _returns) = run_brace_taint(&lines, &line_idxs, BTreeMap::new(), spec);
+            for e in events {
+                flows.push(make_flow(
+                    file,
+                    file.language,
+                    &e.taint,
+                    &e.var,
+                    e.kind,
+                    &e.symbol,
+                    e.cwe,
+                    e.line,
+                    e.sanitized,
+                    e.sanitizer_evidence,
+                    e.rung,
+                ));
             }
         }
     }
@@ -1171,9 +1122,220 @@ fn analyze_brace_language(files: &[SourceFile], spec: &BraceLangSpec) -> Vec<Sec
     flows
 }
 
-/// JS/TS taint: `req`/`request`.{query,body,params,…} → exec/eval/fs/.query.
-pub fn analyze_js(files: &[SourceFile]) -> Vec<SecurityFlow> {
-    let spec = BraceLangSpec {
+/// Byte offset at which each line begins (newline-delimited, matching
+/// `str::lines`), so a line index can be mapped into a brace-matched byte range.
+fn line_start_offsets(lines: &[&str]) -> Vec<usize> {
+    let mut starts = Vec::with_capacity(lines.len());
+    let mut off = 0usize;
+    for l in lines {
+        starts.push(off);
+        off += l.len() + 1;
+    }
+    starts
+}
+
+/// The shared intra-procedural taint pass for brace-scoped languages, starting
+/// from `seed` taints (empty for the direct analyzer; the parameters for a
+/// function summary). Returns the sinks reached by tracked values and the taints
+/// that reached a `return`. Mirrors [`run_python_taint`] for the brace dialects
+/// (no separate sanitizer-assignment step — those languages' sanitizers are
+/// recognized at the sink via [`non_command_sanitized`]).
+fn run_brace_taint(
+    lines: &[&str],
+    indices: &[usize],
+    seed: BTreeMap<String, Taint>,
+    spec: &BraceLangSpec,
+) -> (Vec<SinkEvent>, Vec<Taint>) {
+    let mut tainted = seed;
+    let mut events = Vec::new();
+    let mut returns = Vec::new();
+    for &li in indices {
+        let line = lines[li];
+        let lineno = (li + 1) as i64;
+
+        if let Some(caps) = spec.source_re.captures(line) {
+            tainted.insert(
+                caps["var"].to_string(),
+                Taint {
+                    source_kind: "http_request_input".to_string(),
+                    source_symbol: caps["src"].to_string(),
+                    source_line: lineno,
+                    sanitized: false,
+                    sanitizer: None,
+                    string_built: false,
+                    param_index: None,
+                },
+            );
+            continue;
+        }
+
+        for (re, kind, cwe) in &spec.sinks {
+            if let Some(caps) = re.captures(line) {
+                let raw_arg = caps["arg"].to_string();
+                let arg = blank_str_interiors(&raw_arg);
+                let sink_symbol = caps["sink"].trim_start_matches('.').to_string();
+                for m in spec.word.find_iter(&arg) {
+                    if let Some(t) = tainted.get(m.as_str()).cloned() {
+                        let (sanitized, sanitizer_evidence, rung) =
+                            non_command_sanitized(kind, &t, &raw_arg, m.as_str(), line);
+                        events.push(SinkEvent {
+                            var: m.as_str().to_string(),
+                            taint: t,
+                            kind,
+                            cwe,
+                            symbol: sink_symbol.clone(),
+                            line: lineno,
+                            sanitized,
+                            sanitizer_evidence,
+                            rung,
+                        });
+                        break;
+                    }
+                }
+            }
+        }
+
+        if let Some(caps) = spec.return_re.captures(line) {
+            let expr = blank_str_interiors(&caps["expr"]);
+            for m in spec.word.find_iter(&expr) {
+                if let Some(t) = tainted.get(m.as_str()) {
+                    returns.push(t.clone());
+                }
+            }
+        }
+
+        if let Some(caps) = spec.assign_re.captures(line) {
+            let rhs = &caps["rhs"];
+            // `==` comparison (the matched `=` was the first of `==`): the RHS
+            // then starts with `=` — not an assignment.
+            if rhs.trim_start().starts_with('=') {
+                continue;
+            }
+            let rhs_code = blank_str_interiors(rhs);
+            let refs: Vec<Taint> = spec
+                .word
+                .find_iter(&rhs_code)
+                .filter_map(|m| tainted.get(m.as_str()).cloned())
+                .collect();
+            let var = caps["var"].to_string();
+            if let Some(first) = refs.first().cloned() {
+                let built = first.string_built
+                    || spec.built_markers.iter().any(|mk| rhs.contains(mk));
+                tainted.insert(
+                    var,
+                    Taint {
+                        sanitized: refs.iter().all(|t| t.sanitized),
+                        sanitizer: refs.iter().find_map(|t| t.sanitizer.clone()),
+                        string_built: built,
+                        ..first
+                    },
+                );
+            } else {
+                tainted.remove(&var);
+            }
+        }
+    }
+    (events, returns)
+}
+
+/// Extract the ordered parameter NAMES from a brace-language parameter list.
+/// `last` selects the last identifier token (Java `final String name`) versus
+/// the first (Go `name int`, TS `name: T`, JS `name`). Default values and
+/// `{…}`/`[…]` destructuring targets are skipped.
+fn parse_brace_params(list: &str, last: bool) -> Vec<String> {
+    split_top_level_commas(list)
+        .into_iter()
+        .filter_map(|seg| {
+            let seg = seg.trim();
+            if seg.is_empty() {
+                return None;
+            }
+            // Drop a default value (`= …`) but keep a `>=`/`<=`-free name part.
+            let seg = seg.split('=').next().unwrap_or(seg).trim();
+            if seg.starts_with('{') || seg.starts_with('[') {
+                return None; // destructuring target — no single positional name
+            }
+            let seg = seg.trim_start_matches("...").trim_start_matches('*').trim();
+            let idents: Vec<&str> = seg
+                .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$'))
+                .filter(|s| !s.is_empty())
+                .collect();
+            let chosen = if last { idents.last() } else { idents.first() };
+            chosen.map(|s| (*s).to_string())
+        })
+        .collect()
+}
+
+/// A named function extracted from brace-language source for summarization.
+struct BraceFunc {
+    name: String,
+    params: Vec<String>,
+    decl_line: i64,
+    body_open: usize,
+    body_close: usize,
+}
+
+/// Extract named functions (by each signature form in `spec.sig_specs`) with
+/// their parameter names and brace-matched body byte range.
+fn extract_brace_functions(struct_code: &str, line_start: &[usize], spec: &BraceLangSpec) -> Vec<BraceFunc> {
+    let mut funcs: Vec<BraceFunc> = Vec::new();
+    for sig in &spec.sig_specs {
+        for caps in sig.captures_iter(struct_code) {
+            let whole = caps.get(0).expect("match 0");
+            let open = whole.end() - 1; // the `{`
+            let (body_open, body_close) = brace_body_range(struct_code, open);
+            let decl_line = line_start.partition_point(|&s| s <= whole.start()) as i64;
+            funcs.push(BraceFunc {
+                name: caps["name"].to_string(),
+                params: parse_brace_params(&caps["params"], spec.param_name_is_last),
+                decl_line: decl_line.max(1),
+                body_open,
+                body_close,
+            });
+        }
+    }
+    // Distinct forms can occasionally double-match the same body; keep one.
+    funcs.sort_by_key(|f| f.body_open);
+    funcs.dedup_by_key(|f| f.body_open);
+    funcs
+}
+
+/// Per-function taint summaries for a brace-scoped language (Stage 5.4).
+fn summarize_brace_language(files: &[SourceFile], spec: &BraceLangSpec) -> Vec<FunctionSummary> {
+    let mut summaries = Vec::new();
+    for file in files.iter().filter(|f| spec.languages.contains(&f.language)) {
+        let cb = blank_js_comments(file.content);
+        let struct_code = blank_str_interiors(&cb);
+        let lines: Vec<&str> = cb.lines().collect();
+        let line_start = line_start_offsets(&lines);
+        for func in extract_brace_functions(&struct_code, &line_start, spec) {
+            let indices: Vec<usize> = (0..lines.len())
+                .filter(|&li| line_start[li] >= func.body_open && line_start[li] < func.body_close)
+                .collect();
+            let seed = seed_params(&func.params, func.decl_line);
+            let (events, returns) = run_brace_taint(&lines, &indices, seed, spec);
+            summaries.push(summary_from_events(
+                file.relative_path,
+                file.language,
+                &func.name,
+                &func.params,
+                func.decl_line,
+                events,
+                returns,
+            ));
+        }
+    }
+    summaries
+}
+
+/// Shared `return <expr>` matcher for the brace dialects (Stage 5.4 summaries).
+fn brace_return_re() -> Regex {
+    Regex::new(r"^\s*return\b(?P<expr>.*)$").expect("brace return")
+}
+
+/// JS/TS taint spec: `req`/`request`.{query,body,params,…} → exec/eval/fs/.query.
+fn js_spec() -> BraceLangSpec {
+    BraceLangSpec {
         languages: vec!["JavaScript", "TypeScript"],
         header: Regex::new(r"\bfunction\b[^{};]*?\)\s*\{|=>\s*\{").expect("js header"),
         source_re: Regex::new(
@@ -1192,13 +1354,29 @@ pub fn analyze_js(files: &[SourceFile]) -> Vec<SecurityFlow> {
             (Regex::new(r"(?P<sink>\.query)\s*\(\s*(?P<arg>.*)$").expect("js sql"), "sql_query", "CWE-89"),
         ],
         built_markers: vec!["+", "${", ".concat"],
-    };
-    analyze_brace_language(files, &spec)
+        return_re: brace_return_re(),
+        sig_specs: vec![
+            Regex::new(r"\bfunction\s*\*?\s*(?P<name>[A-Za-z_$][\w$]*)\s*\((?P<params>[^()]*)\)\s*\{").expect("js sig fn"),
+            Regex::new(r"(?:const|let|var)\s+(?P<name>[A-Za-z_$][\w$]*)\s*=\s*(?:async\s+)?\((?P<params>[^()]*)\)\s*(?::\s*[\w$<>\[\].| ]+\s*)?=>\s*\{").expect("js sig arrow"),
+            Regex::new(r"(?:const|let|var)\s+(?P<name>[A-Za-z_$][\w$]*)\s*=\s*(?:async\s+)?function\s*\*?\s*\((?P<params>[^()]*)\)\s*\{").expect("js sig fnexpr"),
+        ],
+        param_name_is_last: false,
+    }
 }
 
-/// Go taint: `r.FormValue`/`r.URL.Query().Get`/… → exec.Command / SQL / fs.
-pub fn analyze_go(files: &[SourceFile]) -> Vec<SecurityFlow> {
-    let spec = BraceLangSpec {
+/// JS/TS taint: `req`/`request`.{query,body,params,…} → exec/eval/fs/.query.
+pub fn analyze_js(files: &[SourceFile]) -> Vec<SecurityFlow> {
+    analyze_brace_language(files, &js_spec())
+}
+
+/// Per-function taint summaries for JS/TS (Stage 5.4).
+pub fn summarize_js(files: &[SourceFile]) -> Vec<FunctionSummary> {
+    summarize_brace_language(files, &js_spec())
+}
+
+/// Go taint spec: `r.FormValue`/`r.URL.Query().Get`/… → exec.Command / SQL / fs.
+fn go_spec() -> BraceLangSpec {
+    BraceLangSpec {
         languages: vec!["Go"],
         header: Regex::new(r"\bfunc\b[^{}]*?\)\s*\{").expect("go header"),
         source_re: Regex::new(
@@ -1214,13 +1392,30 @@ pub fn analyze_go(files: &[SourceFile]) -> Vec<SecurityFlow> {
             (Regex::new(r"(?P<sink>os\.Open|os\.ReadFile|ioutil\.ReadFile|os\.Create|os\.Remove|os\.OpenFile)\s*\(\s*(?P<arg>.*)$").expect("go fs"), "filesystem", "CWE-22"),
         ],
         built_markers: vec!["+", "fmt.Sprintf"],
-    };
-    analyze_brace_language(files, &spec)
+        return_re: brace_return_re(),
+        sig_specs: vec![
+            // Method with a receiver, then a plain function. Lazy `[^{}]*?` skips
+            // any named return tuple up to the body `{`.
+            Regex::new(r"\bfunc\s*\([^()]*\)\s*(?P<name>[A-Za-z_]\w*)\s*\((?P<params>[^()]*)\)[^{}]*?\{").expect("go sig method"),
+            Regex::new(r"\bfunc\s+(?P<name>[A-Za-z_]\w*)\s*\((?P<params>[^()]*)\)[^{}]*?\{").expect("go sig fn"),
+        ],
+        param_name_is_last: false,
+    }
 }
 
-/// Java taint: `request.getParameter`/… → Runtime.exec / ProcessBuilder / JDBC / File.
-pub fn analyze_java(files: &[SourceFile]) -> Vec<SecurityFlow> {
-    let spec = BraceLangSpec {
+/// Go taint: `r.FormValue`/`r.URL.Query().Get`/… → exec.Command / SQL / fs.
+pub fn analyze_go(files: &[SourceFile]) -> Vec<SecurityFlow> {
+    analyze_brace_language(files, &go_spec())
+}
+
+/// Per-function taint summaries for Go (Stage 5.4).
+pub fn summarize_go(files: &[SourceFile]) -> Vec<FunctionSummary> {
+    summarize_brace_language(files, &go_spec())
+}
+
+/// Java taint spec: `request.getParameter`/… → Runtime.exec / ProcessBuilder / JDBC / File.
+fn java_spec() -> BraceLangSpec {
+    BraceLangSpec {
         languages: vec!["Java"],
         // A method with an access modifier: `public void handle(...) [throws …] {`.
         // (Package-private methods without a modifier are not scope-isolated — a
@@ -1244,8 +1439,25 @@ pub fn analyze_java(files: &[SourceFile]) -> Vec<SecurityFlow> {
             (Regex::new(r"(?P<sink>new File|new FileInputStream|new FileReader|new FileOutputStream)\s*\(\s*(?P<arg>.*)$").expect("java fs"), "filesystem", "CWE-22"),
         ],
         built_markers: vec!["+", "String.format", ".append"],
-    };
-    analyze_brace_language(files, &spec)
+        return_re: brace_return_re(),
+        // Access-modified method: modifiers/return-type lazily consumed up to the
+        // method name immediately before the parameter list.
+        sig_specs: vec![Regex::new(
+            r"(?:public|private|protected)[^={};()]*?\b(?P<name>[A-Za-z_]\w*)\s*\((?P<params>[^()]*)\)\s*(?:throws[^{};]*)?\{",
+        )
+        .expect("java sig")],
+        param_name_is_last: true,
+    }
+}
+
+/// Java taint: `request.getParameter`/… → Runtime.exec / ProcessBuilder / JDBC / File.
+pub fn analyze_java(files: &[SourceFile]) -> Vec<SecurityFlow> {
+    analyze_brace_language(files, &java_spec())
+}
+
+/// Per-function taint summaries for Java (Stage 5.4).
+pub fn summarize_java(files: &[SourceFile]) -> Vec<FunctionSummary> {
+    summarize_brace_language(files, &java_spec())
 }
 
 // ---- persistence ----
@@ -1893,6 +2105,50 @@ mod tests {
         let py = "def run(a: int, b = 5, *args, **kwargs):\n    pass\n";
         let s = &summarize_python(&[file("a.py", py)])[0];
         assert_eq!(s.params, vec!["a".to_string(), "b".to_string(), "args".to_string(), "kwargs".to_string()]);
+    }
+
+    #[test]
+    fn js_summary_records_function_and_arrow_param_sinks() {
+        let decl = "function run(cmd) {\n  cp.exec(cmd);\n}\n";
+        let s = &summarize_js(&[jsfile("a.js", decl)])[0];
+        assert_eq!(s.params, vec!["cmd".to_string()]);
+        assert_eq!(s.param_sinks.len(), 1);
+        assert_eq!(s.param_sinks[0].param_index, 0);
+        assert_eq!(s.param_sinks[0].sink_kind, "os_command");
+
+        let arrow = "const run = (safe, cmd) => {\n  cp.exec(cmd);\n};\n";
+        let a = &summarize_js(&[jsfile("b.js", arrow)])[0];
+        assert_eq!(a.function_name, "run");
+        assert_eq!(a.params, vec!["safe".to_string(), "cmd".to_string()]);
+        assert_eq!(a.param_sinks[0].param_index, 1, "only the 2nd arrow param reaches the sink");
+    }
+
+    #[test]
+    fn js_summary_records_param_return() {
+        let js = "function tag(x) {\n  const y = x + '!';\n  return y;\n}\n";
+        let s = &summarize_js(&[jsfile("a.js", js)])[0];
+        assert_eq!(s.param_returns, vec![0]);
+    }
+
+    #[test]
+    fn go_summary_attributes_param_by_first_identifier() {
+        let go = "func run(w http.ResponseWriter, name string) {\n\texec.Command(name)\n}\n";
+        let s = &summarize_go(&[gofile("h.go", go)])[0];
+        assert_eq!(s.params, vec!["w".to_string(), "name".to_string()]);
+        assert_eq!(s.param_sinks.len(), 1);
+        assert_eq!(s.param_sinks[0].param_index, 1);
+        assert_eq!(s.param_sinks[0].sink_kind, "os_command");
+    }
+
+    #[test]
+    fn java_summary_attributes_param_by_last_identifier_and_handles_generics() {
+        let java = "public class H {\n  public void run(Map<String, Integer> m, String cmd) {\n    Runtime.getRuntime().exec(cmd);\n  }\n}\n";
+        let s = &summarize_java(&[javafile("H.java", java)])[0];
+        assert_eq!(s.function_name, "run");
+        assert_eq!(s.params, vec!["m".to_string(), "cmd".to_string()], "generic comma must not split a param");
+        assert_eq!(s.param_sinks.len(), 1);
+        assert_eq!(s.param_sinks[0].param_index, 1);
+        assert_eq!(s.param_sinks[0].param_name, "cmd");
     }
 
     #[test]
