@@ -121,10 +121,14 @@ const DOWN_MIGRATIONS: &[(i64, &str)] = &[
         68,
         include_str!("../migrations/0068_ffi_analysis_runs.down.sql"),
     ),
+    (
+        69,
+        include_str!("../migrations/0069_service_boundary_edges.down.sql"),
+    ),
 ];
 
 /// Highest schema version this build applies.
-pub const LATEST_SCHEMA_VERSION: i64 = 68;
+pub const LATEST_SCHEMA_VERSION: i64 = 69;
 /// Pre-migration backups retained next to the database file.
 const MIGRATION_BACKUPS_KEPT: usize = 3;
 
@@ -384,6 +388,10 @@ impl Database {
         self.apply_migration(
             68,
             include_str!("../migrations/0068_ffi_analysis_runs.sql"),
+        )?;
+        self.apply_migration(
+            69,
+            include_str!("../migrations/0069_service_boundary_edges.sql"),
         )?;
         Ok(())
     }

@@ -99,7 +99,7 @@ fn line_of(text: &str, offset: usize) -> i64 {
 /// Internally consistent for line numbering: matches live in non-comment regions,
 /// which are unchanged, and newline positions are kept. The CGo preamble is a
 /// comment and must be read from the RAW text before blanking.
-fn blank_comments(content: &str, language: &str) -> String {
+pub(crate) fn blank_comments(content: &str, language: &str) -> String {
     let block_comments = language != "Python";
     let chars: Vec<char> = content.chars().collect();
     let mut out = String::with_capacity(content.len());
@@ -967,7 +967,7 @@ fn node_metadata_basename(relative_path: &str) -> Option<&'static str> {
 /// string literal is not mistaken for a real call. Template literals (backticks)
 /// are left intact so runtime-constructed `require(\`…\`)` paths remain visible
 /// (and are classified as dynamic). Applied to already comment-blanked text.
-fn blank_js_strings(content: &str) -> String {
+pub(crate) fn blank_js_strings(content: &str) -> String {
     let chars: Vec<char> = content.chars().collect();
     let mut out = String::with_capacity(content.len());
     let mut i = 0usize;

@@ -27,6 +27,11 @@ pub const PHASE_FAILED: &str = "run_failed";
 /// written. Neither un-completes the finished scan.
 pub const PHASE_FFI: &str = "ffi_analysis";
 pub const PHASE_FFI_FAILED: &str = "ffi_analysis_failed";
+/// The optional service-boundary (REST/gRPC/IPC) analysis stage, also after the
+/// scan has completed. Mirrors the FFI phase markers; neither un-completes the
+/// finished scan.
+pub const PHASE_SERVICE: &str = "service_analysis";
+pub const PHASE_SERVICE_FAILED: &str = "service_analysis_failed";
 
 fn now_ms() -> i64 {
     SystemTime::now()

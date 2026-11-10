@@ -59,6 +59,7 @@ pub use codetwin_lang::registry as language_registry;
 pub mod coverage_metrics;
 pub mod coverage_snapshot;
 pub mod cross_language;
+pub mod service_boundary;
 pub mod lexical_findings;
 pub mod lexical_scan;
 pub mod line_ledger;

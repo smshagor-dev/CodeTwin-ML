@@ -305,6 +305,18 @@ impl<'a> ProjectIndexService<'a> {
                         )
                     }
                 }
+                // Service-boundary (REST/gRPC/IPC) relationships: same best-effort,
+                // additive, never-silent contract as FFI. Independent of the FFI
+                // stage and of the completed scan.
+                match record_service_boundary_edges(conn, &project, &run_id, &result) {
+                    Ok(()) => phase!(crate::scan_progress::PHASE_SERVICE, None),
+                    Err(error) => {
+                        phase!(
+                            crate::scan_progress::PHASE_SERVICE_FAILED,
+                            Some(&error.to_string())
+                        )
+                    }
+                }
                 Ok(summary)
             }
             Err(error) => {
@@ -2475,6 +2487,201 @@ fn ffi_language_for_path(relative_path: &str) -> Option<&'static str> {
             }
         }
     }
+}
+
+/// The language of a file that may contain HTTP client calls (service-boundary
+/// analysis), classified by extension. Distinct from the FFI set: here JS/TS,
+/// Python, Go, Rust and Java are all client-call candidates.
+fn service_client_language(relative_path: &str) -> Option<&'static str> {
+    let ext = Path::new(relative_path)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase)?;
+    match ext.as_str() {
+        "js" | "mjs" | "cjs" | "jsx" => Some("JavaScript"),
+        "ts" | "mts" | "cts" | "tsx" => Some("TypeScript"),
+        "py" => Some("Python"),
+        "go" => Some("Go"),
+        "rs" => Some("Rust"),
+        "java" => Some("Java"),
+        _ => None,
+    }
+}
+
+/// Load the run's server route snapshot as `ServerRoute`s (with each route's
+/// owning file path resolved from the files table), the authoritative set of
+/// endpoints REST clients are resolved against.
+fn load_server_routes(
+    connection: &Connection,
+    project_id: &str,
+    run_id: &str,
+) -> Result<Vec<crate::service_boundary::ServerRoute>, IndexServiceError> {
+    let members = crate::route_snapshot::route_members(connection, project_id, run_id)?;
+    let mut paths: BTreeMap<String, String> = BTreeMap::new();
+    {
+        let mut statement =
+            connection.prepare("SELECT id, relative_path FROM files WHERE project_id = ?1")?;
+        let rows = statement.query_map(params![project_id], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        for row in rows {
+            let (id, path) = row?;
+            paths.insert(id, path);
+        }
+    }
+    Ok(members
+        .into_iter()
+        .map(|m| crate::service_boundary::ServerRoute {
+            http_method: m.http_method,
+            path_template: m.path_template,
+            handler_name: m.handler_name,
+            relative_path: paths.get(&m.file_id).cloned().unwrap_or_default(),
+            content_hash: m.source_content_hash,
+            framework: m.framework,
+        })
+        .collect())
+}
+
+/// Record service-boundary (currently REST) relationships for this run, with the
+/// same explicit lifecycle as the FFI stage: `running` before analysis, terminal
+/// only on success, any failure recorded durably (never a silent or false state).
+fn record_service_boundary_edges(
+    connection: &Connection,
+    project: &ProjectRecord,
+    run_id: &str,
+    result: &IndexResult,
+) -> Result<(), IndexServiceError> {
+    crate::service_boundary::record_run(
+        connection,
+        &project.id,
+        run_id,
+        crate::service_boundary::CATEGORY_REST,
+        crate::service_boundary::RUN_RUNNING,
+        0,
+        0,
+        0,
+        None,
+    )?;
+    let outcome = analyze_and_persist_rest(connection, project, run_id, result);
+    if let Err(error) = &outcome {
+        let _ = crate::service_boundary::record_run(
+            connection,
+            &project.id,
+            run_id,
+            crate::service_boundary::CATEGORY_REST,
+            crate::service_boundary::RUN_FAILED,
+            0,
+            0,
+            0,
+            Some(&error.to_string()),
+        );
+    }
+    outcome
+}
+
+fn analyze_and_persist_rest(
+    connection: &Connection,
+    project: &ProjectRecord,
+    run_id: &str,
+    result: &IndexResult,
+) -> Result<(), IndexServiceError> {
+    let root = Path::new(&project.root_path);
+    // Client-call candidate files (indexed + unchanged + no-parser), classified.
+    let mut candidates: Vec<(String, String)> = Vec::new();
+    for indexed in &result.indexed_files {
+        if let Some(language) = service_client_language(&indexed.relative_path) {
+            candidates.push((indexed.relative_path.clone(), language.to_string()));
+        }
+    }
+    for path in &result.unchanged_files {
+        if let Some(language) = service_client_language(path) {
+            candidates.push((path.clone(), language.to_string()));
+        }
+    }
+    for entry in &result.inventoried_unparsed {
+        if let Some(language) = service_client_language(&entry.relative_path) {
+            candidates.push((entry.relative_path.clone(), language.to_string()));
+        }
+    }
+
+    if candidates.is_empty() {
+        return crate::service_boundary::record_run(
+            connection,
+            &project.id,
+            run_id,
+            crate::service_boundary::CATEGORY_REST,
+            crate::service_boundary::RUN_UNAVAILABLE,
+            0,
+            0,
+            0,
+            Some("no HTTP client source files in this snapshot"),
+        )
+        .map_err(Into::into);
+    }
+
+    // The run's server endpoints, resolved against the SAME snapshot.
+    let routes = load_server_routes(connection, &project.id, run_id)?;
+
+    // Validate each client file against the run-pinned inventory snapshot, exactly
+    // as the FFI stage does, so evidence never comes from a changed/unreadable file.
+    let pinned = load_inventory_hashes(connection, &project.id, run_id)?;
+    let mut owned: Vec<(String, String, String, String)> = Vec::new();
+    let mut skipped = 0u64;
+    for (path, language) in candidates {
+        let Some(pinned_hash) = pinned.get(&path) else {
+            skipped += 1;
+            continue;
+        };
+        let Ok(bytes) = fs::read(root.join(&path)) else {
+            skipped += 1;
+            continue;
+        };
+        let hash = crate::collaboration::sha256_hex(&bytes);
+        if &hash != pinned_hash {
+            skipped += 1;
+            continue;
+        }
+        let Ok(content) = String::from_utf8(bytes) else {
+            skipped += 1;
+            continue;
+        };
+        owned.push((path, language, content, hash));
+    }
+
+    let files: Vec<crate::service_boundary::SourceFile> = owned
+        .iter()
+        .map(|(path, language, content, hash)| crate::service_boundary::SourceFile {
+            relative_path: path,
+            language,
+            content,
+            content_hash: hash,
+        })
+        .collect();
+    let edges = crate::service_boundary::analyze_rest(&files, &routes);
+
+    let (state, reason) = if skipped > 0 {
+        (
+            crate::service_boundary::RUN_PARTIAL,
+            Some(format!(
+                "{skipped} client file(s) could not be validated against the pinned snapshot; \
+                 excluded from service-boundary evidence"
+            )),
+        )
+    } else {
+        (crate::service_boundary::RUN_COMPLETED, None)
+    };
+    crate::service_boundary::persist_with_record(
+        connection,
+        &project.id,
+        run_id,
+        crate::service_boundary::CATEGORY_REST,
+        &edges,
+        state,
+        owned.len() as u64,
+        skipped,
+        reason.as_deref(),
+    )
+    .map_err(Into::into)
 }
 
 /// Record this index run's route snapshot: the exact set of currently-active

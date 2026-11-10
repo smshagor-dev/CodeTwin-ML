@@ -1148,6 +1148,10 @@ fn main() {
             // masquerade as completed analyses.
             codetwin_core::cross_language::recover_interrupted(database.connection())
                 .map_err(std::io::Error::other)?;
+            // Service-boundary (REST/gRPC/IPC) analysis records left running by an
+            // interrupted process are likewise transitioned to failed.
+            codetwin_core::service_boundary::recover_interrupted(database.connection())
+                .map_err(std::io::Error::other)?;
             // Reconcile interrupted workflow runs: stale leases are released,
             // uncertain side effects blocked and running runs paused.
             workflow_commands::recover_workflows(&database_path).map_err(std::io::Error::other)?;
