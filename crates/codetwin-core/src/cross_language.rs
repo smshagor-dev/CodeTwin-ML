@@ -34,7 +34,8 @@ pub const ANALYZER_VERSION: &str = "ffi-stage-v2";
 /// and never silently reused across incompatible versions.
 fn adapter_identity(boundary_type: &str) -> (&'static str, &'static str) {
     match boundary_type {
-        "rust_c_import" | "rust_c_export" => ("cross_language_ffi.rust_c", "rust-c-v1"),
+        // v2: #[link_name]/#[export_name] symbol resolution + C++ extern "C" ABI gating.
+        "rust_c_import" | "rust_c_export" => ("cross_language_ffi.rust_c", "rust-c-v2"),
         "python_native_load" => ("cross_language_ffi.python_native", "python-native-v1"),
         "go_cgo" => ("cross_language_ffi.go_cgo", "go-cgo-v1"),
         // v2: per-class (not project-wide) library-load ownership + nested-class
@@ -201,6 +202,26 @@ fn collect_c_symbols(files: &[SourceFile]) -> BTreeMap<String, Vec<CSymbol>> {
 
     let mut symbols: BTreeMap<String, Vec<CSymbol>> = BTreeMap::new();
     for file in files.iter().filter(|f| is_c_like(f.language)) {
+        let blanked = blank_comments(file.content, file.language);
+        // ABI/linkage: a C function has C linkage. A C++ function does NOT unless
+        // it is inside an `extern "C" { … }` block (or `extern "C"`-qualified) —
+        // otherwise its symbol is name-mangled and a Rust `extern "C"` import can
+        // never link to it. So for C++ we only collect symbols with C linkage;
+        // plain C++ functions are deliberately excluded to prevent a false
+        // name-based resolution across an incompatible ABI.
+        let gated = file.language == "C++";
+        let extern_c = if gated {
+            extern_c_block_ranges(&blanked)
+        } else {
+            Vec::new()
+        };
+        let has_c_linkage = |offset: usize, lead: &str| -> bool {
+            if !gated {
+                return true;
+            }
+            extern_c.iter().any(|(a, b)| offset >= *a && offset < *b)
+                || lead.contains("extern")
+        };
         let mut record = |name: &str, lead: &str, is_definition: bool| {
             if C_KEYWORDS.contains(&name) {
                 return;
@@ -215,15 +236,44 @@ fn collect_c_symbols(files: &[SourceFile]) -> BTreeMap<String, Vec<CSymbol>> {
                 is_definition,
             });
         };
-        let blanked = blank_comments(file.content, file.language);
         for caps in def.captures_iter(&blanked) {
-            record(&caps["name"], &caps["lead"], true);
+            if has_c_linkage(caps.get(0).unwrap().start(), &caps["lead"]) {
+                record(&caps["name"], &caps["lead"], true);
+            }
         }
         for caps in decl.captures_iter(&blanked) {
-            record(&caps["name"], &caps["lead"], false);
+            if has_c_linkage(caps.get(0).unwrap().start(), &caps["lead"]) {
+                record(&caps["name"], &caps["lead"], false);
+            }
         }
     }
     symbols
+}
+
+/// Byte ranges of `extern "C" { … }` block bodies (brace-matched), used to tell
+/// C-linkage C++ symbols from mangled ones.
+fn extern_c_block_ranges(blanked: &str) -> Vec<(usize, usize)> {
+    let open = Regex::new(r#"extern\s*"C"\s*\{"#).expect("extern c");
+    let bytes = blanked.as_bytes();
+    let mut ranges = Vec::new();
+    for m in open.find_iter(blanked) {
+        let body_open = m.end() - 1; // the `{`
+        let mut depth = 0usize;
+        let mut close = blanked.len();
+        for (idx, &b) in bytes[body_open..].iter().enumerate() {
+            if b == b'{' {
+                depth += 1;
+            } else if b == b'}' {
+                depth -= 1;
+                if depth == 0 {
+                    close = body_open + idx;
+                    break;
+                }
+            }
+        }
+        ranges.push((body_open, close));
+    }
+    ranges
 }
 
 /// Extract the Rust side of the Rust↔C boundary and resolve it against the C/C++
@@ -233,10 +283,16 @@ pub fn analyze_rust_c_ffi(files: &[SourceFile]) -> Vec<CrossLanguageEdge> {
 
     // Rust `extern "C" { ... }` / `extern { ... }` blocks (imports of C symbols).
     let extern_block = Regex::new(r#"(?s)extern\s*(?:"C"\s*)?\{(?P<body>.*?)\}"#).expect("extern block");
-    let extern_fn = Regex::new(r"(?m)fn\s+(?P<name>[A-Za-z_][A-Za-z0-9_]*)\s*\(").expect("extern fn");
-    // Rust `#[no_mangle] ... extern "C" fn NAME` (export to C/native callers).
+    // A `fn NAME(` inside an extern block, optionally preceded by
+    // `#[link_name = "X"]` — the actual linked C symbol is then X, not NAME.
+    let extern_fn = Regex::new(
+        r#"(?:#\[\s*link_name\s*=\s*"(?P<link>[^"]+)"\s*\][\s\S]{0,80}?)?(?:pub\s+)?fn\s+(?P<name>[A-Za-z_][A-Za-z0-9_]*)\s*\("#,
+    )
+    .expect("extern fn");
+    // Rust exports: `#[no_mangle]` OR `#[export_name = "Y"]` on an
+    // `extern "C" fn NAME` — the exported symbol is Y (export_name) else NAME.
     let export = Regex::new(
-        r#"(?s)#\[\s*(?:unsafe\s*\(\s*)?no_mangle[\s\S]{0,120}?(?:pub\s+)?(?:unsafe\s+)?extern\s*"C"\s+fn\s+(?P<name>[A-Za-z_][A-Za-z0-9_]*)"#,
+        r#"(?s)#\[\s*(?:unsafe\s*\(\s*)?(?:no_mangle|export_name\s*=\s*"(?P<exp>[^"]+)")[\s\S]{0,160}?(?:pub\s+)?(?:unsafe\s+)?extern\s*"C"\s+fn\s+(?P<name>[A-Za-z_][A-Za-z0-9_]*)"#,
     )
     .expect("export regex");
     // `#[link(name = "lib")]` preceding/within a file, used as evidence.
@@ -262,9 +318,17 @@ pub fn analyze_rust_c_ffi(files: &[SourceFile]) -> Vec<CrossLanguageEdge> {
             let block_offset = body.start();
             for caps in extern_fn.captures_iter(body.as_str()) {
                 let name = caps["name"].to_string();
+                // `#[link_name = "X"]` means the linked C symbol is X, not the
+                // Rust fn name — resolve against X.
+                let link_name = caps.name("link").map(|m| m.as_str().to_string());
+                let resolve_symbol = link_name.clone().unwrap_or_else(|| name.clone());
                 let line = line_of(&content, block_offset + caps.get(0).unwrap().start());
                 let (state, detail, target_path, target_lang, target_symbol, confidence) =
-                    resolve_import(&name, &c_symbols);
+                    resolve_import(&resolve_symbol, &c_symbols);
+                let link_evidence = match &link_name {
+                    Some(l) => format!(" [#[link_name]: {l}]"),
+                    None => String::new(),
+                };
                 edges.push(CrossLanguageEdge {
                     source_relative_path: file.relative_path.to_string(),
                     source_language: "Rust".to_string(),
@@ -279,7 +343,7 @@ pub fn analyze_rust_c_ffi(files: &[SourceFile]) -> Vec<CrossLanguageEdge> {
                     resolution_state: state.to_string(),
                     resolution_detail: detail,
                     confidence,
-                    evidence: format!("Rust extern \"C\" import of `{name}`{link_note}"),
+                    evidence: format!("Rust extern \"C\" import of `{name}`{link_evidence}{link_note}"),
                 });
             }
         }
@@ -287,7 +351,15 @@ pub fn analyze_rust_c_ffi(files: &[SourceFile]) -> Vec<CrossLanguageEdge> {
         // Exports: #[no_mangle] extern "C" fn — an entrypoint exposed to native callers.
         for caps in export.captures_iter(&content) {
             let name = caps["name"].to_string();
+            // `#[export_name = "Y"]` sets the exported symbol to Y; otherwise
+            // `#[no_mangle]` exports the fn name verbatim.
+            let exported = caps.name("exp").map(|m| m.as_str().to_string()).unwrap_or_else(|| name.clone());
             let line = line_of(&content, caps.get(0).unwrap().start());
+            let attr = if caps.name("exp").is_some() {
+                format!("#[export_name = \"{exported}\"]")
+            } else {
+                "#[no_mangle]".to_string()
+            };
             edges.push(CrossLanguageEdge {
                 source_relative_path: file.relative_path.to_string(),
                 source_language: "Rust".to_string(),
@@ -298,13 +370,13 @@ pub fn analyze_rust_c_ffi(files: &[SourceFile]) -> Vec<CrossLanguageEdge> {
                 target_language: Some("C".to_string()),
                 // The exported symbol itself is the concrete, resolved entrypoint;
                 // its external callers are outside the source and not invented.
-                target_symbol: Some(name.clone()),
+                target_symbol: Some(exported.clone()),
                 boundary_type: "rust_c_export".to_string(),
                 trust_boundary: "exposes_native_entrypoint".to_string(),
                 resolution_state: STATE_RESOLVED.to_string(),
                 resolution_detail: Some("exported symbol; external callers are outside the source".to_string()),
                 confidence: 0.6,
-                evidence: format!("Rust `#[no_mangle] extern \"C\" fn {name}` exported to native callers"),
+                evidence: format!("Rust `{attr} extern \"C\" fn {name}` exports native symbol `{exported}`"),
             });
         }
     }
@@ -1855,6 +1927,63 @@ extern "C" {
         assert_eq!(export.trust_boundary, "exposes_native_entrypoint");
     }
 
+    // ---- Stage 4: FFI precision ----
+
+    #[test]
+    fn rust_link_name_resolves_to_renamed_c_symbol_not_the_rust_name() {
+        let rust = "extern \"C\" {\n    #[link_name = \"actual_c_name\"]\n    fn rust_alias(x: i32) -> i32;\n}\n";
+        let c = "int actual_c_name(int x) { return x; }\n";
+        let edges = analyze_rust_c_ffi(&[file("src/lib.rs", "Rust", rust), file("a.c", "C", c)]);
+        let import = edges.iter().find(|e| e.boundary_type == "rust_c_import").expect("import");
+        assert_eq!(import.resolution_state, STATE_RESOLVED);
+        assert_eq!(import.source_symbol.as_deref(), Some("rust_alias"), "source keeps the Rust name");
+        assert_eq!(import.target_symbol.as_deref(), Some("actual_c_name"), "resolves to the link_name symbol");
+        assert_eq!(import.target_relative_path.as_deref(), Some("a.c"));
+        assert!(import.evidence.contains("link_name"));
+    }
+
+    #[test]
+    fn rust_link_name_mismatch_is_unresolved_not_matched_by_rust_name() {
+        // A C function named like the Rust alias must NOT match when link_name
+        // points elsewhere.
+        let rust = "extern \"C\" {\n    #[link_name = \"real_symbol\"]\n    fn rust_alias(x: i32) -> i32;\n}\n";
+        let c = "int rust_alias(int x) { return x; }\n"; // matches the Rust name, not the link_name
+        let edges = analyze_rust_c_ffi(&[file("src/lib.rs", "Rust", rust), file("a.c", "C", c)]);
+        let import = &edges[0];
+        assert_eq!(import.resolution_state, STATE_UNRESOLVED, "link_name points at `real_symbol`, which is absent");
+        assert!(import.target_symbol.is_none());
+    }
+
+    #[test]
+    fn rust_export_name_sets_the_exported_symbol() {
+        let rust = "#[export_name = \"custom_entry\"]\npub extern \"C\" fn internal_name(x: i32) -> i32 { x }\n";
+        let edges = analyze_rust_c_ffi(&[file("src/lib.rs", "Rust", rust)]);
+        let export = edges.iter().find(|e| e.boundary_type == "rust_c_export").expect("export");
+        assert_eq!(export.source_symbol.as_deref(), Some("internal_name"));
+        assert_eq!(export.target_symbol.as_deref(), Some("custom_entry"), "exported symbol is the export_name");
+        assert!(export.evidence.contains("custom_entry"));
+    }
+
+    #[test]
+    fn cpp_mangled_function_is_not_a_false_ffi_target() {
+        // A plain C++ function (name-mangled) must not resolve a Rust extern "C"
+        // import by name — the ABI is incompatible.
+        let rust = "extern \"C\" { fn compute(x: i32) -> i32; }\n";
+        let cpp = "int compute(int x) { return x * 2; }\n"; // NOT extern "C"
+        let edges = analyze_rust_c_ffi(&[file("src/lib.rs", "Rust", rust), file("impl.cpp", "C++", cpp)]);
+        assert_eq!(edges[0].resolution_state, STATE_UNRESOLVED, "mangled C++ is not a C-ABI FFI target");
+        assert!(edges[0].target_symbol.is_none());
+    }
+
+    #[test]
+    fn cpp_extern_c_block_function_is_a_valid_ffi_target() {
+        let rust = "extern \"C\" { fn compute(x: i32) -> i32; }\n";
+        let cpp = "extern \"C\" {\nint compute(int x) { return x * 2; }\n}\n";
+        let edges = analyze_rust_c_ffi(&[file("src/lib.rs", "Rust", rust), file("impl.cpp", "C++", cpp)]);
+        assert_eq!(edges[0].resolution_state, STATE_RESOLVED, "extern \"C\" C++ has C linkage");
+        assert_eq!(edges[0].target_relative_path.as_deref(), Some("impl.cpp"));
+    }
+
     #[test]
     fn python_ctypes_and_cffi_loads_are_candidate_boundaries() {
         let py = r#"
@@ -2291,8 +2420,8 @@ JNIEXPORT void JNICALL Java_p_Outer_top(void* e, void* o) {}
 
     #[test]
     fn adapter_identity_is_per_adapter_not_blanket() {
-        assert_eq!(adapter_identity("rust_c_import"), ("cross_language_ffi.rust_c", "rust-c-v1"));
-        assert_eq!(adapter_identity("rust_c_export"), ("cross_language_ffi.rust_c", "rust-c-v1"));
+        assert_eq!(adapter_identity("rust_c_import"), ("cross_language_ffi.rust_c", "rust-c-v2"));
+        assert_eq!(adapter_identity("rust_c_export"), ("cross_language_ffi.rust_c", "rust-c-v2"));
         assert_eq!(adapter_identity("python_native_load"), ("cross_language_ffi.python_native", "python-native-v1"));
         assert_eq!(adapter_identity("go_cgo"), ("cross_language_ffi.go_cgo", "go-cgo-v1"));
         assert_eq!(adapter_identity("jni_native_method"), ("cross_language_ffi.java_jni", "java-jni-v2"));
@@ -2316,7 +2445,7 @@ JNIEXPORT void JNICALL Java_p_Outer_top(void* e, void* o) {}
                 )
                 .unwrap()
         };
-        assert_eq!(version_of("rust_c_import"), "rust-c-v1");
+        assert_eq!(version_of("rust_c_import"), "rust-c-v2");
         assert_eq!(version_of("jni_native_method"), "java-jni-v2");
         // The stage-level run record carries the bumped stage version.
         record_run(db.connection(), "p", "r", RUN_COMPLETED, 2, 0, 2, None).unwrap();
