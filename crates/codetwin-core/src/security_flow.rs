@@ -37,7 +37,10 @@ pub const ANALYZER_ID: &str = "security_flow";
 // the evidence/persistence model (hence the `py-` prefix is dropped).
 // v7: Go + Java taint via a shared brace-language engine (`analyze_brace_language`
 // + `BraceLangSpec`); JS/Go/Java now share one engine.
-pub const ANALYZER_VERSION: &str = "taint-v7";
+// v8: interprocedural stitching (`interprocedural_flows`) — a real source that
+// flows through a uniquely-resolved call chain into an unsanitized sink is a
+// rung-4 cross-call data flow; per-function summaries (`summarize_*`) back it.
+pub const ANALYZER_VERSION: &str = "taint-v8";
 
 pub const RUN_PENDING: &str = "pending";
 pub const RUN_RUNNING: &str = "running";

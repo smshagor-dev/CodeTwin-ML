@@ -122,6 +122,97 @@ fn real_scan_detects_java_get_parameter_to_exec_flow() {
 }
 
 #[test]
+fn real_scan_detects_interprocedural_cross_file_flow_and_fix() {
+    let dir = tempfile::tempdir().unwrap();
+    // The untrusted value is read in app.py and passed to a sink in lib.py.
+    fs::write(
+        dir.path().join("app.py"),
+        "import lib\ndef handler():\n    name = request.args.get('name')\n    lib.run_cmd(name)\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("lib.py"),
+        "import os\ndef run_cmd(cmd):\n    os.system(cmd)\n",
+    )
+    .unwrap();
+
+    let db = Database::open_in_memory().unwrap();
+    let service = ProjectIndexService::new(&db);
+
+    // Scan A: the interprocedural flow is detected — source in app.py, sink in lib.py.
+    let a = service.index_project(dir.path()).unwrap();
+    let flows_a = security_flow::list_flows(db.connection(), &a.project_id, &a.run_id).unwrap();
+    let inter: Vec<_> = flows_a
+        .iter()
+        .filter(|f| f.source_relative_path == "app.py" && f.sink_relative_path == "lib.py")
+        .collect();
+    assert_eq!(inter.len(), 1, "one cross-file interprocedural flow");
+    assert_eq!(inter[0].confidence_rung, 4);
+    assert!(!inter[0].sanitized);
+    assert_eq!(inter[0].cwe.as_deref(), Some("CWE-78"));
+    assert_eq!(inter[0].sink_symbol.as_deref(), Some("os.system"));
+    assert!(inter[0].path_json.as_deref().unwrap().contains("run_cmd"));
+
+    // Scan B: sanitize the sink in the callee — the cross-file flow is mitigated.
+    fs::write(
+        dir.path().join("lib.py"),
+        "import os, shlex\ndef run_cmd(cmd):\n    os.system(shlex.quote(cmd))\n",
+    )
+    .unwrap();
+    let b = service.index_project(dir.path()).unwrap();
+    let flows_b = security_flow::list_flows(db.connection(), &b.project_id, &b.run_id).unwrap();
+    assert!(
+        !flows_b
+            .iter()
+            .any(|f| f.sink_relative_path == "lib.py" && !f.sanitized),
+        "after the callee sanitizes, there is no unsanitized interprocedural flow"
+    );
+
+    // Historical scan A remains immutable.
+    let flows_a_again =
+        security_flow::list_flows(db.connection(), &a.project_id, &a.run_id).unwrap();
+    assert!(flows_a_again
+        .iter()
+        .any(|f| f.sink_relative_path == "lib.py" && !f.sanitized));
+}
+
+#[test]
+fn real_scan_interprocedural_ambiguous_or_missing_callee_produces_no_flow() {
+    // Ambiguous: two definitions of run_cmd — the call cannot be resolved, so the
+    // analyzer never fabricates a flow. Missing: ext_run is defined nowhere.
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("app.py"),
+        "def handler():\n    name = request.args.get('name')\n    run_cmd(name)\n    ext_run(name)\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("a.py"),
+        "import os\ndef run_cmd(cmd):\n    os.system(cmd)\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("b.py"),
+        "def run_cmd(other):\n    pass\n",
+    )
+    .unwrap();
+
+    let db = Database::open_in_memory().unwrap();
+    let run = ProjectIndexService::new(&db).index_project(dir.path()).unwrap();
+    let flows = security_flow::list_flows(db.connection(), &run.project_id, &run.run_id).unwrap();
+    assert!(
+        !flows
+            .iter()
+            .any(|f| f.source_relative_path == "app.py" && f.sink_relative_path != "app.py"),
+        "an ambiguous or missing callee yields no interprocedural flow"
+    );
+    let rec = security_flow::load_run(db.connection(), &run.project_id, &run.run_id)
+        .unwrap()
+        .expect("record");
+    assert_eq!(rec.state, "completed");
+}
+
+#[test]
 fn project_without_python_records_unavailable_security_flow() {
     let dir = tempfile::tempdir().unwrap();
     fs::write(dir.path().join("README.md"), "# docs\n").unwrap();

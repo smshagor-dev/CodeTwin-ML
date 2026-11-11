@@ -2792,11 +2792,17 @@ fn analyze_and_persist_security(
             content_hash: pinned.get(path).map(String::as_str).unwrap_or(""),
         })
         .collect();
-    // Each analyzer filters to its own languages; run all and combine.
+    // Each analyzer filters to its own languages; run all and combine. The
+    // intra-procedural analyzers emit direct source→sink flows; the
+    // interprocedural stitcher adds source→call→sink flows tracked across
+    // uniquely-resolved calls (Stage 5.4). Identities differ (interprocedural
+    // sinks live in the callee file/line), and persistence upserts by a
+    // deterministic id, so the two sets combine without duplication.
     let mut flows = crate::security_flow::analyze_python(&files);
     flows.extend(crate::security_flow::analyze_js(&files));
     flows.extend(crate::security_flow::analyze_go(&files));
     flows.extend(crate::security_flow::analyze_java(&files));
+    flows.extend(crate::security_flow::interprocedural_flows(&files));
 
     let (state, reason) = if skipped > 0 {
         (
