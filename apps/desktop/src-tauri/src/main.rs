@@ -532,6 +532,7 @@ fn security_graph(
     search: Option<String>,
     include_sanitized: Option<bool>,
     max_edges: Option<usize>,
+    max_findings: Option<usize>,
     state: tauri::State<'_, AppState>,
 ) -> Result<codetwin_core::security_graph::SecurityGraph, String> {
     with_database(&state, |database| {
@@ -543,6 +544,7 @@ fn security_graph(
             search,
             include_sanitized: include_sanitized.unwrap_or(false),
             max_edges: max_edges.unwrap_or(0),
+            max_findings: max_findings.unwrap_or(0),
         };
         codetwin_core::security_graph::build_graph(database.connection(), &project_id, &query)
             .map_err(|e| e.to_string())

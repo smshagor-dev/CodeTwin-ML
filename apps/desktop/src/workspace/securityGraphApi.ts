@@ -85,6 +85,7 @@ export interface GraphQueryParams {
   search?: string | null;
   includeSanitized?: boolean;
   maxEdges?: number;
+  maxFindings?: number;
 }
 
 export const securityGraphApi = {
@@ -98,6 +99,7 @@ export const securityGraphApi = {
       search: params.search ?? null,
       includeSanitized: params.includeSanitized ?? false,
       maxEdges: params.maxEdges ?? null,
+      maxFindings: params.maxFindings ?? null,
     }),
   runs: (projectId: string) => invoke<GraphRun[]>("security_graph_runs", { projectId }),
 };

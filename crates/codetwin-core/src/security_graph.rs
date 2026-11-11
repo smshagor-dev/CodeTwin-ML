@@ -19,6 +19,21 @@ use serde::Serialize;
 pub const DEFAULT_MAX_EDGES: usize = 1500;
 pub const MAX_EDGES_CAP: usize = 6000;
 
+/// Default and hard cap on node-anchored findings (authorization) returned by a
+/// single graph query. Like edges, authorization findings are bounded so a
+/// workspace with a very large number of findings cannot produce an unbounded
+/// in-memory result.
+pub const DEFAULT_MAX_FINDINGS: usize = 2000;
+pub const MAX_FINDINGS_CAP: usize = 8000;
+
+/// Hard cap on rows a single category block will step from the database before
+/// it stops and reports truncation. Post-SQL filters (search, resolution,
+/// rung) can exclude most rows; without this guard a highly selective filter
+/// over a huge table would scan unbounded rows even though `max_edges` was
+/// never reached. The budget is generous enough that a legitimate result is
+/// effectively never cut, but a pathological scan is always bounded.
+const SCAN_BUDGET: usize = 50_000;
+
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct GraphNode {
     /// Stable id: `file:<path>` for an indexed file, `external:<label>` for an
@@ -126,6 +141,8 @@ pub struct GraphQuery {
     pub include_sanitized: bool,
     /// Maximum edges to return (clamped to [1, MAX_EDGES_CAP]).
     pub max_edges: usize,
+    /// Maximum node-anchored findings to return (clamped to [1, MAX_FINDINGS_CAP]).
+    pub max_findings: usize,
 }
 
 impl GraphQuery {
@@ -134,6 +151,13 @@ impl GraphQuery {
             DEFAULT_MAX_EDGES
         } else {
             self.max_edges.min(MAX_EDGES_CAP)
+        }
+    }
+    fn effective_max_findings(&self) -> usize {
+        if self.max_findings == 0 {
+            DEFAULT_MAX_FINDINGS
+        } else {
+            self.max_findings.min(MAX_FINDINGS_CAP)
         }
     }
     fn wants(&self, category: &str) -> bool {
@@ -296,8 +320,14 @@ pub fn build_graph(
                 evidence: r.get(11)?,
             })
         })?;
+        let mut scanned = 0usize;
         for row in rows {
             let row = row?;
+            scanned += 1;
+            if scanned > SCAN_BUDGET {
+                truncated = true;
+                break;
+            }
             if !query.resolution_ok(&row.resolution_state) {
                 continue;
             }
@@ -377,8 +407,14 @@ pub fn build_graph(
                 evidence: r.get(14)?,
             })
         })?;
+        let mut scanned = 0usize;
         for row in rows {
             let row = row?;
+            scanned += 1;
+            if scanned > SCAN_BUDGET {
+                truncated = true;
+                break;
+            }
             if !query.wants(&row.category) || !query.resolution_ok(&row.resolution_state) {
                 continue;
             }
@@ -465,8 +501,14 @@ pub fn build_graph(
                 resolution_detail: r.get(11)?,
             })
         })?;
+        let mut scanned = 0usize;
         for row in rows {
             let row = row?;
+            scanned += 1;
+            if scanned > SCAN_BUDGET {
+                truncated = true;
+                break;
+            }
             if row.sanitized && !query.include_sanitized {
                 continue;
             }
@@ -510,6 +552,7 @@ pub fn build_graph(
 
     // ---- Authorization findings (node-anchored) ----
     if query.wants("authz") {
+        let max_findings = query.effective_max_findings();
         let mut stmt = connection.prepare(
             "SELECT relative_path, language, function_name, handler_line, finding_class, \
                     guard_state, sensitive_operation, confidence_rung, cwe, evidence, resolution_detail \
@@ -531,8 +574,14 @@ pub fn build_graph(
                 resolution_detail: r.get(10)?,
             })
         })?;
+        let mut scanned = 0usize;
         for row in rows {
             let row = row?;
+            scanned += 1;
+            if scanned > SCAN_BUDGET {
+                truncated = true;
+                break;
+            }
             if let Some(min) = query.min_rung {
                 if row.rung < min {
                     continue;
@@ -540,6 +589,10 @@ pub fn build_graph(
             }
             if !query.search_matches(&[&row.path, &row.finding_class]) {
                 continue;
+            }
+            if summary.authz_findings >= max_findings {
+                truncated = true;
+                break;
             }
             let id = builder.file_node(&row.path, Some(&row.language));
             builder.mark_category(&id, "authz");
@@ -834,6 +887,41 @@ mod tests {
         let capped = GraphQuery { max_edges: usize::MAX, ..Default::default() };
         let g2 = build_graph(db.connection(), &p, &capped).unwrap();
         assert!(g2.edges.len() <= MAX_EDGES_CAP, "never exceeds the hard cap");
+    }
+
+    #[test]
+    fn authz_findings_are_bounded_and_marked_truncated() {
+        // A project with far more authorization findings than the default cap
+        // must return a bounded result (never the full set) with `truncated`
+        // set — the authz block cannot produce an unbounded in-memory graph.
+        let db = Database::open_in_memory().unwrap();
+        let (p, r) = seed(&db);
+        let total = DEFAULT_MAX_FINDINGS + 150;
+        {
+            let conn = db.connection();
+            let tx = conn.unchecked_transaction().unwrap();
+            for i in 0..total {
+                tx.execute(
+                    "INSERT INTO authz_findings(id,project_id,run_id,relative_path,language,function_name,handler_line,sensitive_operation,operation_line,operation_evidence,finding_class,guard_state,confidence_rung,cwe,source_content_hash,evidence,analyzer_id,analyzer_version) \
+                     VALUES (?1,'p',?2,?3,'Ruby','refund',2,'refund',3,'process_refund','missing_authorization','missing',3,'CWE-862','h','ev','authz','v1')",
+                    params![format!("af{i}"), r, format!("c{i}.rb")],
+                ).unwrap();
+            }
+            tx.commit().unwrap();
+        }
+        let g = build_graph(db.connection(), &p, &GraphQuery::default()).unwrap();
+        assert_eq!(
+            g.summary.authz_findings, DEFAULT_MAX_FINDINGS,
+            "findings bounded to the default cap"
+        );
+        assert!(g.truncated, "the result reports it was truncated");
+        // A caller can raise the cap but never beyond the hard maximum.
+        let capped = GraphQuery { max_findings: usize::MAX, ..Default::default() };
+        let g2 = build_graph(db.connection(), &p, &capped).unwrap();
+        assert!(
+            g2.summary.authz_findings <= MAX_FINDINGS_CAP,
+            "never exceeds the hard findings cap"
+        );
     }
 
     #[test]

@@ -73,6 +73,32 @@ fn build_fixture(root: &Path) {
         "secure_admin.py",
         "@admin_required\ndef grant():\n    make_admin(request.args.get('uid'))\n",
     );
+
+    // ---- gRPC: a Go generated-client stub call resolves to a .proto service
+    //      (resolved); the proto owns the service. ----
+    write(
+        root,
+        "rpc/greeter.proto",
+        "syntax = \"proto3\";\npackage demo;\nservice Greeter {\n  rpc SayHello (HelloReq) returns (HelloResp);\n}\nmessage HelloReq { string name = 1; }\nmessage HelloResp { string msg = 1; }\n",
+    );
+    write(
+        root,
+        "rpc/client.go",
+        "package main\nimport \"context\"\nfunc run(conn interface{}, ctx context.Context){\n  c := demo.NewGreeterClient(conn)\n  _, _ = c.SayHello(ctx, &demo.HelloReq{})\n}\n",
+    );
+
+    // ---- IPC: a Node parent forks a worker that handles messages (resolved by
+    //      sender-relative path to a process.on('message') receiver). ----
+    write(
+        root,
+        "ipc/main.js",
+        "const cp = require('child_process');\nconst child = cp.fork('./worker.js');\nchild.send({ task: 'run' });\n",
+    );
+    write(
+        root,
+        "ipc/worker.js",
+        "process.on('message', (m) => {\n  handle(m.task);\n});\n",
+    );
 }
 
 fn taint_edges(graph: &SecurityGraph) -> Vec<&codetwin_core::security_graph::GraphEdge> {
@@ -88,11 +114,30 @@ fn mixed_language_project_exercises_every_boundary_end_to_end() {
     let run = ProjectIndexService::new(&db).index_project(dir.path()).unwrap();
     let g = build_graph(db.connection(), &run.project_id, &GraphQuery::default()).unwrap();
 
-    // Every boundary category is represented.
+    // Every boundary category is represented (FFI + REST + gRPC + IPC + taint + authz).
     assert!(g.summary.ffi_edges >= 1, "FFI edges present: {:?}", g.summary);
     assert!(g.summary.rest_edges >= 1, "REST edges present: {:?}", g.summary);
+    assert!(g.summary.grpc_edges >= 1, "gRPC edges present: {:?}", g.summary);
+    assert!(g.summary.ipc_edges >= 1, "IPC edges present: {:?}", g.summary);
     assert!(g.summary.taint_edges >= 2, "python + js taint flows present: {:?}", g.summary);
     assert!(g.summary.authz_findings >= 1, "authorization findings present: {:?}", g.summary);
+
+    // gRPC: the Go client stub call resolves to the proto service (never invented).
+    assert!(
+        g.edges.iter().any(|e| e.category == "grpc"
+            && e.resolution_state.as_deref() == Some("resolved")
+            && e.target_path.as_deref() == Some("rpc/greeter.proto")),
+        "resolved Go→proto gRPC edge: {:?}",
+        g.edges.iter().filter(|e| e.category == "grpc").collect::<Vec<_>>()
+    );
+    // IPC: the Node fork resolves to the worker's message handler.
+    assert!(
+        g.edges.iter().any(|e| e.category == "ipc"
+            && e.resolution_state.as_deref() == Some("resolved")
+            && e.target_path.as_deref() == Some("ipc/worker.js")),
+        "resolved Node fork→worker IPC edge: {:?}",
+        g.edges.iter().filter(|e| e.category == "ipc").collect::<Vec<_>>()
+    );
 
     // FFI: the Rust import of a defined C symbol resolves to the C file.
     assert!(
@@ -168,4 +213,97 @@ fn mixed_language_project_exercises_every_boundary_end_to_end() {
     assert_eq!(fp, 0, "no false positives on any secure control");
     assert!((precision - 1.0).abs() < f64::EPSILON, "precision = {precision}");
     assert!(recall >= 0.75, "recall = {recall} (tp={tp})");
+}
+
+/// Finding lifecycle: a vulnerability that is genuinely fixed in the source must
+/// NOT remain open after a rescan (the new run's graph is clean), while the
+/// historical run that observed it stays immutable. Each scan is a fresh,
+/// run-scoped snapshot, so a fix is reflected by absence in the latest run —
+/// findings are never carried forward or left stale.
+#[test]
+fn fixed_vulnerabilities_do_not_remain_open_after_rescan() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+
+    // ---- Scan A: a live command-injection taint flow + an unguarded refund route. ----
+    write(
+        root,
+        "jobs/vuln.py",
+        "from flask import request\nimport os\n\ndef run_cmd():\n    cmd = request.args.get('cmd')\n    os.system(cmd)\n",
+    );
+    write(
+        root,
+        "api/refund.py",
+        "@app.post(\"/refund\")\ndef do_refund():\n    process_refund(request.args.get('id'))\n",
+    );
+
+    let db = Database::open_in_memory().unwrap();
+    let svc = ProjectIndexService::new(&db);
+    let a = svc.index_project(root).unwrap();
+    let g_a = build_graph(db.connection(), &a.project_id, &GraphQuery::default()).unwrap();
+
+    // A observes both: a live (unsanitized) CWE-78 taint flow and a missing-authz finding.
+    let a_taint_open = g_a
+        .edges
+        .iter()
+        .any(|e| e.category == "taint" && e.source_path == "jobs/vuln.py" && !e.sanitized);
+    assert!(a_taint_open, "scan A sees the live taint flow: {:?}", taint_edges(&g_a));
+    let a_authz_open = g_a
+        .nodes
+        .iter()
+        .flat_map(|n| n.findings.iter())
+        .any(|f| f.file == "api/refund.py" && f.class == "missing_authorization");
+    assert!(a_authz_open, "scan A sees the missing-authorization finding");
+
+    // ---- Fix BOTH in source, then rescan (B). ----
+    // Taint: sanitize the command with shlex.quote. Authz: add an authorization guard.
+    write(
+        root,
+        "jobs/vuln.py",
+        "from flask import request\nimport os\nimport shlex\n\ndef run_cmd():\n    cmd = shlex.quote(request.args.get('cmd'))\n    os.system(cmd)\n",
+    );
+    write(
+        root,
+        "api/refund.py",
+        "@admin_required\n@app.post(\"/refund\")\ndef do_refund():\n    process_refund(request.args.get('id'))\n",
+    );
+    let b = svc.index_project(root).unwrap();
+    assert_ne!(a.run_id, b.run_id);
+    let g_b = build_graph(db.connection(), &b.project_id, &GraphQuery::default()).unwrap();
+
+    // B is clean: the fixed taint flow is not a live edge, the fixed route is not flagged.
+    let b_taint_open = g_b
+        .edges
+        .iter()
+        .any(|e| e.category == "taint" && e.source_path == "jobs/vuln.py" && !e.sanitized);
+    assert!(!b_taint_open, "the fixed taint flow is not open in B: {:?}", taint_edges(&g_b));
+    let b_authz_open = g_b
+        .nodes
+        .iter()
+        .flat_map(|n| n.findings.iter())
+        .any(|f| f.file == "api/refund.py" && f.class == "missing_authorization");
+    assert!(!b_authz_open, "the fixed route is not a missing-authorization finding in B");
+
+    // ---- Historical immutability: A still shows the original findings. ----
+    let g_a_again = build_graph(
+        db.connection(),
+        &a.project_id,
+        &GraphQuery { run_id: Some(a.run_id.clone()), ..Default::default() },
+    )
+    .unwrap();
+    assert!(
+        g_a_again
+            .edges
+            .iter()
+            .any(|e| e.category == "taint" && e.source_path == "jobs/vuln.py" && !e.sanitized),
+        "run A's taint history is immutable"
+    );
+    assert!(
+        g_a_again
+            .nodes
+            .iter()
+            .flat_map(|n| n.findings.iter())
+            .any(|f| f.file == "api/refund.py" && f.class == "missing_authorization"),
+        "run A's authz history is immutable"
+    );
 }
