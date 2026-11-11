@@ -40,7 +40,13 @@ pub const ANALYZER_ID: &str = "security_flow";
 // v8: interprocedural stitching (`interprocedural_flows`) — a real source that
 // flows through a uniquely-resolved call chain into an unsanitized sink is a
 // rung-4 cross-call data flow; per-function summaries (`summarize_*`) back it.
-pub const ANALYZER_VERSION: &str = "taint-v8";
+// v9: cross-boundary propagation (`cross_boundary_flows`, Stage 5.4 item 5) — an
+// untrusted value that reaches a RESOLVED FFI / REST / gRPC / IPC boundary call
+// site is recorded as a rung-3 potential flow (the value demonstrably crosses a
+// trust boundary; the far-side sink and argument→parameter identity are NOT
+// statically verifiable across these boundaries, so taint is never propagated
+// past the crossing and rung-4 is never emitted for a boundary-crossing value).
+pub const ANALYZER_VERSION: &str = "taint-v9";
 
 pub const RUN_PENDING: &str = "pending";
 pub const RUN_RUNNING: &str = "running";
@@ -2125,6 +2131,193 @@ pub fn return_propagated_flows(files: &[SourceFile]) -> Vec<SecurityFlow> {
     flows
 }
 
+/// A RESOLVED cross-process / cross-language boundary that a tracked value can
+/// cross, abstracted from both `cross_language_edges` (FFI) and
+/// `service_boundary_edges` (REST / gRPC / IPC) so [`cross_boundary_flows`] is a
+/// single pure, DB-free function. Only resolved edges are ever turned into a
+/// `ResolvedBoundary`; a candidate / ambiguous / unresolved edge is dropped by
+/// the DB layer and never reaches the propagator.
+#[derive(Debug, Clone)]
+pub struct ResolvedBoundary {
+    /// `"ffi" | "rest" | "grpc" | "ipc"` — the boundary family, for evidence.
+    pub category: String,
+    /// The file that holds the client / caller side of the boundary.
+    pub source_relative_path: String,
+    /// The client / import call-site line (service-boundary edges carry the exact
+    /// call site). `None` for FFI edges, whose recorded line is the `extern`
+    /// declaration, not the invocation — FFI is matched by `call_symbol` instead.
+    pub source_line: Option<i64>,
+    /// The symbol invoked at the boundary (the native function for an FFI edge),
+    /// matched against a caller's call expression. `None` when unknown.
+    pub call_symbol: Option<String>,
+    /// The resolved far side, for evidence / the sink location. `None` keeps the
+    /// crossing anchored at the caller.
+    pub target_relative_path: Option<String>,
+    /// A human-readable identity of the far side (target symbol, route template or
+    /// service identity) — never invented; always drawn from the resolved edge.
+    pub target_identity: String,
+    /// The trust boundary the resolved edge crosses (e.g. `managed_to_native`,
+    /// `client_to_server`, `same_host_ipc`).
+    pub trust_boundary: String,
+}
+
+/// Cross-boundary taint propagation (Stage 5.4 item 5).
+///
+/// For every RESOLVED FFI / REST / gRPC / IPC boundary, this reports when an
+/// untrusted value is demonstrably tracked (intra-procedurally) into the boundary
+/// call site on the caller side. Such a value crosses a trust boundary, which is
+/// a real attack surface (request forgery, injection into a downstream service,
+/// untrusted data handed to native code).
+///
+/// Evidence rung: **rung-3 (potential flow)**. The value is tracked *up to* the
+/// crossing with intra-procedural proof, but NOT past it: the argument→parameter
+/// identity is not statically verifiable across these boundaries (HTTP and IPC
+/// map by field / message name at run time, not by a resolved positional
+/// parameter; an FFI target is native code this engine does not taint-analyze).
+/// Per the evidence ladder we therefore never propagate the taint past the
+/// boundary and never emit rung-4 for a boundary-crossing value — only when a
+/// future adapter supplies a *verified* argument→parameter mapping could a
+/// far-side sink be demonstrated. A sanitized value is not reported.
+///
+/// `boundaries` must already be filtered to `resolution_state = 'resolved'`
+/// (requirement: resolved edges only). The function performs no recursion; it is
+/// a single pass over caller call sites, so a cyclic boundary set terminates.
+pub fn cross_boundary_flows(
+    files: &[SourceFile],
+    boundaries: &[ResolvedBoundary],
+) -> Vec<SecurityFlow> {
+    if boundaries.is_empty() {
+        return Vec::new();
+    }
+    // Index resolved boundaries for O(1) matching against caller call sites:
+    // service boundaries by (file, call line), FFI boundaries by (file, symbol).
+    let mut by_line: BTreeMap<(String, i64), Vec<usize>> = BTreeMap::new();
+    let mut by_symbol: BTreeMap<(String, String), Vec<usize>> = BTreeMap::new();
+    for (bi, b) in boundaries.iter().enumerate() {
+        if let Some(line) = b.source_line {
+            by_line
+                .entry((b.source_relative_path.clone(), line))
+                .or_default()
+                .push(bi);
+        }
+        if let Some(sym) = &b.call_symbol {
+            by_symbol
+                .entry((b.source_relative_path.clone(), sym.clone()))
+                .or_default()
+                .push(bi);
+        }
+    }
+
+    let mut flows = Vec::new();
+    let mut seen: BTreeSet<(String, i64, usize)> = BTreeSet::new();
+    for pass in run_all_functions(files, &BTreeMap::new()) {
+        for call in &pass.calls {
+            // A boundary matches this call either by exact call-site line (service
+            // boundaries record the precise client line) or by the invoked symbol
+            // (FFI, whose edge line is the declaration, not the call).
+            let mut matched: Vec<usize> = Vec::new();
+            if let Some(ids) = by_line.get(&(pass.relative_path.clone(), call.line)) {
+                matched.extend(ids.iter().copied());
+            }
+            if let Some(ids) =
+                by_symbol.get(&(pass.relative_path.clone(), callee_last(&call.callee).to_string()))
+            {
+                matched.extend(ids.iter().copied());
+            }
+            if matched.is_empty() {
+                continue;
+            }
+            matched.sort_unstable();
+            matched.dedup();
+            for arg in &call.args {
+                // Only a REAL untrusted value starts a reported crossing, and a
+                // sanitized value is not a vulnerability.
+                if !is_real_source(&arg.taint) || arg.taint.sanitized {
+                    continue;
+                }
+                for &bi in &matched {
+                    let b = &boundaries[bi];
+                    // One crossing per (file, line, boundary) regardless of how
+                    // many tracked identifiers alias the same source.
+                    if !seen.insert((pass.relative_path.clone(), call.line, bi)) {
+                        continue;
+                    }
+                    let sink_path = b
+                        .target_relative_path
+                        .clone()
+                        .unwrap_or_else(|| pass.relative_path.clone());
+                    let nodes = vec![
+                        serde_json::json!({
+                            "source": arg.taint.source_symbol,
+                            "file": pass.relative_path,
+                            "line": arg.taint.source_line,
+                        }),
+                        serde_json::json!({
+                            "boundary": b.category,
+                            "call": call.callee,
+                            "file": pass.relative_path,
+                            "line": call.line,
+                            "resolution": "resolved",
+                            "trust_boundary": b.trust_boundary,
+                            "target": b.target_identity,
+                            "target_file": b.target_relative_path,
+                        }),
+                    ];
+                    flows.push(SecurityFlow {
+                        source_relative_path: pass.relative_path.clone(),
+                        source_line: Some(arg.taint.source_line),
+                        source_kind: arg.taint.source_kind.clone(),
+                        source_symbol: Some(arg.taint.source_symbol.clone()),
+                        sink_relative_path: sink_path,
+                        sink_line: Some(call.line),
+                        sink_kind: format!("{}_boundary_egress", b.category),
+                        sink_symbol: Some(b.target_identity.clone()),
+                        tainted_symbol: Some(arg.taint.source_symbol.clone()),
+                        language: pass.language.clone(),
+                        source_content_hash: pass.content_hash.clone(),
+                        confidence_rung: RUNG_POTENTIAL,
+                        sanitized: false,
+                        sanitizer_evidence: None,
+                        cwe: None,
+                        path_json: serde_json::to_string(&nodes).ok(),
+                        evidence: format!(
+                            "untrusted value {} crosses a resolved {} boundary ({}) into {} — \
+                             crosses a trust boundary (rung-3 potential: the far-side sink is not \
+                             proven by this analyzer)",
+                            arg.taint.source_symbol, b.category, b.trust_boundary, b.target_identity
+                        ),
+                        resolution_detail: Some(
+                            "boundary edge resolved; argument→far-side-parameter identity is not \
+                             statically verifiable across this boundary, so taint is not propagated \
+                             past the crossing (no rung-4)"
+                                .to_string(),
+                        ),
+                    });
+                }
+            }
+        }
+    }
+
+    flows.sort_by(|a, b| {
+        (
+            &a.source_relative_path,
+            a.source_line,
+            &a.sink_relative_path,
+            a.sink_line,
+            &a.sink_symbol,
+        )
+            .cmp(&(
+                &b.source_relative_path,
+                b.source_line,
+                &b.sink_relative_path,
+                b.sink_line,
+                &b.sink_symbol,
+            ))
+    });
+    flows.dedup();
+    flows
+}
+
 // ---- persistence ----
 
 fn insert_flow(
@@ -2953,6 +3146,121 @@ mod tests {
         assert_eq!(flows.len(), 1);
         assert_eq!(flows[0].sink_symbol.as_deref(), Some("cp.exec"));
         assert_eq!(flows[0].cwe.as_deref(), Some("CWE-78"));
+    }
+
+    // ---- cross-boundary (Stage 5.4 item 5) ----
+
+    fn rest_boundary(src_path: &str, line: i64, target: &str) -> ResolvedBoundary {
+        ResolvedBoundary {
+            category: "rest".to_string(),
+            source_relative_path: src_path.to_string(),
+            source_line: Some(line),
+            call_symbol: None,
+            target_relative_path: Some("server.py".to_string()),
+            target_identity: target.to_string(),
+            trust_boundary: "client_to_server".to_string(),
+        }
+    }
+
+    #[test]
+    fn untrusted_value_into_a_resolved_rest_boundary_is_a_rung3_crossing() {
+        let js = "function handler(req, res) {\n  const target = req.query.url;\n  fetch(target);\n}\n";
+        let b = vec![rest_boundary("app.js", 3, "/proxy")];
+        let flows = cross_boundary_flows(&[jsfile("app.js", js)], &b);
+        assert_eq!(flows.len(), 1, "one resolved crossing");
+        let f = &flows[0];
+        assert_eq!(f.confidence_rung, RUNG_POTENTIAL, "boundary crossing is rung-3, never rung-4");
+        assert_eq!(f.sink_kind, "rest_boundary_egress");
+        assert_eq!(f.sink_symbol.as_deref(), Some("/proxy"));
+        assert_eq!(f.sink_relative_path, "server.py");
+        assert_eq!(f.source_symbol.as_deref(), Some("req.query"));
+        assert!(!f.sanitized);
+        assert_eq!(f.cwe, None, "a boundary egress is not claimed as a specific CWE");
+        assert!(f.path_json.as_deref().unwrap().contains("\"resolution\":\"resolved\""));
+    }
+
+    #[test]
+    fn no_resolved_boundary_means_no_crossing_is_reported() {
+        // The DB layer passes ONLY resolved edges; an ambiguous / unresolved /
+        // candidate edge is filtered out and never reaches the propagator.
+        let js = "function handler(req, res) {\n  const target = req.query.url;\n  fetch(target);\n}\n";
+        let flows = cross_boundary_flows(&[jsfile("app.js", js)], &[]);
+        assert!(flows.is_empty(), "no resolved boundary ⇒ no crossing, even with a live untrusted value");
+    }
+
+    #[test]
+    fn a_resolved_boundary_with_no_untrusted_value_is_not_a_crossing() {
+        let js = "function handler(req, res) {\n  fetch('https://example.com/health');\n}\n";
+        let b = vec![rest_boundary("app.js", 2, "/health")];
+        let flows = cross_boundary_flows(&[jsfile("app.js", js)], &b);
+        assert!(flows.is_empty(), "a constant argument carries no taint across the boundary");
+    }
+
+    #[test]
+    fn a_sanitized_value_crossing_a_boundary_is_not_reported() {
+        // `int(...)` sanitizes the value before it reaches the boundary call.
+        let py = "def h():\n raw = request.args.get('id')\n x = int(raw)\n call_service(x)\n";
+        let b = vec![ResolvedBoundary {
+            category: "rest".to_string(),
+            source_relative_path: "client.py".to_string(),
+            source_line: Some(4),
+            call_symbol: None,
+            target_relative_path: Some("server.py".to_string()),
+            target_identity: "/svc".to_string(),
+            trust_boundary: "client_to_server".to_string(),
+        }];
+        let flows = cross_boundary_flows(&[file("client.py", py)], &b);
+        assert!(flows.is_empty(), "a sanitized value is not an untrusted crossing");
+    }
+
+    #[test]
+    fn ffi_boundary_matches_by_native_target_symbol() {
+        // Go cgo: the edge line is the `import "C"` / preamble, not the call, so an
+        // FFI boundary is matched by the invoked native symbol instead.
+        let go = "func handler(w http.ResponseWriter, r *http.Request) {\n\tname := r.FormValue(\"n\")\n\tC.process(name)\n}\n";
+        let b = vec![ResolvedBoundary {
+            category: "ffi".to_string(),
+            source_relative_path: "main.go".to_string(),
+            source_line: None,
+            call_symbol: Some("process".to_string()),
+            target_relative_path: Some("native.c".to_string()),
+            target_identity: "process".to_string(),
+            trust_boundary: "managed_to_native".to_string(),
+        }];
+        let flows = cross_boundary_flows(&[gofile("main.go", go)], &b);
+        assert_eq!(flows.len(), 1, "untrusted value into a resolved native call");
+        assert_eq!(flows[0].confidence_rung, RUNG_POTENTIAL);
+        assert_eq!(flows[0].sink_kind, "ffi_boundary_egress");
+        assert_eq!(flows[0].sink_relative_path, "native.c");
+    }
+
+    #[test]
+    fn cross_boundary_never_emits_rung4_or_rung5() {
+        let js = "function handler(req, res) {\n  const target = req.query.url;\n  fetch(target);\n  post(target);\n}\n";
+        let b = vec![
+            rest_boundary("app.js", 3, "/a"),
+            rest_boundary("app.js", 4, "/b"),
+        ];
+        let flows = cross_boundary_flows(&[jsfile("app.js", js)], &b);
+        assert_eq!(flows.len(), 2);
+        assert!(
+            flows.iter().all(|f| f.confidence_rung == RUNG_POTENTIAL),
+            "a boundary-crossing value is never promoted to verified/confirmed"
+        );
+    }
+
+    #[test]
+    fn cross_boundary_terminates_and_is_bounded_on_many_boundaries_one_site() {
+        // Many resolved boundaries pinned to the same call site must not loop and
+        // must collapse to one crossing per (site, boundary) — no runaway output.
+        let js = "function handler(req, res) {\n  const target = req.query.url;\n  fetch(target);\n}\n";
+        let mut b = Vec::new();
+        for _ in 0..50 {
+            b.push(rest_boundary("app.js", 3, "/proxy"));
+        }
+        let flows = cross_boundary_flows(&[jsfile("app.js", js)], &b);
+        // 50 identical resolved edges on one site collapse to the distinct crossing.
+        assert_eq!(flows.len(), 1, "duplicate boundaries on one site do not multiply output");
     }
 
     #[test]

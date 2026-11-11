@@ -213,6 +213,81 @@ fn real_scan_interprocedural_ambiguous_or_missing_callee_produces_no_flow() {
 }
 
 #[test]
+fn real_scan_cross_boundary_rest_egress_is_rung3_and_requires_resolution() {
+    // Stage 5.4 item 5: an untrusted value that reaches a RESOLVED REST boundary
+    // crosses a trust boundary and is reported at rung-3 (potential) — never
+    // rung-4, because the far-side argument→parameter identity is not verifiable
+    // across HTTP. A value into an UNRESOLVED boundary is not a crossing.
+    let dir = tempfile::tempdir().unwrap();
+    // A Python FastAPI server exposing a parameterized route the client resolves.
+    fs::write(
+        dir.path().join("server.py"),
+        "from fastapi import FastAPI\napp = FastAPI()\n\n@app.get(\"/users/{id}\")\ndef get_user(id: int):\n    return {\"id\": id}\n",
+    )
+    .unwrap();
+    // A TS gateway that forwards an untrusted request value across the resolved
+    // boundary (line 4), plus an external call with a dynamic host that does NOT
+    // resolve (line 5, negative control).
+    fs::write(
+        dir.path().join("gateway.ts"),
+        "export function proxy(req, res) {\n  const id = req.query.id;\n  const host = req.query.host;\n  fetch(`/users/${id}`);\n  fetch(`https://${host}.example.com/x`);\n  return res;\n}\n",
+    )
+    .unwrap();
+
+    let db = Database::open_in_memory().unwrap();
+    let service = ProjectIndexService::new(&db);
+    let a = service.index_project(dir.path()).unwrap();
+
+    let egress_a: Vec<_> = security_flow::list_flows(db.connection(), &a.project_id, &a.run_id)
+        .unwrap()
+        .into_iter()
+        .filter(|f| f.sink_kind == "rest_boundary_egress")
+        .collect();
+    assert_eq!(egress_a.len(), 1, "exactly one resolved REST crossing; the dynamic external call is unresolved and not a crossing");
+    let f = &egress_a[0];
+    assert_eq!(f.confidence_rung, 3, "a boundary crossing is rung-3, never rung-4");
+    assert_eq!(f.source_relative_path, "gateway.ts");
+    assert_eq!(f.source_symbol.as_deref(), Some("req.query"));
+    assert_eq!(f.sink_relative_path, "server.py");
+    assert_eq!(f.sink_symbol.as_deref(), Some("/users/{id}"));
+    assert!(!f.sanitized);
+    assert_eq!(f.cwe, None);
+
+    // No boundary-crossing flow is ever emitted at rung-4/5.
+    let all_a = security_flow::list_flows(db.connection(), &a.project_id, &a.run_id).unwrap();
+    assert!(
+        all_a
+            .iter()
+            .filter(|f| f.sink_kind.ends_with("_boundary_egress"))
+            .all(|f| f.confidence_rung == 3),
+        "boundary egress never promotes past rung-3"
+    );
+
+    // Rescan B: change the SERVER route; the client is unchanged. The full-snapshot
+    // rescan re-resolves the unchanged client → unresolved → the crossing is gone.
+    fs::write(
+        dir.path().join("server.py"),
+        "from fastapi import FastAPI\napp = FastAPI()\n\n@app.get(\"/accounts/{id}\")\ndef get_account(id: int):\n    return {\"id\": id}\n",
+    )
+    .unwrap();
+    let b = service.index_project(dir.path()).unwrap();
+    let egress_b = security_flow::list_flows(db.connection(), &b.project_id, &b.run_id)
+        .unwrap()
+        .into_iter()
+        .filter(|f| f.sink_kind == "rest_boundary_egress")
+        .count();
+    assert_eq!(egress_b, 0, "an unresolved boundary carries no taint across");
+
+    // Historical A is immutable.
+    let egress_a_again = security_flow::list_flows(db.connection(), &a.project_id, &a.run_id)
+        .unwrap()
+        .into_iter()
+        .filter(|f| f.sink_kind == "rest_boundary_egress")
+        .count();
+    assert_eq!(egress_a_again, 1, "A's cross-boundary history is unchanged by the rescan");
+}
+
+#[test]
 fn project_without_python_records_unavailable_security_flow() {
     let dir = tempfile::tempdir().unwrap();
     fs::write(dir.path().join("README.md"), "# docs\n").unwrap();

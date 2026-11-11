@@ -2804,6 +2804,14 @@ fn analyze_and_persist_security(
     flows.extend(crate::security_flow::analyze_java(&files));
     flows.extend(crate::security_flow::interprocedural_flows(&files));
     flows.extend(crate::security_flow::return_propagated_flows(&files));
+    // Cross-boundary (Stage 5.4 item 5): an untrusted value that reaches a
+    // RESOLVED FFI / REST / gRPC / IPC boundary call site crosses a trust
+    // boundary (rung-3 potential). The FFI edges (cross_language_edges) and the
+    // service edges (service_boundary_edges) were persisted earlier in THIS run,
+    // so we read them back, keep only the resolved ones, and never infer a value
+    // transfer from a structural / candidate / ambiguous / unresolved edge.
+    let boundaries = resolved_boundaries_for_run(connection, &project.id, run_id);
+    flows.extend(crate::security_flow::cross_boundary_flows(&files, &boundaries));
 
     let (state, reason) = if skipped > 0 {
         (
@@ -2826,6 +2834,70 @@ fn analyze_and_persist_security(
         reason.as_deref(),
     )
     .map_err(Into::into)
+}
+
+/// Load the RESOLVED boundaries for a run and project them into the DB-free
+/// [`crate::security_flow::ResolvedBoundary`] shape the cross-boundary propagator
+/// consumes. Only `resolution_state = 'resolved'` edges are kept — a candidate /
+/// ambiguous / unresolved / unsupported edge never carries taint across. The edge
+/// tables were written earlier in this same run; cross-boundary flows are additive
+/// enrichment, so a read fault degrades to "no boundaries" rather than failing the
+/// whole security run (the primary intra/inter-procedural flows still persist).
+fn resolved_boundaries_for_run(
+    connection: &Connection,
+    project_id: &str,
+    run_id: &str,
+) -> Vec<crate::security_flow::ResolvedBoundary> {
+    use crate::security_flow::ResolvedBoundary;
+    let mut out: Vec<ResolvedBoundary> = Vec::new();
+    // FFI edges (cross_language_edges): the recorded line is the `extern`
+    // declaration, not the call site, so match by the native target symbol.
+    if let Ok(edges) = crate::cross_language::list_edges(connection, project_id, run_id) {
+        for e in edges
+            .into_iter()
+            .filter(|e| e.resolution_state == crate::cross_language::STATE_RESOLVED)
+        {
+            let target_identity = e
+                .target_symbol
+                .clone()
+                .or_else(|| e.source_symbol.clone())
+                .unwrap_or_else(|| e.boundary_type.clone());
+            out.push(ResolvedBoundary {
+                category: "ffi".to_string(),
+                source_relative_path: e.source_relative_path,
+                source_line: None,
+                call_symbol: e.target_symbol.clone(),
+                target_relative_path: e.target_relative_path,
+                target_identity,
+                trust_boundary: e.trust_boundary,
+            });
+        }
+    }
+    // Service edges (service_boundary_edges): REST / gRPC / IPC. The client call
+    // site line is exact, so match by line.
+    if let Ok(edges) = crate::service_boundary::list_edges(connection, project_id, run_id) {
+        for e in edges
+            .into_iter()
+            .filter(|e| e.resolution_state == crate::service_boundary::STATE_RESOLVED)
+        {
+            let target_identity = e
+                .route_template
+                .clone()
+                .or_else(|| e.service_identity.clone())
+                .or_else(|| e.target_symbol.clone())
+                .unwrap_or_else(|| e.category.clone());
+            out.push(ResolvedBoundary {
+                category: e.category,
+                source_relative_path: e.source_relative_path,
+                source_line: e.source_start_line,
+                call_symbol: None,
+                target_relative_path: e.target_relative_path,
+                target_identity,
+                trust_boundary: e.trust_boundary,
+            });
+        }
+    }
+    out
 }
 
 /// Run one service-boundary category with the standard lifecycle: publish
