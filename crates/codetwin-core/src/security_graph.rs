@@ -808,6 +808,35 @@ mod tests {
     }
 
     #[test]
+    fn default_bound_holds_at_scale_and_is_marked_truncated() {
+        // Stage 10 perf/hardening: a project with far more edges than the default
+        // cap returns a bounded result (never the full set) with `truncated` set,
+        // so a huge workspace cannot produce an unbounded graph.
+        let db = Database::open_in_memory().unwrap();
+        let (p, r) = seed(&db);
+        let total = DEFAULT_MAX_EDGES + 200;
+        {
+            let conn = db.connection();
+            let tx = conn.unchecked_transaction().unwrap();
+            for i in 0..total {
+                tx.execute(
+                    "INSERT INTO cross_language_edges(id,project_id,run_id,source_relative_path,source_language,source_symbol,source_start_line,source_content_hash,target_relative_path,target_language,target_symbol,boundary_type,trust_boundary,resolution_state,resolution_detail,confidence,evidence,analyzer_id,analyzer_version) \
+                     VALUES (?1,'p',?2,'lib.rs','Rust',?1,?3,'h','native.c','C','encrypt','rust_c_import','managed_to_native','resolved','why',0.9,'ev','a','v')",
+                    params![format!("e{i}"), r, i as i64],
+                ).unwrap();
+            }
+            tx.commit().unwrap();
+        }
+        let g = build_graph(db.connection(), &p, &GraphQuery::default()).unwrap();
+        assert_eq!(g.edges.len(), DEFAULT_MAX_EDGES, "edges bounded to the default cap");
+        assert!(g.truncated, "the result reports it was truncated");
+        // A caller can raise the cap but never beyond the hard maximum.
+        let capped = GraphQuery { max_edges: usize::MAX, ..Default::default() };
+        let g2 = build_graph(db.connection(), &p, &capped).unwrap();
+        assert!(g2.edges.len() <= MAX_EDGES_CAP, "never exceeds the hard cap");
+    }
+
+    #[test]
     fn empty_project_yields_empty_graph() {
         let db = Database::open_in_memory().unwrap();
         db.connection()
