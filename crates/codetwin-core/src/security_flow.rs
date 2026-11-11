@@ -409,6 +409,8 @@ fn make_flow(
 /// Python source / sanitizer / assignment / return / identifier regexes.
 struct PyRegexes {
     source: Regex,
+    /// Unanchored source read (e.g. inside a `return` expression).
+    source_expr: Regex,
     sanitize: Regex,
     assign: Regex,
     ret: Regex,
@@ -421,6 +423,10 @@ fn py_regexes() -> PyRegexes {
             r"^\s*(?P<var>[A-Za-z_]\w*)\s*=\s*request\s*\.\s*(?P<field>args|form|values|json|data|cookies|headers|files)\b",
         )
         .expect("source"),
+        source_expr: Regex::new(
+            r"request\s*\.\s*(?P<field>args|form|values|json|data|cookies|headers|files)\b",
+        )
+        .expect("source_expr"),
         sanitize: Regex::new(
             r"^\s*(?P<var>[A-Za-z_]\w*)\s*=\s*(?P<san>shlex\.quote|pipes\.quote|int|shlex\.split)\s*\(\s*(?P<arg>[A-Za-z_]\w*)",
         )
@@ -575,6 +581,22 @@ fn find_top_level_calls(code: &str) -> Vec<(String, String)> {
     out
 }
 
+/// If a (string-blanked) right-hand side calls a function that is known to return
+/// an untrusted value, return that returned source taint. Used for `y = helper()`
+/// interprocedural return propagation. `source_returning` maps a callee's name
+/// (last dotted component) to the source it returns.
+fn returned_source(
+    rhs_code: &str,
+    source_returning: &BTreeMap<String, Taint>,
+) -> Option<Taint> {
+    if source_returning.is_empty() {
+        return None;
+    }
+    find_top_level_calls(rhs_code)
+        .iter()
+        .find_map(|(callee, _)| source_returning.get(callee_last(callee)).cloned())
+}
+
 /// Keywords that take a parenthesized clause but are not callable targets.
 fn is_control_keyword(name: &str) -> bool {
     matches!(
@@ -644,6 +666,7 @@ fn run_python_taint(
     seed: BTreeMap<String, Taint>,
     sinks: &[(Regex, &'static str, &'static str)],
     rx: &PyRegexes,
+    source_returning: &BTreeMap<String, Taint>,
 ) -> (Vec<SinkEvent>, Vec<Taint>, Vec<CallEvent>) {
     let mut tainted = seed;
     let mut events = Vec::new();
@@ -731,6 +754,18 @@ fn run_python_taint(
                     returns.push(t.clone());
                 }
             }
+            // A `return request.args...` reads the source inline (not via a local).
+            if let Some(sc) = rx.source_expr.captures(&expr) {
+                returns.push(Taint {
+                    source_kind: format!("http_request_{}", &sc["field"]),
+                    source_symbol: format!("request.{}", &sc["field"]),
+                    source_line: lineno,
+                    sanitized: false,
+                    sanitizer: None,
+                    string_built: false,
+                    param_index: None,
+                });
+            }
         }
 
         // Plain propagation. The LHS is tainted when the RHS references a tainted
@@ -740,12 +775,19 @@ fn run_python_taint(
         if let Some(caps) = rx.assign.captures(line) {
             let rhs = &caps["rhs"];
             let rhs_code = blank_str_interiors(rhs);
+            let var = caps["var"].to_string();
+            // Interprocedural return: `y = helper(...)` where `helper` is a
+            // uniquely-resolved function that returns an untrusted value taints
+            // `y` with that returned source (Stage 5.4 return propagation).
+            if let Some(returned) = returned_source(&rhs_code, source_returning) {
+                tainted.insert(var, Taint { source_line: lineno, ..returned });
+                continue;
+            }
             let refs: Vec<Taint> = rx
                 .word
                 .find_iter(&rhs_code)
                 .filter_map(|m| tainted.get(m.as_str()).cloned())
                 .collect();
-            let var = caps["var"].to_string();
             if let Some(first) = refs.first().cloned() {
                 let all_sanitized = refs.iter().all(|t| t.sanitized);
                 let san = refs.iter().find_map(|t| t.sanitizer.clone());
@@ -804,7 +846,7 @@ pub fn analyze_python(files: &[SourceFile]) -> Vec<SecurityFlow> {
 
         for scope in scopes {
             let (events, _returns, _calls) =
-                run_python_taint(&lines, &scope, BTreeMap::new(), &sinks, &rx);
+                run_python_taint(&lines, &scope, BTreeMap::new(), &sinks, &rx, &BTreeMap::new());
             for e in events {
                 flows.push(make_flow(
                     file,
@@ -1114,7 +1156,8 @@ pub fn summarize_python(files: &[SourceFile]) -> Vec<FunctionSummary> {
         for def in extract_python_functions(&lines) {
             let indices: Vec<usize> = (def.body_start_idx..def.body_end_idx).collect();
             let seed = seed_params(&def.params, def.decl_line);
-            let (events, returns, _calls) = run_python_taint(&lines, &indices, seed, &sinks, &rx);
+            let (events, returns, _calls) =
+                run_python_taint(&lines, &indices, seed, &sinks, &rx, &BTreeMap::new());
             summaries.push(summary_from_events(
                 file.relative_path,
                 "Python",
@@ -1171,6 +1214,8 @@ struct BraceLangSpec {
     header: Regex,
     /// Source assignment — must capture `var` (LHS) and `src` (the source expr).
     source_re: Regex,
+    /// Unanchored source read capturing `src` (e.g. inside a `return`).
+    source_expr: Regex,
     /// Assignment — must capture `var` and `rhs`.
     assign_re: Regex,
     /// Identifier token.
@@ -1218,7 +1263,7 @@ fn analyze_brace_language(files: &[SourceFile], spec: &BraceLangSpec) -> Vec<Sec
 
         for (_scope, line_idxs) in scope_lines {
             let (events, _returns, _calls) =
-                run_brace_taint(&lines, &line_idxs, BTreeMap::new(), spec);
+                run_brace_taint(&lines, &line_idxs, BTreeMap::new(), spec, &BTreeMap::new());
             for e in events {
                 flows.push(make_flow(
                     file,
@@ -1271,6 +1316,7 @@ fn run_brace_taint(
     indices: &[usize],
     seed: BTreeMap<String, Taint>,
     spec: &BraceLangSpec,
+    source_returning: &BTreeMap<String, Taint>,
 ) -> (Vec<SinkEvent>, Vec<Taint>, Vec<CallEvent>) {
     let mut tainted = seed;
     let mut events = Vec::new();
@@ -1336,6 +1382,17 @@ fn run_brace_taint(
                     returns.push(t.clone());
                 }
             }
+            if let Some(sc) = spec.source_expr.captures(&expr) {
+                returns.push(Taint {
+                    source_kind: "http_request_input".to_string(),
+                    source_symbol: sc["src"].to_string(),
+                    source_line: lineno,
+                    sanitized: false,
+                    sanitizer: None,
+                    string_built: false,
+                    param_index: None,
+                });
+            }
         }
 
         if let Some(caps) = spec.assign_re.captures(line) {
@@ -1346,12 +1403,16 @@ fn run_brace_taint(
                 continue;
             }
             let rhs_code = blank_str_interiors(rhs);
+            let var = caps["var"].to_string();
+            if let Some(returned) = returned_source(&rhs_code, source_returning) {
+                tainted.insert(var, Taint { source_line: lineno, ..returned });
+                continue;
+            }
             let refs: Vec<Taint> = spec
                 .word
                 .find_iter(&rhs_code)
                 .filter_map(|m| tainted.get(m.as_str()).cloned())
                 .collect();
-            let var = caps["var"].to_string();
             if let Some(first) = refs.first().cloned() {
                 let built = first.string_built
                     || spec.built_markers.iter().any(|mk| rhs.contains(mk));
@@ -1447,7 +1508,8 @@ fn summarize_brace_language(files: &[SourceFile], spec: &BraceLangSpec) -> Vec<F
                 .filter(|&li| line_start[li] >= func.body_open && line_start[li] < func.body_close)
                 .collect();
             let seed = seed_params(&func.params, func.decl_line);
-            let (events, returns, _calls) = run_brace_taint(&lines, &indices, seed, spec);
+            let (events, returns, _calls) =
+                run_brace_taint(&lines, &indices, seed, spec, &BTreeMap::new());
             summaries.push(summary_from_events(
                 file.relative_path,
                 file.language,
@@ -1476,6 +1538,10 @@ fn js_spec() -> BraceLangSpec {
             r"(?:const|let|var)\s+(?P<var>[A-Za-z_$][\w$]*)\s*=\s*(?P<src>(?:req|request)\.(?:query|body|params|cookies|headers))\b",
         )
         .expect("js source"),
+        source_expr: Regex::new(
+            r"(?P<src>(?:req|request)\.(?:query|body|params|cookies|headers))\b",
+        )
+        .expect("js source_expr"),
         assign_re: Regex::new(
             r"^\s*(?:(?:const|let|var)\s+)?(?P<var>[A-Za-z_$][\w$]*)\s*=\s*(?P<rhs>.+)$",
         )
@@ -1517,6 +1583,10 @@ fn go_spec() -> BraceLangSpec {
             r"(?P<var>[A-Za-z_]\w*)\s*:?=\s*(?P<src>(?:r|req|request)\.(?:FormValue|PostFormValue|URL\.Query\(\)\.Get|Header\.Get))\s*\(",
         )
         .expect("go source"),
+        source_expr: Regex::new(
+            r"(?P<src>(?:r|req|request)\.(?:FormValue|PostFormValue|URL\.Query\(\)\.Get|Header\.Get))\s*\(",
+        )
+        .expect("go source_expr"),
         assign_re: Regex::new(r"^\s*(?P<var>[A-Za-z_]\w*)\s*(?::=|=)\s*(?P<rhs>.+)$")
             .expect("go assign"),
         word: Regex::new(r"[A-Za-z_]\w*").expect("go word"),
@@ -1562,6 +1632,10 @@ fn java_spec() -> BraceLangSpec {
             r"(?P<var>[A-Za-z_]\w*)\s*=\s*(?P<src>request\.(?:getParameter|getParameterValues|getHeader|getQueryString))\s*\(",
         )
         .expect("java source"),
+        source_expr: Regex::new(
+            r"(?P<src>request\.(?:getParameter|getParameterValues|getHeader|getQueryString))\s*\(",
+        )
+        .expect("java source_expr"),
         assign_re: Regex::new(
             r"^\s*(?:[\w$<>\[\].]+\s+)?(?P<var>[A-Za-z_]\w*)\s*=\s*(?P<rhs>.+)$",
         )
@@ -1626,6 +1700,22 @@ struct FuncModel {
     calls: Vec<CallEvent>,
 }
 
+/// The raw result of running the taint engine over one function body: sinks
+/// reached, taints returned, and call sites — before projection into a summary or
+/// model. Produced by [`run_all_functions`] so both the model builder and the
+/// return-propagation pass share one per-function iteration.
+struct FuncPass {
+    relative_path: String,
+    content_hash: String,
+    language: String,
+    name: String,
+    decl_line: i64,
+    params: Vec<String>,
+    events: Vec<SinkEvent>,
+    returns: Vec<Taint>,
+    calls: Vec<CallEvent>,
+}
+
 /// The language family a function belongs to, so interprocedural resolution never
 /// crosses runtimes (a JS call never resolves to a same-named Python function).
 fn lang_family(language: &str) -> &'static str {
@@ -1643,42 +1733,56 @@ fn callee_last(callee: &str) -> &str {
     callee.rsplit('.').next().unwrap_or(callee)
 }
 
-/// Build per-function models for every supported language in the snapshot.
-fn build_function_models(files: &[SourceFile]) -> Vec<FuncModel> {
-    let mut models = Vec::new();
+/// Run the taint engine over every function of every supported language,
+/// optionally seeding `y = helper()` with the source a `helper` returns
+/// (`source_returning`, keyed by `(family, callee_name)`). Produces one
+/// [`FuncPass`] per function.
+fn run_all_functions(
+    files: &[SourceFile],
+    source_returning: &BTreeMap<(String, String), Taint>,
+) -> Vec<FuncPass> {
+    let subset = |family: &str| -> BTreeMap<String, Taint> {
+        source_returning
+            .iter()
+            .filter(|((f, _), _)| f == family)
+            .map(|((_, n), t)| (n.clone(), t.clone()))
+            .collect()
+    };
+    let mut passes = Vec::new();
 
     // Python.
     let rx = py_regexes();
     let py_sinks = python_sink_specs();
+    let py_map = subset("python");
     for file in files.iter().filter(|f| f.language == "Python") {
         let blanked = blank_py_comments(file.content);
         let lines: Vec<&str> = blanked.lines().collect();
         for def in extract_python_functions(&lines) {
             let indices: Vec<usize> = (def.body_start_idx..def.body_end_idx).collect();
             let seed = seed_params(&def.params, def.decl_line);
-            let (events, returns, calls) = run_python_taint(&lines, &indices, seed, &py_sinks, &rx);
-            let summary = summary_from_events(
-                file.relative_path,
-                "Python",
-                &def.name,
-                &def.params,
-                def.decl_line,
+            let (events, returns, calls) =
+                run_python_taint(&lines, &indices, seed, &py_sinks, &rx, &py_map);
+            passes.push(FuncPass {
+                relative_path: file.relative_path.to_string(),
+                content_hash: file.content_hash.to_string(),
+                language: "Python".to_string(),
+                name: def.name,
+                decl_line: def.decl_line,
+                params: def.params,
                 events,
                 returns,
-            );
-            models.push(FuncModel {
-                relative_path: summary.relative_path,
-                content_hash: file.content_hash.to_string(),
-                language: summary.language,
-                name: summary.function_name,
-                param_sinks: summary.param_sinks,
                 calls,
             });
         }
     }
 
     // Brace languages (JS/TS, Go, Java).
-    for spec in [js_spec(), go_spec(), java_spec()] {
+    for (spec, family) in [
+        (js_spec(), "js"),
+        (go_spec(), "go"),
+        (java_spec(), "java"),
+    ] {
+        let brace_map = subset(family);
         for file in files.iter().filter(|f| spec.languages.contains(&f.language)) {
             let cb = blank_js_comments(file.content);
             let struct_code = blank_str_interiors(&cb);
@@ -1691,28 +1795,54 @@ fn build_function_models(files: &[SourceFile]) -> Vec<FuncModel> {
                     })
                     .collect();
                 let seed = seed_params(&func.params, func.decl_line);
-                let (events, returns, calls) = run_brace_taint(&lines, &indices, seed, &spec);
-                let summary = summary_from_events(
-                    file.relative_path,
-                    file.language,
-                    &func.name,
-                    &func.params,
-                    func.decl_line,
+                let (events, returns, calls) =
+                    run_brace_taint(&lines, &indices, seed, &spec, &brace_map);
+                passes.push(FuncPass {
+                    relative_path: file.relative_path.to_string(),
+                    content_hash: file.content_hash.to_string(),
+                    language: file.language.to_string(),
+                    name: func.name,
+                    decl_line: func.decl_line,
+                    params: func.params,
                     events,
                     returns,
-                );
-                models.push(FuncModel {
-                    relative_path: summary.relative_path,
-                    content_hash: file.content_hash.to_string(),
-                    language: summary.language,
-                    name: summary.function_name,
-                    param_sinks: summary.param_sinks,
                     calls,
                 });
             }
         }
     }
-    models
+    passes
+}
+
+/// Project a [`FuncPass`] into a [`FuncModel`] (summary + call sites).
+fn model_from_pass(pass: FuncPass) -> FuncModel {
+    let calls = pass.calls;
+    let content_hash = pass.content_hash;
+    let summary = summary_from_events(
+        &pass.relative_path,
+        &pass.language,
+        &pass.name,
+        &pass.params,
+        pass.decl_line,
+        pass.events,
+        pass.returns,
+    );
+    FuncModel {
+        relative_path: summary.relative_path,
+        content_hash,
+        language: summary.language,
+        name: summary.function_name,
+        param_sinks: summary.param_sinks,
+        calls,
+    }
+}
+
+/// Build per-function models for every supported language in the snapshot.
+fn build_function_models(files: &[SourceFile]) -> Vec<FuncModel> {
+    run_all_functions(files, &BTreeMap::new())
+        .into_iter()
+        .map(model_from_pass)
+        .collect()
 }
 
 /// Resolve a callee name within a language family to a single model index, or
@@ -1862,6 +1992,119 @@ pub fn interprocedural_flows(files: &[SourceFile]) -> Vec<SecurityFlow> {
         }
     }
 
+    flows.sort_by(|a, b| {
+        (
+            &a.source_relative_path,
+            a.source_line,
+            &a.sink_relative_path,
+            a.sink_line,
+            &a.tainted_symbol,
+        )
+            .cmp(&(
+                &b.source_relative_path,
+                b.source_line,
+                &b.sink_relative_path,
+                b.sink_line,
+                &b.tainted_symbol,
+            ))
+    });
+    flows.dedup();
+    flows
+}
+
+/// Interprocedural RETURN propagation (Stage 5.4): a helper that reads an
+/// untrusted value and returns it makes its callers' assigned results untrusted.
+/// A caller `v = helper(); sink(v)` is a tracked flow whose source is read in the
+/// helper. The helper must resolve uniquely within its language family (a
+/// duplicate-named helper is ambiguous and never seeded). Emits the flow when the
+/// returned value reaches an unsanitized sink in the caller's own body.
+///
+/// Bound: one level of return expansion (a returned value passed on into a
+/// further function is not re-followed here); `return helper()` tail-returns are
+/// not chained. These are additive to [`interprocedural_flows`].
+pub fn return_propagated_flows(files: &[SourceFile]) -> Vec<SecurityFlow> {
+    // Phase 1: learn which functions return an untrusted value, keeping only
+    // those whose name is UNIQUE within their family (else a call is ambiguous).
+    let base = run_all_functions(files, &BTreeMap::new());
+    // Count ALL definitions per (family, name): a helper is seedable only when its
+    // name resolves to exactly one function (a call to a duplicate name is
+    // ambiguous, regardless of whether both definitions return a source).
+    let mut name_count: BTreeMap<(String, String), usize> = BTreeMap::new();
+    for p in &base {
+        *name_count
+            .entry((lang_family(&p.language).to_string(), p.name.clone()))
+            .or_default() += 1;
+    }
+    let mut source_returning: BTreeMap<(String, String), Taint> = BTreeMap::new();
+    for p in &base {
+        let key = (lang_family(&p.language).to_string(), p.name.clone());
+        if name_count.get(&key) != Some(&1) {
+            continue; // ambiguous callee name
+        }
+        if let Some(src) = p.returns.iter().find(|t| is_real_source(t)) {
+            source_returning.insert(
+                key,
+                Taint {
+                    source_kind: "http_request_returned".to_string(),
+                    source_symbol: format!("{} (returned by {}())", src.source_symbol, p.name),
+                    ..src.clone()
+                },
+            );
+        }
+    }
+    if source_returning.is_empty() {
+        return Vec::new();
+    }
+
+    // Phase 2: re-run with return-source seeding and emit sinks reached by a
+    // returned untrusted value (kind `http_request_returned`).
+    let mut flows = Vec::new();
+    for p in &run_all_functions(files, &source_returning) {
+        for e in &p.events {
+            if e.taint.source_kind != "http_request_returned" || e.sanitized {
+                continue;
+            }
+            let nodes = vec![
+                serde_json::json!({
+                    "source": e.taint.source_symbol,
+                    "file": p.relative_path,
+                    "line": e.taint.source_line,
+                }),
+                serde_json::json!({
+                    "sink": e.symbol,
+                    "file": p.relative_path,
+                    "line": e.line,
+                    "cwe": e.cwe,
+                }),
+            ];
+            flows.push(SecurityFlow {
+                source_relative_path: p.relative_path.clone(),
+                source_line: Some(e.taint.source_line),
+                source_kind: e.taint.source_kind.clone(),
+                source_symbol: Some(e.taint.source_symbol.clone()),
+                sink_relative_path: p.relative_path.clone(),
+                sink_line: Some(e.line),
+                sink_kind: e.kind.to_string(),
+                sink_symbol: Some(e.symbol.clone()),
+                tainted_symbol: Some(e.var.clone()),
+                language: p.language.clone(),
+                source_content_hash: p.content_hash.clone(),
+                confidence_rung: e.rung,
+                sanitized: false,
+                sanitizer_evidence: None,
+                cwe: Some(e.cwe.to_string()),
+                path_json: serde_json::to_string(&nodes).ok(),
+                evidence: format!(
+                    "an untrusted value returned by a helper reaches {}() — interprocedural return flow",
+                    e.symbol
+                ),
+                resolution_detail: Some(
+                    "value returned by a uniquely-resolved helper that reads an untrusted source"
+                        .to_string(),
+                ),
+            });
+        }
+    }
     flows.sort_by(|a, b| {
         (
             &a.source_relative_path,
@@ -2660,6 +2903,47 @@ mod tests {
         let flows = interprocedural_flows(&[py, js]);
         assert_eq!(flows.len(), 1, "the Python call resolves within its own language family");
         assert_eq!(flows[0].language, "Python");
+    }
+
+    #[test]
+    fn return_propagation_helper_reads_and_returns_untrusted_value() {
+        // get_input() reads the source and returns it; handler sinks the result.
+        let py = "def get_input():\n    return request.args.get('x')\ndef handler():\n    v = get_input()\n    os.system(v)\n";
+        let flows = return_propagated_flows(&[file("app.py", py)]);
+        assert_eq!(flows.len(), 1);
+        let f = &flows[0];
+        assert_eq!(f.sink_symbol.as_deref(), Some("os.system"));
+        assert_eq!(f.cwe.as_deref(), Some("CWE-78"));
+        assert!(!f.sanitized);
+        assert!(f.source_symbol.as_deref().unwrap().contains("get_input"));
+    }
+
+    #[test]
+    fn return_propagation_requires_a_sink_on_the_returned_value() {
+        // The returned value is never sunk → no flow.
+        let py = "def get_input():\n    return request.args.get('x')\ndef handler():\n    v = get_input()\n    log(v)\n";
+        assert!(return_propagated_flows(&[file("app.py", py)]).is_empty());
+    }
+
+    #[test]
+    fn return_propagation_ambiguous_helper_is_not_seeded() {
+        // Two get_input definitions → ambiguous → the caller's result is not tainted.
+        let a = SourceFile { relative_path: "a.py", language: "Python", content: "def get_input():\n    return request.args.get('x')\ndef handler():\n    v = get_input()\n    os.system(v)\n", content_hash: "ha" };
+        let b = SourceFile { relative_path: "b.py", language: "Python", content: "def get_input():\n    return 'safe'\n", content_hash: "hb" };
+        assert!(
+            return_propagated_flows(&[a, b]).is_empty(),
+            "an ambiguous source-returning helper must not seed a flow"
+        );
+    }
+
+    #[test]
+    fn return_propagation_crosses_files() {
+        let a = SourceFile { relative_path: "h.py", language: "Python", content: "import helpers\ndef handler():\n    v = helpers.read_input()\n    os.system(v)\n", content_hash: "ha" };
+        let b = SourceFile { relative_path: "helpers.py", language: "Python", content: "def read_input():\n    return request.args.get('x')\n", content_hash: "hb" };
+        let flows = return_propagated_flows(&[a, b]);
+        assert_eq!(flows.len(), 1);
+        assert_eq!(flows[0].sink_relative_path, "h.py");
+        assert!(flows[0].source_symbol.as_deref().unwrap().contains("read_input"));
     }
 
     #[test]

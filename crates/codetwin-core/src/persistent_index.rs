@@ -2803,6 +2803,7 @@ fn analyze_and_persist_security(
     flows.extend(crate::security_flow::analyze_go(&files));
     flows.extend(crate::security_flow::analyze_java(&files));
     flows.extend(crate::security_flow::interprocedural_flows(&files));
+    flows.extend(crate::security_flow::return_propagated_flows(&files));
 
     let (state, reason) = if skipped > 0 {
         (
