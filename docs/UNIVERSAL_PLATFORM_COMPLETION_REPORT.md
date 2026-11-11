@@ -81,11 +81,28 @@ An independent final review against the acceptance checklist, with fixes:
    `process.on('message')`, resolved) alongside the existing FFI, REST, taint and
    authz, with positive/negative controls and resolved-vs-unresolved assertions
    (precision 1.0, recall ≥ 0.75 on the labeled set; zero false positives).
-2. **Finding lifecycle — fixed vulnerabilities do not stay open.** A new test
-   (`fixed_vulnerabilities_do_not_remain_open_after_rescan`) sanitizes a CWE-78
-   taint flow and adds an authorization guard, rescans, and asserts the new run's
-   graph is clean while the historical run stays immutable. Findings are
-   run-scoped snapshots, never carried forward.
+2. **Finding lifecycle — fixed vulnerabilities do not stay open (graph).** A new
+   test (`fixed_vulnerabilities_do_not_remain_open_after_rescan`) sanitizes a
+   CWE-78 taint flow and adds an authorization guard, rescans, and asserts the new
+   run's graph is clean while the historical run stays immutable. Graph findings
+   are run-scoped snapshots, never carried forward.
+
+2b. **Finding lifecycle — shared findings store is reconciled (`323390b`).** The
+   durable `findings` store (read by `list_findings`, reports, agents, desktop)
+   upserted a rung-4 verified-dataflow finding to `open` while the flow was
+   present but **never closed it** when the flow disappeared — so after a fix the
+   graph was clean yet the shared list still reported the vulnerability as `open`.
+   New `reconcile_resolved_flow_findings` runs **only after a complete
+   security-flow scan** (`RUN_COMPLETED`, no skipped files) and transitions a
+   no-longer-reported `security_flow` finding from `open` to `resolved` (stamping
+   `resolved_at`/`last_run_id`). It touches only `status='open'` (manual review
+   states like `false_positive` are preserved), updates only status fields (the
+   finding row and its `finding_evidence` are never deleted), and a stable
+   fingerprint reopens the same finding on a regression. Covered by 5 unit tests
+   and a real-`ProjectIndexService` **A/B/C** integration test
+   (`finding_lifecycle.rs`: vulnerable → fixed → regressed) asserting **both** the
+   latest-run graph and the shared findings list agree at each step, plus a
+   manual `false_positive` surviving a fix+rescan.
 3. **Real "latest run" bug fixed.** The lifecycle test surfaced that
    `latest_run_id` / `list_graph_runs` tie-broke equal `created_at`/`started_at`
    timestamps by `run_id` (a content hash, no time order). Two scans in the same
@@ -117,7 +134,7 @@ An independent final review against the acceptance checklist, with fixes:
 
 | Check | Command | Result |
 |---|---|---|
-| Core tests (38 suites, per-crate) | `cargo test -p codetwin-core` | **717 passed, 0 failed** |
+| Core tests (39 suites, per-crate) | `cargo test -p codetwin-core` | **724 passed, 0 failed** |
 | Source-indexer tests (3 suites) | `cargo test -p source-indexer` | **82 passed, 0 failed** |
 | Migrations | (applied on every DB open; `db.rs` schema/backup tests, part of the 717) | **schema → v72, backup-on-upgrade verified** |
 | Workspace lint | `cargo clippy --workspace --all-targets -- -D warnings` | **clean** |
