@@ -518,6 +518,49 @@ fn scan_progress_page(
     })
 }
 
+/// Build the security relationship graph (FFI / REST / gRPC / IPC / taint /
+/// authorization) for a project at a chosen run (default: latest). Read-only and
+/// bounded by `max_edges`.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+fn security_graph(
+    project_id: String,
+    run_id: Option<String>,
+    categories: Option<Vec<String>>,
+    resolution_states: Option<Vec<String>>,
+    min_rung: Option<i64>,
+    search: Option<String>,
+    include_sanitized: Option<bool>,
+    max_edges: Option<usize>,
+    state: tauri::State<'_, AppState>,
+) -> Result<codetwin_core::security_graph::SecurityGraph, String> {
+    with_database(&state, |database| {
+        let query = codetwin_core::security_graph::GraphQuery {
+            run_id,
+            categories,
+            resolution_states,
+            min_rung,
+            search,
+            include_sanitized: include_sanitized.unwrap_or(false),
+            max_edges: max_edges.unwrap_or(0),
+        };
+        codetwin_core::security_graph::build_graph(database.connection(), &project_id, &query)
+            .map_err(|e| e.to_string())
+    })
+}
+
+/// Runs that carry security-graph data, newest first, for snapshot selection.
+#[tauri::command]
+fn security_graph_runs(
+    project_id: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<Vec<codetwin_core::security_graph::GraphRun>, String> {
+    with_database(&state, |database| {
+        codetwin_core::security_graph::list_graph_runs(database.connection(), &project_id)
+            .map_err(|e| e.to_string())
+    })
+}
+
 #[tauri::command]
 fn list_project_files(
     project_id: String,
@@ -1282,6 +1325,8 @@ fn main() {
             cancel_project_index,
             latest_scan_run,
             scan_progress_page,
+            security_graph,
+            security_graph_runs,
             list_project_files,
             get_file,
             list_file_symbols,

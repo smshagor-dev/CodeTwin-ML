@@ -60,6 +60,7 @@ pub mod coverage_metrics;
 pub mod coverage_snapshot;
 pub mod cross_language;
 pub mod authz_analysis;
+pub mod security_graph;
 pub mod security_flow;
 pub mod security_flow_findings;
 pub mod service_boundary;
