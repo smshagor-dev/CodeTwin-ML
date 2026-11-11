@@ -2832,8 +2832,39 @@ fn analyze_and_persist_security(
         owned.len() as u64,
         skipped,
         reason.as_deref(),
-    )
-    .map_err(Into::into)
+    )?;
+    // Stage 5.5: surface the rung-4 UNSANITIZED flows in the shared findings
+    // store (findings + finding_evidence) so they reach reports, agents and the
+    // desktop like every other finding. Sanitized flows and rung-1/2/3 leads
+    // (including cross-boundary egress) are NOT auto-promoted.
+    let path_to_file_id = file_ids_by_path(connection, &project.id)?;
+    crate::security_flow_findings::persist_flow_findings(
+        connection,
+        &project.id,
+        run_id,
+        &flows,
+        &path_to_file_id,
+    )?;
+    Ok(())
+}
+
+/// Build a `relative_path → files.id` map for the project's active files, so a
+/// finding can anchor at its sink file.
+fn file_ids_by_path(
+    connection: &Connection,
+    project_id: &str,
+) -> Result<std::collections::BTreeMap<String, String>, IndexServiceError> {
+    let mut map = std::collections::BTreeMap::new();
+    let mut statement = connection
+        .prepare("SELECT relative_path, id FROM files WHERE project_id = ?1 AND is_active = 1")?;
+    let rows = statement.query_map(params![project_id], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    })?;
+    for row in rows {
+        let (path, id) = row?;
+        map.insert(path, id);
+    }
+    Ok(map)
 }
 
 /// Load the RESOLVED boundaries for a run and project them into the DB-free

@@ -60,6 +60,7 @@ pub mod coverage_metrics;
 pub mod coverage_snapshot;
 pub mod cross_language;
 pub mod security_flow;
+pub mod security_flow_findings;
 pub mod service_boundary;
 pub mod lexical_findings;
 pub mod lexical_scan;

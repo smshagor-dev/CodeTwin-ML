@@ -245,7 +245,7 @@ impl<'a> CodeSecurityService<'a> {
                     file_id, symbol_id, source_start_line, source_end_line, cwe, owasp, status, fingerprint, \
                     first_seen, last_seen, resolved_at \
              FROM findings \
-             WHERE project_id = ?1 AND analyzer_key IN (?2, 'lexical_scan') AND (?3 IS NULL OR status = ?3) \
+             WHERE project_id = ?1 AND analyzer_key IN (?2, 'lexical_scan', 'security_flow') AND (?3 IS NULL OR status = ?3) \
              ORDER BY CASE severity WHEN 'critical' THEN 5 WHEN 'high' THEN 4 WHEN 'medium' THEN 3 \
                         WHEN 'low' THEN 2 ELSE 1 END DESC, status, last_seen DESC, id LIMIT ?4",
         )?;

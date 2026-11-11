@@ -288,6 +288,61 @@ fn real_scan_cross_boundary_rest_egress_is_rung3_and_requires_resolution() {
 }
 
 #[test]
+fn real_scan_rung4_flow_is_written_to_the_findings_store() {
+    // Stage 5.5: a rung-4 unsanitized flow surfaces in the shared findings store
+    // with source+sink evidence; a sanitized control does NOT.
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("vuln.py"),
+        "import os\ndef handler():\n    name = request.args.get('name')\n    os.system('echo ' + name)\n",
+    )
+    .unwrap();
+    fs::write(
+        dir.path().join("safe.py"),
+        "import os, shlex\ndef handler():\n    name = request.args.get('name')\n    os.system(shlex.quote(name))\n",
+    )
+    .unwrap();
+    let db = Database::open_in_memory().unwrap();
+    let run = ProjectIndexService::new(&db).index_project(dir.path()).unwrap();
+
+    let (count, cwe, severity, akey): (i64, Option<String>, String, String) = db
+        .connection()
+        .query_row(
+            "SELECT COUNT(*), MIN(cwe), MIN(severity), MIN(analyzer_key) FROM findings \
+             WHERE project_id = ?1 AND analyzer_key = 'security_flow'",
+            [&run.project_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .unwrap();
+    assert_eq!(count, 1, "exactly the one unsanitized flow becomes a finding (safe.py does not)");
+    assert_eq!(cwe.as_deref(), Some("CWE-78"));
+    assert_eq!(severity, "critical");
+    assert_eq!(akey, "security_flow");
+
+    // The finding anchors at the sink file and carries source + sink evidence.
+    let (fid, sink_file): (String, Option<String>) = db
+        .connection()
+        .query_row(
+            "SELECT f.id, files.relative_path FROM findings f \
+             LEFT JOIN files ON files.id = f.file_id \
+             WHERE f.project_id = ?1 AND f.analyzer_key = 'security_flow'",
+            [&run.project_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(sink_file.as_deref(), Some("vuln.py"), "finding anchored at the sink file");
+    let evidence: i64 = db
+        .connection()
+        .query_row(
+            "SELECT COUNT(*) FROM finding_evidence WHERE finding_id = ?1",
+            [&fid],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(evidence, 2, "source and sink evidence rows");
+}
+
+#[test]
 fn project_without_python_records_unavailable_security_flow() {
     let dir = tempfile::tempdir().unwrap();
     fs::write(dir.path().join("README.md"), "# docs\n").unwrap();
