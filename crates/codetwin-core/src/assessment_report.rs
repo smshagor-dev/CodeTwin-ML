@@ -5,10 +5,12 @@
 //! Nothing here is synthesised: every finding comes from persisted analyzer
 //! output. The renderers are pure functions over the report struct so they can
 //! be unit-tested without a database.
+use rusqlite::OptionalExtension;
 use serde::Serialize;
 use serde_json::{json, Value};
 
 use crate::assessment_stream::{AssessmentStream, AssessmentSummary, FindingCard, RunHeader};
+use crate::coverage_metrics::{CoverageMetrics, CoverageValue};
 use crate::Database;
 
 /// A self-contained, format-agnostic view of a finished (or in-progress) run,
@@ -22,6 +24,11 @@ pub struct AssessmentReport {
     pub generated_ms: i64,
     /// Tool version string embedded in SARIF / HTML provenance.
     pub tool_version: String,
+    /// The persisted, run-scoped coverage snapshot for the assessment this run
+    /// belongs to, if any. `None` for a standalone run with no assessment
+    /// snapshot — the report then states coverage is unavailable rather than
+    /// fabricating numbers from mutable project-wide tables.
+    pub coverage: Option<CoverageMetrics>,
 }
 
 const TOOL_NAME: &str = "CodeTwin ML";
@@ -37,8 +44,95 @@ impl AssessmentReport {
             findings: stream.findings(run_id)?,
             generated_ms,
             tool_version: env!("CARGO_PKG_VERSION").to_owned(),
+            coverage: coverage_for_run(db, run_id)?,
         })
     }
+}
+
+/// Resolve the persisted, immutable coverage snapshot for the assessment this
+/// run belongs to. A run that was a step of an assessment job carries that job's
+/// stored snapshot; a standalone run has none. The snapshot is read, never
+/// recomputed, so a historical report shows exactly the coverage it was built
+/// with.
+fn coverage_for_run(db: &Database, run_id: &str) -> Result<Option<CoverageMetrics>, String> {
+    // 1. A run that was a step of a passive assessment carries that job's snapshot.
+    let job_id: Option<String> = db
+        .connection()
+        .query_row(
+            "SELECT job_id FROM assessment_steps WHERE run_id = ?1 LIMIT 1",
+            [run_id],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?;
+    if let Some(job_id) = job_id {
+        return Ok(
+            crate::coverage_snapshot::load_for_assessment(db.connection(), &job_id)
+                .map_err(|e| e.to_string())?
+                .map(|snapshot| snapshot.metrics),
+        );
+    }
+    // 2. Otherwise accept ONLY an unambiguous run→snapshot link: the run is itself
+    //    the index run exactly one snapshot was computed against. There is NO
+    //    project-latest fallback — a historical/standalone run must never inherit
+    //    a newer, unrelated assessment's coverage. No verified link ⇒ None, and
+    //    the report states coverage unavailable.
+    Ok(
+        crate::coverage_snapshot::load_unique_for_index_run(db.connection(), run_id)
+            .map_err(|e| e.to_string())?
+            .map(|snapshot| snapshot.metrics),
+    )
+}
+
+/// The coverage section as a SARIF `run.properties.coverage` value — the exact
+/// stored metrics, or an explicit unavailable marker.
+fn coverage_sarif(report: &AssessmentReport) -> Value {
+    match &report.coverage {
+        Some(coverage) => json!({
+            "available": true,
+            "indexRun": coverage.run_id,
+            "metrics": coverage.metrics,
+        }),
+        None => json!({
+            "available": false,
+            "reason": "no persisted coverage snapshot for this run",
+        }),
+    }
+}
+
+/// The coverage section as HTML: the seven metrics with their honest state
+/// (ratio / count-only / unmeasured) and scope.
+fn coverage_html(report: &AssessmentReport) -> String {
+    let Some(coverage) = &report.coverage else {
+        return "<section class=\"coverage-metrics\"><h2>Coverage</h2>\
+                <p class=\"coverage\">No persisted coverage snapshot for this run.</p></section>"
+            .to_owned();
+    };
+    let mut out = String::from(
+        "<section class=\"coverage-metrics\"><h2>Coverage (7 metrics)</h2>\
+         <table class=\"cov\"><thead><tr><th>Metric</th><th>Value</th><th>Scope</th></tr></thead><tbody>",
+    );
+    for metric in &coverage.metrics {
+        let value = match &metric.value {
+            CoverageValue::Ratio {
+                numerator,
+                denominator,
+                percentage,
+            } => format!("{numerator}/{denominator} ({percentage:.1}%)"),
+            CoverageValue::CountOnly { numerator } => {
+                format!("{numerator} (count; denominator unknown)")
+            }
+            CoverageValue::Unmeasured { reason } => format!("unmeasured — {}", esc(reason)),
+        };
+        out.push_str(&format!(
+            "<tr><td>{}</td><td>{}</td><td>{}</td></tr>",
+            esc(&metric.name),
+            value,
+            esc(&metric.scope),
+        ));
+    }
+    out.push_str("</tbody></table></section>");
+    out
 }
 
 /// SARIF `result.level` for a finding severity. Critical/high are errors,
@@ -194,6 +288,7 @@ pub fn render_sarif(report: &AssessmentReport) -> String {
                 }
             }],
             "results": results,
+            "properties": { "coverage": coverage_sarif(report) },
         }],
     });
     serde_json::to_string_pretty(&doc).unwrap_or_else(|_| "{}".into())
@@ -271,6 +366,9 @@ pub fn render_html(report: &AssessmentReport) -> String {
         "<p class=\"coverage\">Coverage ledger: completed {} · failed {} · blocked {} · skipped {} · not tested {} · total {} checks</p>",
         s.checks_completed, s.failed, s.blocked, s.skipped, s.not_tested, s.checks_total,
     ));
+
+    // The seven persisted coverage metrics (run-scoped snapshot).
+    body.push_str(&coverage_html(report));
 
     // Findings.
     body.push_str("<section class=\"findings\"><h2>Findings</h2>");
@@ -361,6 +459,9 @@ const REPORT_CSS: &str = "\
 *{box-sizing:border-box}body{margin:0;padding:24px;background:var(--bg);color:var(--fg);font:14px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;max-width:1100px;margin-inline:auto}\
 h1{font-size:20px;margin:0 0 12px}h2{font-size:16px;border-bottom:1px solid var(--line);padding-bottom:6px;margin-top:28px}h3{font-size:15px;margin:0 0 8px;display:flex;gap:8px;align-items:center;flex-wrap:wrap}h4{font-size:13px;color:var(--muted);margin:12px 0 4px;text-transform:uppercase;letter-spacing:.04em}\
 .mono{font-family:var(--mono);font-size:12px}\
+.cov{width:100%;border-collapse:collapse;margin-top:8px;font-size:13px}\
+.cov th,.cov td{border:1px solid var(--line);padding:6px 8px;text-align:left}\
+.cov th{color:var(--muted);font-weight:600}\
 .meta{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:4px 20px;margin:0}.meta div{display:flex;gap:8px}.meta dt{color:var(--muted);min-width:72px}.meta dd{margin:0}\
 .cards{display:flex;flex-wrap:wrap;gap:10px;margin:20px 0 8px}.card{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:10px 14px;min-width:92px;display:flex;flex-direction:column}.card .num{font-size:22px;font-weight:700}.card .lbl{color:var(--muted);font-size:12px}\
 .c-critical .num{color:#ff6b6b}.c-high .num{color:#ff9f43}.c-medium .num{color:#feca57}.c-low .num{color:#54a0ff}.c-passed .num{color:#1dd1a1}\
@@ -419,10 +520,12 @@ mod tests {
     }
 
     fn report(findings: Vec<FindingCard>) -> AssessmentReport {
-        let mut summary = AssessmentSummary::default();
-        summary.total = findings.len();
-        summary.checks_total = 5;
-        summary.checks_completed = 4;
+        let mut summary = AssessmentSummary {
+            total: findings.len(),
+            checks_total: 5,
+            checks_completed: 4,
+            ..Default::default()
+        };
         for f in &findings {
             match f.severity.as_str() {
                 "critical" => summary.critical += 1,
@@ -444,7 +547,44 @@ mod tests {
             findings,
             generated_ms: 1_762_000_000_000,
             tool_version: "0.0.0-test".into(),
+            coverage: None,
         }
+    }
+
+    fn report_with_coverage(findings: Vec<FindingCard>) -> AssessmentReport {
+        use crate::coverage_metrics::{CoverageMetric, CoverageMetrics};
+        let mut r = report(findings);
+        r.coverage = Some(CoverageMetrics {
+            project_id: "p".into(),
+            run_id: "idx-run".into(),
+            metrics: vec![
+                CoverageMetric {
+                    id: "route_discovery".into(),
+                    name: "Route discovery coverage".into(),
+                    value: CoverageValue::CountOnly { numerator: 3 },
+                    scope: "this index run's snapshot".into(),
+                    method: "m".into(),
+                    unresolved: 0,
+                    notes: "n".into(),
+                    details: serde_json::json!({}),
+                },
+                CoverageMetric {
+                    id: "vulnerability_verification".into(),
+                    name: "Vulnerability verification coverage".into(),
+                    value: CoverageValue::Ratio {
+                        numerator: 1,
+                        denominator: 2,
+                        percentage: 50.0,
+                    },
+                    scope: "this assessment's runs".into(),
+                    method: "m".into(),
+                    unresolved: 1,
+                    notes: "n".into(),
+                    details: serde_json::json!({}),
+                },
+            ],
+        });
+        r
     }
 
     #[test]
@@ -521,5 +661,78 @@ mod tests {
         assert_eq!(split_location("https://example.com/api"), ("https://example.com/api".into(), None));
         assert_eq!(split_location("nofile"), ("nofile".into(), None));
         assert_eq!(split_location("a:0"), ("a:0".into(), None), "line 0 is not a valid 1-based line");
+    }
+
+    #[test]
+    fn sarif_and_html_include_persisted_coverage_snapshot() {
+        let r = report_with_coverage(vec![card("f1", "high", Some("src/a.ts:1"))]);
+        let sarif: Value = serde_json::from_str(&render_sarif(&r)).expect("valid JSON");
+        let cov = &sarif["runs"][0]["properties"]["coverage"];
+        assert_eq!(cov["available"], true);
+        assert_eq!(cov["indexRun"], "idx-run");
+        assert!(cov["metrics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["id"] == "route_discovery"));
+
+        let html = render_html(&r);
+        assert!(html.contains("Coverage (7 metrics)"));
+        assert!(html.contains("Route discovery coverage"));
+        assert!(html.contains("3 (count"), "CountOnly rendered");
+        assert!(html.contains("1/2 (50.0%)"), "Ratio rendered");
+    }
+
+    #[test]
+    fn report_without_assessment_states_coverage_unavailable() {
+        let r = report(vec![]);
+        let sarif: Value = serde_json::from_str(&render_sarif(&r)).unwrap();
+        assert_eq!(
+            sarif["runs"][0]["properties"]["coverage"]["available"],
+            false
+        );
+        assert!(render_html(&r).contains("No persisted coverage snapshot"));
+    }
+
+    #[test]
+    fn coverage_for_run_resolves_only_verified_links_never_project_latest() {
+        let db = Database::open_in_memory().unwrap();
+        db.connection()
+            .execute_batch(
+                "INSERT INTO projects(id,root_path,display_name) VALUES ('p','/p','p');
+                 INSERT INTO analysis_runs(id,project_id,status,analyzer_version) VALUES ('idx','p','completed','v');
+                 INSERT INTO analysis_runs(id,project_id,status,analyzer_version) VALUES ('rep','p','completed','v');
+                 INSERT INTO coverage_snapshots(id,project_id,index_run_id,source_snapshot_hash,metrics_json) \
+                   VALUES ('c','p','idx','h','{\"project_id\":\"p\",\"run_id\":\"idx\",\"metrics\":[]}');",
+            )
+            .unwrap();
+        // The index run the snapshot was computed against resolves it (verified link).
+        let on_index = super::coverage_for_run(&db, "idx").unwrap();
+        assert!(on_index.is_some());
+        assert_eq!(on_index.unwrap().run_id, "idx");
+
+        // An UNRELATED standalone run of the same project must NOT inherit the
+        // project's latest snapshot — the contamination this fix prevents.
+        assert!(
+            super::coverage_for_run(&db, "rep").unwrap().is_none(),
+            "a standalone run must not borrow another run's snapshot"
+        );
+
+        // A missing run has no coverage.
+        assert!(super::coverage_for_run(&db, "unknown-run").unwrap().is_none());
+
+        // If several assessments pin the same index run, the link is ambiguous,
+        // so no single snapshot is attributed to the index run.
+        db.connection()
+            .execute(
+                "INSERT INTO coverage_snapshots(id,project_id,index_run_id,source_snapshot_hash,metrics_json) \
+                 VALUES ('c2','p','idx','h2','{\"project_id\":\"p\",\"run_id\":\"idx\",\"metrics\":[]}')",
+                [],
+            )
+            .unwrap();
+        assert!(
+            super::coverage_for_run(&db, "idx").unwrap().is_none(),
+            "an ambiguous index-run link resolves to no coverage"
+        );
     }
 }

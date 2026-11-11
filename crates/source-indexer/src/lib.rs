@@ -147,7 +147,32 @@ pub struct IndexResult {
     pub indexed_files: Vec<IndexedFile>,
     pub unchanged_files: Vec<String>,
     pub skipped_files: Vec<SkippedFile>,
+    /// Files present in scope that have no native (tree-sitter) parser. These
+    /// are **not** silently dropped: they are inventoried here so they remain
+    /// visible to the coverage manifest and can be routed to the lexical or
+    /// structural fallback. The `reason` records the detected extension; the
+    /// richer language/tier classification is applied downstream by the
+    /// language analyzer registry.
+    pub inventoried_unparsed: Vec<SkippedFile>,
+    /// Filesystem enumeration failures (e.g. a directory that could not be read)
+    /// encountered during the walk. These were previously discarded silently by
+    /// `filter_map(Result::ok)`; they are now surfaced explicitly so an
+    /// unreadable path is a reported gap, not an invisible one. Bounded.
+    pub enumeration_errors: Vec<ScanIoError>,
 }
+
+/// A filesystem enumeration failure during the directory walk — distinct from an
+/// intentionally excluded path (those are pruned and never recorded here).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScanIoError {
+    /// The path the walker failed on, when the error exposes one.
+    pub path: Option<String>,
+    pub error: String,
+}
+
+/// Maximum enumeration errors recorded/ emitted for one scan, so a pathological
+/// tree cannot grow this unbounded.
+const MAX_ENUMERATION_ERRORS: usize = 1000;
 
 impl IndexResult {
     pub fn symbol_count(&self) -> usize {
@@ -169,6 +194,91 @@ impl IndexResult {
             .iter()
             .map(|file| file.imports.len())
             .sum()
+    }
+}
+
+/// A phase of indexing, reported in progress events. Line/function-level phases
+/// (ledger persistence, coverage validation) are emitted by the orchestrator in
+/// `codetwin-core`, which owns that detail; the indexer reports what it actually
+/// observes during the walk and parse.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScanPhase {
+    /// The walk has begun (project discovery / directory enumeration).
+    Discovery,
+    /// A file was natively parsed (symbols/imports/routes extracted).
+    FileIndexed,
+    /// A file was unchanged since the last scan (its analysis will be reused).
+    FileUnchanged,
+    /// A file has no native parser and was inventoried for the lexical fallback.
+    FileUnparsed,
+    /// A file was skipped (too large, unreadable, invalid UTF-8, parse failure).
+    FileSkipped,
+    /// A directory/path could not be enumerated.
+    EnumerationError,
+    /// The walk finished (final counts).
+    Completed,
+}
+
+impl ScanPhase {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Discovery => "discovery",
+            Self::FileIndexed => "file_indexed",
+            Self::FileUnchanged => "file_unchanged",
+            Self::FileUnparsed => "file_unparsed",
+            Self::FileSkipped => "file_skipped",
+            Self::EnumerationError => "enumeration_error",
+            Self::Completed => "completed",
+        }
+    }
+}
+
+/// A structured, real progress event emitted from an actual execution point in
+/// the indexer. Every count is cumulative at emit time; a value that is not yet
+/// known (e.g. the total file count mid-walk, or a line number the indexer does
+/// not track) is `None` — never fabricated. The orchestrator adds run/project
+/// identity, sequence and timestamp when it persists these.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScanProgress {
+    pub phase: ScanPhase,
+    /// The file this event concerns, relative to the project root (not absolute,
+    /// so no host path leaks). `None` for whole-scan phases.
+    pub relative_path: Option<String>,
+    pub language: Option<String>,
+    /// How the file was dispositioned: indexed | unchanged | unparsed | skipped.
+    pub disposition: Option<String>,
+    /// A skip reason or enumeration error, when applicable.
+    pub detail: Option<String>,
+    /// Symbols / routes found in this file (native parse only).
+    pub symbols: Option<u64>,
+    pub routes: Option<u64>,
+    /// Cumulative counts observed so far. The total is unknown until Completed.
+    pub files_processed: u64,
+    pub bytes_processed: u64,
+}
+
+impl ScanProgress {
+    fn whole(phase: ScanPhase, files_processed: u64, bytes_processed: u64) -> Self {
+        Self {
+            phase,
+            relative_path: None,
+            language: None,
+            disposition: None,
+            detail: None,
+            symbols: None,
+            routes: None,
+            files_processed,
+            bytes_processed,
+        }
+    }
+}
+
+/// Invoke the progress callback if one is installed. A reborrow per call keeps
+/// the `&mut dyn FnMut` usable across the loop.
+fn emit(progress: &mut Option<&mut dyn FnMut(ScanProgress)>, event: ScanProgress) {
+    if let Some(callback) = progress.as_deref_mut() {
+        callback(event);
     }
 }
 
@@ -214,6 +324,27 @@ pub fn index_project_with_cancel(
         known_hashes,
         IndexLimits::default(),
         Some(cancelled),
+        None,
+    )
+}
+
+/// Index with cancellation AND a structured progress callback, invoked from real
+/// execution points during the walk/parse. Backward-compatible: the callback is
+/// the only addition over [`index_project_with_cancel`]; existing callers are
+/// unaffected. The callback must not block indefinitely (persist/throttle and
+/// return quickly); the indexer does not buffer on its behalf.
+pub fn index_project_with_cancel_and_progress(
+    root: impl AsRef<Path>,
+    known_hashes: &BTreeMap<String, String>,
+    cancelled: &AtomicBool,
+    progress: &mut dyn FnMut(ScanProgress),
+) -> Result<IndexResult, IndexError> {
+    index_project_with_limits_and_cancel(
+        root.as_ref(),
+        known_hashes,
+        IndexLimits::default(),
+        Some(cancelled),
+        Some(progress),
     )
 }
 
@@ -222,7 +353,7 @@ fn index_project_with_limits(
     known_hashes: &BTreeMap<String, String>,
     limits: IndexLimits,
 ) -> Result<IndexResult, IndexError> {
-    index_project_with_limits_and_cancel(root, known_hashes, limits, None)
+    index_project_with_limits_and_cancel(root, known_hashes, limits, None, None)
 }
 
 fn index_project_with_limits_and_cancel(
@@ -230,6 +361,7 @@ fn index_project_with_limits_and_cancel(
     known_hashes: &BTreeMap<String, String>,
     limits: IndexLimits,
     cancelled: Option<&AtomicBool>,
+    mut progress: Option<&mut dyn FnMut(ScanProgress)>,
 ) -> Result<IndexResult, IndexError> {
     if !root.exists() {
         return Err(IndexError::MissingRoot(root.display().to_string()));
@@ -241,13 +373,19 @@ fn index_project_with_limits_and_cancel(
     let mut result = IndexResult::default();
     let mut source_files_seen = 0usize;
     let mut source_bytes_seen = 0u64;
+    let mut files_processed = 0u64;
     let started = Instant::now();
+    emit(&mut progress, ScanProgress::whole(ScanPhase::Discovery, 0, 0));
     let walker = WalkDir::new(root)
         .follow_links(false)
         .into_iter()
         .filter_entry(|entry| !should_prune(entry));
 
-    for entry in walker.filter_map(Result::ok) {
+    // Iterate Results explicitly: a filesystem enumeration failure (e.g. an
+    // unreadable directory) is recorded and reported, not discarded by
+    // `filter_map(Result::ok)`. Intentionally excluded paths are pruned by
+    // `filter_entry` above and never surface here.
+    for entry_result in walker {
         if cancelled.is_some_and(|flag| flag.load(Ordering::SeqCst)) {
             return Err(IndexError::Cancelled);
         }
@@ -257,11 +395,63 @@ fn index_project_with_limits_and_cancel(
                 limits.max_elapsed.as_millis()
             )));
         }
+        let entry = match entry_result {
+            Ok(entry) => entry,
+            Err(error) => {
+                let path = error
+                    .path()
+                    .map(|failed| normalized_relative_path(root, failed));
+                if result.enumeration_errors.len() < MAX_ENUMERATION_ERRORS {
+                    result.enumeration_errors.push(ScanIoError {
+                        path: path.clone(),
+                        error: error.to_string(),
+                    });
+                    emit(
+                        &mut progress,
+                        ScanProgress {
+                            phase: ScanPhase::EnumerationError,
+                            relative_path: path,
+                            detail: Some(error.to_string()),
+                            ..ScanProgress::whole(
+                                ScanPhase::EnumerationError,
+                                files_processed,
+                                source_bytes_seen,
+                            )
+                        },
+                    );
+                }
+                continue;
+            }
+        };
         if !entry.file_type().is_file() {
             continue;
         }
         let path = entry.path();
         let Some(spec) = language_spec(path) else {
+            // No native parser for this file. Do NOT silently drop it: record
+            // it in the inventory so it stays visible to the coverage manifest
+            // and can be routed to the lexical/structural fallback downstream.
+            let relative_path = normalized_relative_path(root, path);
+            let ext = path
+                .extension()
+                .and_then(|value| value.to_str())
+                .map(|value| value.to_ascii_lowercase())
+                .unwrap_or_else(|| "none".to_string());
+            files_processed += 1;
+            emit(
+                &mut progress,
+                ScanProgress {
+                    phase: ScanPhase::FileUnparsed,
+                    relative_path: Some(relative_path.clone()),
+                    disposition: Some("unparsed".to_string()),
+                    detail: Some(format!("no_native_parser:ext={ext}")),
+                    ..ScanProgress::whole(ScanPhase::FileUnparsed, files_processed, source_bytes_seen)
+                },
+            );
+            result.inventoried_unparsed.push(SkippedFile {
+                relative_path,
+                reason: format!("no_native_parser:ext={ext}"),
+            });
             continue;
         };
         source_files_seen = source_files_seen.saturating_add(1);
@@ -273,22 +463,34 @@ fn index_project_with_limits_and_cancel(
             )));
         }
         let relative_path = normalized_relative_path(root, path);
+        let language = spec.name;
+        // Emit a FileSkipped event and record the skip. Factored so every skip
+        // reason is reported identically (no silent drop).
+        macro_rules! skip {
+            ($reason:expr) => {{
+                let reason = $reason;
+                files_processed += 1;
+                emit(
+                    &mut progress,
+                    ScanProgress {
+                        phase: ScanPhase::FileSkipped,
+                        relative_path: Some(relative_path.clone()),
+                        language: Some(language.to_string()),
+                        disposition: Some("skipped".to_string()),
+                        detail: Some(reason.clone()),
+                        ..ScanProgress::whole(ScanPhase::FileSkipped, files_processed, source_bytes_seen)
+                    },
+                );
+                result.skipped_files.push(SkippedFile { relative_path, reason });
+                continue;
+            }};
+        }
         let metadata = match entry.metadata() {
             Ok(metadata) => metadata,
-            Err(error) => {
-                result.skipped_files.push(SkippedFile {
-                    relative_path,
-                    reason: format!("metadata_error:{error}"),
-                });
-                continue;
-            }
+            Err(error) => skip!(format!("metadata_error:{error}")),
         };
         if metadata.len() > limits.max_file_bytes {
-            result.skipped_files.push(SkippedFile {
-                relative_path,
-                reason: format!("source_too_large:{}", metadata.len()),
-            });
-            continue;
+            skip!(format!("source_too_large:{}", metadata.len()));
         }
         source_bytes_seen = source_bytes_seen
             .checked_add(metadata.len())
@@ -301,31 +503,33 @@ fn index_project_with_limits_and_cancel(
         }
         let bytes = match fs::read(path) {
             Ok(bytes) => bytes,
-            Err(error) => {
-                result.skipped_files.push(SkippedFile {
-                    relative_path,
-                    reason: format!("read_error:{error}"),
-                });
-                continue;
-            }
+            Err(error) => skip!(format!("read_error:{error}")),
         };
         let content_hash = sha256_hex(&bytes);
         if known_hashes
             .get(&relative_path)
             .is_some_and(|known| known == &content_hash)
         {
+            // Unchanged: its prior analysis will be REUSED, not re-executed. The
+            // event says so explicitly so the UI never shows it as fresh work.
+            files_processed += 1;
+            emit(
+                &mut progress,
+                ScanProgress {
+                    phase: ScanPhase::FileUnchanged,
+                    relative_path: Some(relative_path.clone()),
+                    language: Some(language.to_string()),
+                    disposition: Some("unchanged".to_string()),
+                    detail: Some("cached_analysis_reused".to_string()),
+                    ..ScanProgress::whole(ScanPhase::FileUnchanged, files_processed, source_bytes_seen)
+                },
+            );
             result.unchanged_files.push(relative_path);
             continue;
         }
         let source = match String::from_utf8(bytes) {
             Ok(source) => source,
-            Err(_) => {
-                result.skipped_files.push(SkippedFile {
-                    relative_path,
-                    reason: "invalid_utf8".to_string(),
-                });
-                continue;
-            }
+            Err(_) => skip!("invalid_utf8".to_string()),
         };
         match parse_source(
             relative_path.clone(),
@@ -334,13 +538,30 @@ fn index_project_with_limits_and_cancel(
             content_hash,
             metadata.len(),
         ) {
-            Ok(indexed) => result.indexed_files.push(indexed),
-            Err(reason) => result.skipped_files.push(SkippedFile {
-                relative_path,
-                reason,
-            }),
+            Ok(indexed) => {
+                files_processed += 1;
+                emit(
+                    &mut progress,
+                    ScanProgress {
+                        phase: ScanPhase::FileIndexed,
+                        relative_path: Some(relative_path),
+                        language: Some(language.to_string()),
+                        disposition: Some("indexed".to_string()),
+                        symbols: Some(indexed.symbols.len() as u64),
+                        routes: Some(indexed.routes.len() as u64),
+                        ..ScanProgress::whole(ScanPhase::FileIndexed, files_processed, source_bytes_seen)
+                    },
+                );
+                result.indexed_files.push(indexed);
+            }
+            Err(reason) => skip!(reason),
         }
     }
+
+    emit(
+        &mut progress,
+        ScanProgress::whole(ScanPhase::Completed, files_processed, source_bytes_seen),
+    );
 
     result
         .indexed_files
@@ -348,6 +569,9 @@ fn index_project_with_limits_and_cancel(
     result.unchanged_files.sort();
     result
         .skipped_files
+        .sort_by(|left, right| left.relative_path.cmp(&right.relative_path));
+    result
+        .inventoried_unparsed
         .sort_by(|left, right| left.relative_path.cmp(&right.relative_path));
     Ok(result)
 }
@@ -604,6 +828,21 @@ fn language_spec(path: &Path) -> Option<LanguageSpec> {
             language: tree_sitter_php::LANGUAGE_PHP.into(),
             definitions_query: tree_sitter_php::TAGS_QUERY,
         }),
+        "cs" => Some(LanguageSpec {
+            name: "C#",
+            language: tree_sitter_c_sharp::LANGUAGE.into(),
+            definitions_query: tree_sitter_c_sharp::TAGS_QUERY,
+        }),
+        "rb" => Some(LanguageSpec {
+            name: "Ruby",
+            language: tree_sitter_ruby::LANGUAGE.into(),
+            definitions_query: tree_sitter_ruby::TAGS_QUERY,
+        }),
+        "swift" => Some(LanguageSpec {
+            name: "Swift",
+            language: tree_sitter_swift::LANGUAGE.into(),
+            definitions_query: tree_sitter_swift::TAGS_QUERY,
+        }),
         _ => None,
     }
 }
@@ -653,8 +892,9 @@ mod tests {
     use tempfile::tempdir;
 
     use super::{
-        index_project, index_project_with_cancel, index_project_with_limits, language_spec,
-        parse_source, sha256_hex, IndexError, IndexLimits, IndexedFile, ParseState,
+        index_project, index_project_with_cancel, index_project_with_cancel_and_progress,
+        index_project_with_limits, language_spec, parse_source, sha256_hex, IndexError, IndexLimits,
+        IndexedFile, ParseState, ScanPhase, ScanProgress,
     };
 
     fn parse_fixture(path: &str, source: &str) -> IndexedFile {
@@ -726,6 +966,38 @@ mod tests {
                 .iter()
                 .any(|symbol| symbol.name == expected_name));
         }
+    }
+
+    #[test]
+    fn parses_csharp_and_ruby_with_compilable_tags_queries() {
+        // Confirms the newly wired grammars parse and their TAGS_QUERY compiles
+        // (the query is compiled during indexing; a bad query would error here).
+        let cs = parse_fixture(
+            "Sample.cs",
+            "public class Sample { public int Add(int a, int b) { return a + b; } }",
+        );
+        assert_eq!(cs.language, "C#");
+        assert_eq!(cs.parse_state, ParseState::Parsed);
+
+        let rb = parse_fixture("sample.rb", "def add(a, b)\n  a + b\nend\n");
+        assert_eq!(rb.language, "Ruby");
+        assert_eq!(rb.parse_state, ParseState::Parsed);
+    }
+
+    #[test]
+    fn parses_swift_with_native_grammar_and_compilable_tags_query() {
+        // Confirms the Swift grammar parses natively and its TAGS_QUERY compiles.
+        let sw = parse_fixture(
+            "Sample.swift",
+            "func add(a: Int, b: Int) -> Int { return a + b }\nclass Sample {\n    func greet() {}\n}\n",
+        );
+        assert_eq!(sw.language, "Swift");
+        assert_eq!(sw.parse_state, ParseState::Parsed);
+        assert!(
+            sw.symbols.iter().any(|s| s.name == "add"),
+            "expected the top-level Swift function `add` among {:?}",
+            sw.symbols
+        );
     }
 
     #[test]
@@ -887,6 +1159,36 @@ export const exportedArrow = async () => 3;
     }
 
     #[test]
+    fn inventories_unsupported_language_files_instead_of_dropping() {
+        let dir = tempdir().expect("tempdir");
+        // One natively parsed file and three with no tree-sitter grammar.
+        fs::write(dir.path().join("app.ts"), "export const x = 1;").expect("ts");
+        fs::write(dir.path().join("data.lua"), "local x = 1").expect("lua");
+        fs::write(dir.path().join("Token.sol"), "contract Token {}").expect("sol");
+        fs::write(dir.path().join("notes.txt"), "plain text").expect("txt");
+
+        let result = index_project(dir.path(), &BTreeMap::new()).expect("index");
+
+        // The native file is parsed as before.
+        assert_eq!(result.indexed_files.len(), 1);
+        assert_eq!(result.indexed_files[0].relative_path, "app.ts");
+
+        // The three unsupported files are inventoried, not silently dropped,
+        // and are kept distinct from real skips (parse errors, too-large).
+        let paths: Vec<&str> = result
+            .inventoried_unparsed
+            .iter()
+            .map(|entry| entry.relative_path.as_str())
+            .collect();
+        assert_eq!(paths, vec!["Token.sol", "data.lua", "notes.txt"]);
+        assert!(result
+            .inventoried_unparsed
+            .iter()
+            .any(|entry| entry.reason == "no_native_parser:ext=sol"));
+        assert!(result.skipped_files.is_empty());
+    }
+
+    #[test]
     fn project_source_file_budget_fails_closed_without_partial_result() {
         let dir = tempdir().expect("tempdir");
         fs::write(dir.path().join("a.js"), "function a() { return 1; }").expect("a");
@@ -980,5 +1282,109 @@ export const exportedArrow = async () => 3;
         let result = index_project(dir.path(), &BTreeMap::new()).expect("index");
         assert_eq!(result.indexed_files.len(), 1);
         assert_eq!(result.indexed_files[0].relative_path, "src/main.js");
+    }
+
+    fn collect_progress(
+        root: &Path,
+        known: &BTreeMap<String, String>,
+    ) -> (super::IndexResult, Vec<ScanProgress>) {
+        let flag = AtomicBool::new(false);
+        let mut events = Vec::new();
+        let result = index_project_with_cancel_and_progress(root, known, &flag, &mut |event| {
+            events.push(event)
+        })
+        .expect("index with progress");
+        (result, events)
+    }
+
+    #[test]
+    fn progress_reports_each_disposition_with_monotonic_counts() {
+        let dir = tempdir().expect("tempdir");
+        fs::create_dir_all(dir.path().join("src")).unwrap();
+        fs::write(dir.path().join("src/app.ts"), "export function run() { return 1; }").unwrap();
+        fs::write(dir.path().join("notes.txt"), "plain text, no parser").unwrap();
+        let huge = "a".repeat((super::MAX_SOURCE_BYTES + 1) as usize);
+        fs::write(dir.path().join("big.ts"), &huge).unwrap();
+
+        let (_result, events) = collect_progress(dir.path(), &BTreeMap::new());
+
+        // First event is discovery, last is completion.
+        assert_eq!(events.first().map(|e| e.phase), Some(ScanPhase::Discovery));
+        assert_eq!(events.last().map(|e| e.phase), Some(ScanPhase::Completed));
+        let phases: Vec<ScanPhase> = events.iter().map(|e| e.phase).collect();
+        assert!(phases.contains(&ScanPhase::FileIndexed), "a parsed file is reported");
+        assert!(phases.contains(&ScanPhase::FileUnparsed), "an unparsed file is reported");
+        assert!(phases.contains(&ScanPhase::FileSkipped), "an oversized file is reported skipped");
+
+        // The indexed TS file reports its language and real symbol count; no
+        // fabricated line numbers.
+        let indexed = events.iter().find(|e| e.phase == ScanPhase::FileIndexed).unwrap();
+        assert_eq!(indexed.language.as_deref(), Some("TypeScript"));
+        assert_eq!(indexed.disposition.as_deref(), Some("indexed"));
+        assert!(indexed.symbols.unwrap() >= 1);
+
+        // files_processed is monotonically non-decreasing across file events.
+        let mut last = 0;
+        for event in &events {
+            assert!(event.files_processed >= last, "counts never go backwards");
+            last = event.files_processed;
+        }
+        // The total is only known at completion — mid-walk events never claim one.
+        assert!(events.last().unwrap().files_processed >= 2);
+    }
+
+    #[test]
+    fn unchanged_files_report_reused_not_freshly_executed() {
+        let dir = tempdir().expect("tempdir");
+        fs::write(dir.path().join("app.ts"), "export const x = 1;").unwrap();
+        let first = index_project(dir.path(), &BTreeMap::new()).expect("first");
+        let known: BTreeMap<String, String> = first
+            .indexed_files
+            .iter()
+            .map(|f| (f.relative_path.clone(), f.content_hash.clone()))
+            .collect();
+
+        let (result, events) = collect_progress(dir.path(), &known);
+        assert_eq!(result.unchanged_files.len(), 1);
+        let unchanged = events
+            .iter()
+            .find(|e| e.phase == ScanPhase::FileUnchanged)
+            .expect("an unchanged file event");
+        assert_eq!(unchanged.disposition.as_deref(), Some("unchanged"));
+        assert_eq!(unchanged.detail.as_deref(), Some("cached_analysis_reused"));
+        // A reused file is never reported as a freshly indexed one.
+        assert!(!events.iter().any(|e| e.phase == ScanPhase::FileIndexed));
+    }
+
+    #[test]
+    fn clean_scan_has_no_enumeration_errors() {
+        let dir = tempdir().expect("tempdir");
+        fs::write(dir.path().join("app.ts"), "export const x = 1;").unwrap();
+        let result = index_project(dir.path(), &BTreeMap::new()).expect("index");
+        assert!(result.enumeration_errors.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unreadable_directory_is_reported_not_silently_dropped() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempdir().expect("tempdir");
+        fs::write(dir.path().join("app.ts"), "export const x = 1;").unwrap();
+        let locked = dir.path().join("locked");
+        fs::create_dir(&locked).unwrap();
+        fs::write(locked.join("secret.ts"), "export const s = 1;").unwrap();
+        // Remove read/traverse permission on the subdirectory.
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+
+        let (result, events) = collect_progress(dir.path(), &BTreeMap::new());
+        // The unreadable directory surfaces as an explicit enumeration error.
+        assert!(
+            !result.enumeration_errors.is_empty(),
+            "an unreadable directory must be reported, not dropped"
+        );
+        assert!(events.iter().any(|e| e.phase == ScanPhase::EnumerationError));
+
+        // Restore permissions so the tempdir can be cleaned up.
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).ok();
     }
 }

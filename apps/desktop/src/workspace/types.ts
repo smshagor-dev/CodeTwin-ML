@@ -1496,6 +1496,10 @@ export interface AssessmentJob {
   created_at: string;
   started_at: string | null;
   finished_at: string | null;
+  /** The completed index run (source snapshot) this assessment was pinned to. */
+  index_run_id: string | null;
+  /** Content hash of the pinned source snapshot. */
+  source_snapshot_hash: string | null;
   steps: { position: number; tool_id: string; status: string; run_id: string | null; coverage_complete: boolean | null }[];
 }
 

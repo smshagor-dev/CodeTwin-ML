@@ -7,6 +7,7 @@
 pub mod catalog;
 pub mod metrics;
 pub mod report;
+pub mod retrieval;
 pub mod table;
 
 use std::{

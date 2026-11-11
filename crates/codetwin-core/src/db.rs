@@ -85,10 +85,62 @@ const DOWN_MIGRATIONS: &[(i64, &str)] = &[
         59,
         include_str!("../migrations/0059_autonomous_browser.down.sql"),
     ),
+    (
+        60,
+        include_str!("../migrations/0060_source_line_ledger.down.sql"),
+    ),
+    (
+        61,
+        include_str!("../migrations/0061_scan_file_inventory.down.sql"),
+    ),
+    (
+        62,
+        include_str!("../migrations/0062_ledger_reuse_provenance.down.sql"),
+    ),
+    (
+        63,
+        include_str!("../migrations/0063_assessment_index_run_link.down.sql"),
+    ),
+    (
+        64,
+        include_str!("../migrations/0064_route_snapshot_members.down.sql"),
+    ),
+    (
+        65,
+        include_str!("../migrations/0065_coverage_snapshots.down.sql"),
+    ),
+    (
+        66,
+        include_str!("../migrations/0066_scan_progress_events.down.sql"),
+    ),
+    (
+        67,
+        include_str!("../migrations/0067_cross_language_edges.down.sql"),
+    ),
+    (
+        68,
+        include_str!("../migrations/0068_ffi_analysis_runs.down.sql"),
+    ),
+    (
+        69,
+        include_str!("../migrations/0069_service_boundary_edges.down.sql"),
+    ),
+    (
+        70,
+        include_str!("../migrations/0070_service_edge_call_site.down.sql"),
+    ),
+    (
+        71,
+        include_str!("../migrations/0071_security_flows.down.sql"),
+    ),
+    (
+        72,
+        include_str!("../migrations/0072_authz_findings.down.sql"),
+    ),
 ];
 
 /// Highest schema version this build applies.
-pub const LATEST_SCHEMA_VERSION: i64 = 59;
+pub const LATEST_SCHEMA_VERSION: i64 = 72;
 /// Pre-migration backups retained next to the database file.
 const MIGRATION_BACKUPS_KEPT: usize = 3;
 
@@ -313,6 +365,52 @@ impl Database {
             59,
             include_str!("../migrations/0059_autonomous_browser.sql"),
         )?;
+        self.apply_migration(
+            60,
+            include_str!("../migrations/0060_source_line_ledger.sql"),
+        )?;
+        self.apply_migration(
+            61,
+            include_str!("../migrations/0061_scan_file_inventory.sql"),
+        )?;
+        self.apply_migration(
+            62,
+            include_str!("../migrations/0062_ledger_reuse_provenance.sql"),
+        )?;
+        self.apply_migration(
+            63,
+            include_str!("../migrations/0063_assessment_index_run_link.sql"),
+        )?;
+        self.apply_migration(
+            64,
+            include_str!("../migrations/0064_route_snapshot_members.sql"),
+        )?;
+        self.apply_migration(
+            65,
+            include_str!("../migrations/0065_coverage_snapshots.sql"),
+        )?;
+        self.apply_migration(
+            66,
+            include_str!("../migrations/0066_scan_progress_events.sql"),
+        )?;
+        self.apply_migration(
+            67,
+            include_str!("../migrations/0067_cross_language_edges.sql"),
+        )?;
+        self.apply_migration(
+            68,
+            include_str!("../migrations/0068_ffi_analysis_runs.sql"),
+        )?;
+        self.apply_migration(
+            69,
+            include_str!("../migrations/0069_service_boundary_edges.sql"),
+        )?;
+        self.apply_migration(
+            70,
+            include_str!("../migrations/0070_service_edge_call_site.sql"),
+        )?;
+        self.apply_migration(71, include_str!("../migrations/0071_security_flows.sql"))?;
+        self.apply_migration(72, include_str!("../migrations/0072_authz_findings.sql"))?;
         Ok(())
     }
 

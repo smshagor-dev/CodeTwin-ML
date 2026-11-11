@@ -2131,3 +2131,30 @@ html[data-theme="system"] .ws-security-fix-warning {
 .ws-git-commit-fields { display: grid; gap: 0.75rem; margin-block: 1rem; }
 .ws-git-commit-fields label { display: grid; gap: 0.4rem; min-width: 0; }
 .ws-git-commit-fields input, .ws-git-commit-fields textarea { width: 100%; min-width: 0; box-sizing: border-box; }
+
+/* Coverage panel — the seven immutable coverage dimensions per assessment. */
+.ws-cov-table { width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 13px; }
+.ws-cov-table th, .ws-cov-table td { border: 1px solid var(--ws-line, #2a3340); padding: 6px 8px; text-align: left; vertical-align: top; }
+.ws-cov-table th { color: var(--ws-muted, #8a97a6); font-weight: 600; }
+.ws-cov-value { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.ws-cov-notes { color: var(--ws-muted, #8a97a6); font-size: 11px; margin-top: 2px; }
+.ws-cov-unmeasured .ws-cov-value { color: var(--ws-muted, #8a97a6); font-style: italic; }
+.ws-cov-ratio .ws-cov-value { color: var(--ws-fg, #dce3ea); }
+
+/* Live scan progress panel. */
+.ws-scan-meta { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 6px 16px; margin: 8px 0; }
+.ws-scan-meta > div { display: flex; justify-content: space-between; gap: 8px; border-bottom: 1px solid var(--ws-line, #2a3340); padding: 3px 0; }
+.ws-scan-meta dt { color: var(--ws-muted, #8a97a6); }
+.ws-scan-meta dd { margin: 0; font-variant-numeric: tabular-nums; }
+.ws-scan-state { font-weight: 600; }
+.ws-scan-scanning { color: #4aa3ff; }
+.ws-scan-completed { color: #35c48a; }
+.ws-scan-failed { color: #ff6b6b; }
+.ws-scan-log { max-height: 280px; overflow: auto; border: 1px solid var(--ws-line, #2a3340); border-radius: 6px; padding: 6px; font-size: 12px; margin-top: 8px; }
+.ws-scan-line { display: flex; gap: 8px; align-items: baseline; padding: 1px 0; white-space: nowrap; }
+.ws-scan-phase { color: var(--ws-muted, #8a97a6); min-width: 120px; }
+.ws-scan-lang { color: #7aa2f7; }
+.ws-scan-detail { color: var(--ws-muted, #8a97a6); overflow: hidden; text-overflow: ellipsis; }
+.ws-scan-line.ws-scan-file_skipped .ws-scan-phase,
+.ws-scan-line.ws-scan-enumeration_error .ws-scan-phase,
+.ws-scan-line.ws-scan-run_failed .ws-scan-phase { color: #ff6b6b; }

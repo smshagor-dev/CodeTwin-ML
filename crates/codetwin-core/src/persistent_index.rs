@@ -103,6 +103,8 @@ pub enum IndexServiceError {
     Index(#[from] source_indexer::IndexError),
     #[error("unsafe relative path: {0}")]
     UnsafeRelativePath(String),
+    #[error("coverage integrity error: {0}")]
+    CoverageIntegrity(String),
 }
 
 pub struct ProjectIndexService<'a> {
@@ -193,20 +195,45 @@ impl<'a> ProjectIndexService<'a> {
             ],
         )?;
 
-        let index_result = match cancelled {
-            Some(cancelled) => {
-                source_indexer::index_project_with_cancel(&root, &known_hashes, cancelled)
-            }
-            None => source_indexer::index_project(&root, &known_hashes),
+        // Index with a live progress callback. The indexer invokes it from real
+        // execution points during the walk; we persist each event to
+        // scan_progress_events (autocommit) so the desktop can page progress live
+        // over WAL. A dummy cancel flag covers the no-cancel path.
+        let local_cancel = AtomicBool::new(false);
+        let cancel_flag = cancelled.unwrap_or(&local_cancel);
+        let progress_seq = std::cell::Cell::new(0i64);
+        let index_result = {
+            let conn = self.database.connection();
+            let mut recorder = |event: source_indexer::ScanProgress| {
+                let seq = progress_seq.get() + 1;
+                progress_seq.set(seq);
+                // Progress is observability: a write failure never fails the scan.
+                let _ = crate::scan_progress::record_indexer_event(
+                    conn, &project.id, &run_id, seq, &event,
+                );
+            };
+            source_indexer::index_project_with_cancel_and_progress(
+                &root,
+                &known_hashes,
+                cancel_flag,
+                &mut recorder,
+            )
         };
         let result = match index_result {
             Ok(result) => result,
             Err(error) => {
-                let _ = mark_run_failed(
-                    self.database.connection(),
+                let conn = self.database.connection();
+                let seq = progress_seq.get() + 1;
+                let _ = crate::scan_progress::record_phase_event(
+                    conn,
+                    &project.id,
                     &run_id,
-                    started.elapsed().as_millis(),
+                    seq,
+                    crate::scan_progress::PHASE_FAILED,
+                    Some(&error.to_string()),
+                    progress_seq.get().max(0) as u64,
                 );
+                let _ = mark_run_failed(conn, &run_id, started.elapsed().as_millis());
                 return Err(error.into());
             }
         };
@@ -219,13 +246,118 @@ impl<'a> ProjectIndexService<'a> {
             &result,
             started,
         ) {
-            Ok(summary) => Ok(summary),
+            Ok(summary) => {
+                // Atomic completion. `persist_index_result` has committed the
+                // index rows but left the run in the non-terminal 'running' state
+                // (it does NOT publish 'completed'). Completion is only published
+                // after the full coverage pipeline — independent inventory, then
+                // per-line ledger, then an integrity validation — has succeeded.
+                //
+                // Running -> Index persistence -> Inventory -> Ledger -> Validation
+                //         -> Completed
+                //
+                // If any stage fails, the run is transitioned to 'failed' and the
+                // error is returned. An observer reading the run during coverage
+                // persistence sees 'running', never a transient 'completed', and a
+                // failed pipeline is never published as a successful completion.
+                let conn = self.database.connection();
+                let files = summary.delta.files_scanned as u64;
+                let mut seq = progress_seq.get();
+                // Emit an orchestrator phase event and advance the run's sequence.
+                macro_rules! phase {
+                    ($p:expr, $detail:expr) => {{
+                        seq += 1;
+                        let _ = crate::scan_progress::record_phase_event(
+                            conn, &project.id, &run_id, seq, $p, $detail, files,
+                        );
+                    }};
+                }
+                let coverage: Result<(), IndexServiceError> = (|| {
+                    build_scan_inventory(conn, &project, &run_id, &result)?;
+                    phase!(crate::scan_progress::PHASE_INVENTORY, None);
+                    record_coverage_ledger(conn, &project, &run_id, &result, &known_hashes)?;
+                    phase!(crate::scan_progress::PHASE_LEDGER, None);
+                    record_route_snapshot(conn, &project.id, &run_id)?;
+                    phase!(crate::scan_progress::PHASE_ROUTES, None);
+                    validate_run_integrity(conn, &project.id, &run_id)?;
+                    phase!(crate::scan_progress::PHASE_COVERAGE, None);
+                    Ok(())
+                })();
+                if let Err(error) = coverage {
+                    phase!(crate::scan_progress::PHASE_FAILED, Some(&error.to_string()));
+                    let _ = mark_run_failed(conn, &run_id, started.elapsed().as_millis());
+                    return Err(error);
+                }
+                // Additive cross-boundary observability (FFI / service / security
+                // flows / authorization) runs BEFORE the run is finalized as
+                // completed, so `run_completed` is the true terminal event of the
+                // progress stream (a `latest()` poll sees completion, not a trailing
+                // analysis phase). Each stage is best-effort: its failure is recorded
+                // (a `*_failed` phase + its own durable run record) but never
+                // propagates, so the scan still finalizes as completed below.
+                // Cross-language / FFI edges are computed against this run's snapshot.
+                match record_cross_language_edges(conn, &project, &run_id, &result) {
+                    Ok(()) => phase!(crate::scan_progress::PHASE_FFI, None),
+                    Err(error) => {
+                        phase!(
+                            crate::scan_progress::PHASE_FFI_FAILED,
+                            Some(&error.to_string())
+                        )
+                    }
+                }
+                // Service-boundary (REST/gRPC/IPC) relationships: same best-effort,
+                // additive, never-silent contract as FFI. Independent of the FFI
+                // stage and of the completed scan.
+                match record_service_boundary_edges(conn, &project, &run_id, &result) {
+                    Ok(()) => phase!(crate::scan_progress::PHASE_SERVICE, None),
+                    Err(error) => {
+                        phase!(
+                            crate::scan_progress::PHASE_SERVICE_FAILED,
+                            Some(&error.to_string())
+                        )
+                    }
+                }
+                // Security source→sink flows: same best-effort, additive,
+                // never-silent contract. Independent of the completed scan.
+                match record_security_flows(conn, &project, &run_id, &result) {
+                    Ok(()) => phase!(crate::scan_progress::PHASE_SECURITY, None),
+                    Err(error) => {
+                        phase!(
+                            crate::scan_progress::PHASE_SECURITY_FAILED,
+                            Some(&error.to_string())
+                        )
+                    }
+                }
+                // Authorization analysis (Stage 5.7): same best-effort, additive,
+                // never-silent contract. Independent of the completed scan.
+                match record_authz_findings(conn, &project, &run_id, &result) {
+                    Ok(()) => phase!(crate::scan_progress::PHASE_AUTHZ, None),
+                    Err(error) => {
+                        phase!(
+                            crate::scan_progress::PHASE_AUTHZ_FAILED,
+                            Some(&error.to_string())
+                        )
+                    }
+                }
+                // All additive analysis attempted; finalize completion LAST so
+                // `run_completed` is the terminal progress event for this run.
+                finalize_run_completed(conn, &run_id, started.elapsed().as_millis())?;
+                phase!(crate::scan_progress::PHASE_COMPLETED, None);
+                Ok(summary)
+            }
             Err(error) => {
-                let _ = mark_run_failed(
-                    self.database.connection(),
+                let conn = self.database.connection();
+                let seq = progress_seq.get() + 1;
+                let _ = crate::scan_progress::record_phase_event(
+                    conn,
+                    &project.id,
                     &run_id,
-                    started.elapsed().as_millis(),
+                    seq,
+                    crate::scan_progress::PHASE_FAILED,
+                    Some(&error.to_string()),
+                    progress_seq.get().max(0) as u64,
                 );
+                let _ = mark_run_failed(conn, &run_id, started.elapsed().as_millis());
                 Err(error)
             }
         }
@@ -328,7 +460,8 @@ fn persist_index_result(
     let mut delta = IndexDelta {
         files_scanned: result.indexed_files.len()
             + result.unchanged_files.len()
-            + result.skipped_files.len(),
+            + result.skipped_files.len()
+            + result.inventoried_unparsed.len(),
         files_unchanged: result.unchanged_files.len(),
         parse_errors: result.parse_error_count(),
         skipped_files: result.skipped_files.len(),
@@ -404,7 +537,7 @@ fn persist_index_result(
         "UPDATE projects SET last_indexed_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP WHERE id = ?1",
         [&project.id],
     )?;
-    finish_run(&transaction, run_id, &delta, duration_ms)?;
+    record_index_stats(&transaction, run_id, &delta, duration_ms)?;
     transaction.commit()?;
 
     Ok(IndexSummary {
@@ -416,6 +549,408 @@ fn persist_index_result(
         graph_edge_count: graph.edge_count,
         duration_ms,
     })
+}
+
+/// Maximum size of an unparsed file the lexical fallback will read into memory.
+/// Larger files remain inventoried (counted in `files_scanned`) but are not
+/// given a per-line ledger — a measurable, honest coverage limitation rather
+/// than loading an arbitrarily large asset.
+const MAX_LEXICAL_FALLBACK_BYTES: u64 = 2_000_000;
+
+/// Write the independent, run-scoped file inventory for every file the indexer
+/// walked (natively parsed and unparsed). This is the authoritative "expected"
+/// set used to validate the coverage ledger; it is populated independently of
+/// the ledger pass and re-hashes each file to detect content changes during the
+/// scan. Best-effort and side-effect-only.
+fn build_scan_inventory(
+    connection: &Connection,
+    project: &ProjectRecord,
+    run_id: &str,
+    result: &IndexResult,
+) -> Result<(), IndexServiceError> {
+    let case_insensitive = is_windows_path_identity(&project.path_identity);
+    let root = Path::new(&project.root_path);
+    // Reconcile every file the walk represented, across all four categories,
+    // with its exact discovery status. Database errors propagate so a failed
+    // write cannot be mistaken for complete coverage.
+    for indexed in &result.indexed_files {
+        record_inventory_entry(
+            connection, project, run_id, root, case_insensitive,
+            &indexed.relative_path, "indexed", Some(&indexed.content_hash), None,
+        )?;
+    }
+    for path in &result.unchanged_files {
+        record_inventory_entry(
+            connection, project, run_id, root, case_insensitive,
+            path, "unchanged", None, None,
+        )?;
+    }
+    for entry in &result.inventoried_unparsed {
+        record_inventory_entry(
+            connection, project, run_id, root, case_insensitive,
+            &entry.relative_path, "inventoried_unparsed", None, None,
+        )?;
+    }
+    for skipped in &result.skipped_files {
+        record_inventory_entry(
+            connection, project, run_id, root, case_insensitive,
+            &skipped.relative_path, "skipped", None, Some(&skipped.reason),
+        )?;
+    }
+    Ok(())
+}
+
+/// Record one file in `scan_file_inventory`, computing its content hash and
+/// line count independently of the ledger. `expected_hash` (the hash the
+/// indexer computed) lets us flag a file that changed during the scan.
+/// `expected_line_count` is `None` whenever the count is genuinely unknown
+/// (oversized / unreadable / binary / skipped) — never a misleading 0. A DB
+/// write failure is returned, never swallowed.
+#[allow(clippy::too_many_arguments)]
+fn record_inventory_entry(
+    connection: &Connection,
+    project: &ProjectRecord,
+    run_id: &str,
+    root: &Path,
+    case_insensitive: bool,
+    relative_path: &str,
+    discovery_status: &str,
+    expected_hash: Option<&str>,
+    skip_reason: Option<&str>,
+) -> Result<(), IndexServiceError> {
+    let Some(identity) = normalize_relative_path(relative_path, case_insensitive) else {
+        // An unsafe/invalid path (traversal, absolute, non-UTF-8, etc.) is
+        // reported explicitly as an un-analyzable inventory entry rather than
+        // silently dropped, so it is visible in the accounting instead of
+        // vanishing from the expected-file set.
+        let file_identifier = file_id(&project.id, relative_path);
+        let id = format!("{run_id}:{file_identifier}");
+        connection.execute(
+            "INSERT INTO scan_file_inventory( \
+               id, project_id, run_id, file_id, relative_path, content_hash, expected_line_count, \
+               byte_size, language, discovery_status, read_status, analyzer_capability, error \
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13) \
+             ON CONFLICT(project_id, run_id, file_id) DO UPDATE SET \
+               discovery_status = excluded.discovery_status, read_status = excluded.read_status, \
+               error = excluded.error",
+            params![
+                id,
+                project.id,
+                run_id,
+                file_identifier,
+                relative_path,
+                "",
+                Option::<i64>::None,
+                0i64,
+                "Unknown",
+                discovery_status,
+                "unsafe_path",
+                "unresolved",
+                "unsafe or invalid relative path",
+            ],
+        )?;
+        return Ok(());
+    };
+    let file_identifier = file_id(&project.id, &identity);
+    let detection = crate::language_registry::detect_by_path(relative_path);
+    let full_path = root.join(relative_path);
+
+    // expected_line_count is Option: None == unknown (not zero).
+    let mut line_count: Option<i64> = None;
+    let mut content_hash = expected_hash.unwrap_or("").to_string();
+
+    let (byte_size, read_status, error): (u64, String, Option<String>) = if let Some(reason) =
+        skip_reason
+    {
+        // Skipped files were deliberately not analysed; line count stays unknown.
+        let size = fs::metadata(&full_path).map(|m| m.len()).unwrap_or(0);
+        (size, "skipped".to_string(), Some(reason.to_string()))
+    } else {
+        match fs::metadata(&full_path) {
+            Ok(metadata) if metadata.len() > MAX_LEXICAL_FALLBACK_BYTES => {
+                (metadata.len(), "too_large".to_string(), None)
+            }
+            Ok(metadata) => match fs::read(&full_path) {
+                Ok(bytes) => {
+                    let hash = crate::collaboration::sha256_hex(&bytes);
+                    content_hash = hash.clone();
+                    let mut status = "read".to_string();
+                    let mut err = None;
+                    // Changed-during-scan: the indexer's hash no longer matches.
+                    if let Some(expected) = expected_hash {
+                        if expected != hash {
+                            status = "changed_during_scan".to_string();
+                            err = Some(format!(
+                                "hash mismatch: indexer {expected}, inventory {hash}"
+                            ));
+                        }
+                    }
+                    if crate::language_registry::looks_binary(&bytes) {
+                        // Binary content has no trustworthy source-line count.
+                        if status == "read" {
+                            status = "binary".to_string();
+                        }
+                    } else {
+                        line_count =
+                            Some(String::from_utf8_lossy(&bytes).lines().count() as i64);
+                    }
+                    (metadata.len(), status, err)
+                }
+                Err(e) => (metadata.len(), "read_error".to_string(), Some(e.to_string())),
+            },
+            Err(e) => (0, "read_error".to_string(), Some(e.to_string())),
+        }
+    };
+
+    let id = format!("{run_id}:{file_identifier}");
+    connection.execute(
+        "INSERT INTO scan_file_inventory( \
+           id, project_id, run_id, file_id, relative_path, content_hash, expected_line_count, \
+           byte_size, language, discovery_status, read_status, analyzer_capability, error \
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13) \
+         ON CONFLICT(project_id, run_id, file_id) DO UPDATE SET \
+           content_hash = excluded.content_hash, expected_line_count = excluded.expected_line_count, \
+           byte_size = excluded.byte_size, language = excluded.language, \
+           discovery_status = excluded.discovery_status, read_status = excluded.read_status, \
+           analyzer_capability = excluded.analyzer_capability, error = excluded.error",
+        params![
+            id,
+            project.id,
+            run_id,
+            file_identifier,
+            relative_path,
+            content_hash,
+            line_count,
+            byte_size as i64,
+            detection.language,
+            discovery_status,
+            read_status,
+            detection.tier.as_str(),
+            error,
+        ],
+    )?;
+    Ok(())
+}
+
+/// Persist a per-line coverage ledger for every in-scope file in the run:
+/// natively-parsed files are classified at the structural tier (or partial, if
+/// they parsed with errors), and files without a native parser are run through
+/// the lexical fallback. Best-effort and side-effect-only: a single file
+/// failing to *read* is a non-fatal coverage gap (reflected as lower coverage),
+/// but a database *write* failure propagates so it can never be mistaken for
+/// complete coverage.
+fn record_coverage_ledger(
+    connection: &Connection,
+    project: &ProjectRecord,
+    run_id: &str,
+    result: &IndexResult,
+    known_hashes: &BTreeMap<String, String>,
+) -> Result<(), IndexServiceError> {
+    let case_insensitive = is_windows_path_identity(&project.path_identity);
+    let root = Path::new(&project.root_path);
+
+    // Natively-parsed files: give each a per-line ledger at the structural tier
+    // (tree-sitter extracted symbols/imports/routes) or the partial tier if the
+    // parse reported errors. Content hash is reused from the index (no re-hash).
+    for indexed in &result.indexed_files {
+        let Some(identity) = normalize_relative_path(&indexed.relative_path, case_insensitive)
+        else {
+            continue;
+        };
+        let full_path = root.join(&indexed.relative_path);
+        match fs::metadata(&full_path) {
+            Ok(metadata) if metadata.len() > MAX_LEXICAL_FALLBACK_BYTES => continue,
+            Ok(_) => {}
+            Err(_) => continue,
+        }
+        let Ok(source) = fs::read_to_string(&full_path) else {
+            continue;
+        };
+        let detection = crate::language_registry::detect_by_path(&indexed.relative_path);
+        let analyzed = if indexed.parse_state == source_indexer::ParseState::ParsedWithErrors {
+            crate::lexical_scan::LineDisposition::PartiallyAnalyzed
+        } else {
+            crate::lexical_scan::LineDisposition::StructurallyAnalyzed
+        };
+        let ledger = crate::lexical_scan::classify_lines(
+            &source,
+            detection.comment_style,
+            false,
+            analyzed,
+        );
+        let context = crate::line_ledger::LedgerContext {
+            project_id: project.id.clone(),
+            run_id: run_id.to_string(),
+            file_id: file_id(&project.id, &identity),
+            relative_path: indexed.relative_path.clone(),
+            content_hash: indexed.content_hash.clone(),
+            language: indexed.language.clone(),
+            analysis_tier: detection.tier,
+            analyzer_id: "source_indexer".to_string(),
+            analyzer_version: source_indexer::INDEXER_VERSION.to_string(),
+        };
+        crate::line_ledger::record_file_ledger(connection, &context, &ledger)?;
+
+        // A language the registry still classifies at the lexical security tier is
+        // parsed natively for symbols/routes but has NO native security analyzer
+        // (e.g. Ruby, C#, Swift). It still gets the lexical security probes so a
+        // command-injection or similar lead is not silently missed just because
+        // the file now parses. Native-tier languages (handled by the taint / FFI
+        // analyzers) are intentionally not re-probed here.
+        if detection.tier == crate::language_registry::AnalysisTier::Lexical {
+            let scan = crate::lexical_scan::scan_lexical(&source, &detection);
+            if !scan.findings.is_empty() {
+                crate::lexical_findings::persist_lexical_findings(
+                    connection,
+                    &project.id,
+                    run_id,
+                    None,
+                    &indexed.relative_path,
+                    &indexed.content_hash,
+                    &scan.findings,
+                )?;
+            }
+        }
+    }
+
+    // Files with no native parser: inspect with the lexical fallback.
+    for entry in &result.inventoried_unparsed {
+        let Some(identity) = normalize_relative_path(&entry.relative_path, case_insensitive) else {
+            continue;
+        };
+        let full_path = root.join(&entry.relative_path);
+        match fs::metadata(&full_path) {
+            Ok(metadata) if metadata.len() > MAX_LEXICAL_FALLBACK_BYTES => continue,
+            Ok(_) => {}
+            Err(_) => continue,
+        }
+        let bytes = match fs::read(&full_path) {
+            Ok(bytes) => bytes,
+            Err(_) => continue,
+        };
+        let head_len = bytes.len().min(512);
+        let detection = crate::language_registry::detect(&entry.relative_path, &bytes[..head_len]);
+        let content_hash = crate::collaboration::sha256_hex(&bytes);
+        let source = String::from_utf8_lossy(&bytes);
+        let scan = crate::lexical_scan::scan_lexical(&source, &detection);
+        let context = crate::line_ledger::LedgerContext {
+            project_id: project.id.clone(),
+            run_id: run_id.to_string(),
+            file_id: file_id(&project.id, &identity),
+            relative_path: entry.relative_path.clone(),
+            content_hash: content_hash.clone(),
+            language: detection.language.clone(),
+            analysis_tier: detection.tier,
+            analyzer_id: "lexical_scan".to_string(),
+            analyzer_version: env!("CARGO_PKG_VERSION").to_string(),
+        };
+        crate::line_ledger::record_file_ledger(connection, &context, &scan.ledger)?;
+
+        // Surface the lexical security leads from this unsupported-language file
+        // into the shared findings store (same DB, reports, and UI as native
+        // findings). file_id is None because unparsed files have no inventory
+        // row; the path and line travel with the finding and its evidence.
+        crate::lexical_findings::persist_lexical_findings(
+            connection,
+            &project.id,
+            run_id,
+            None,
+            &entry.relative_path,
+            &content_hash,
+            &scan.findings,
+        )?;
+    }
+
+    // Unchanged files on an incremental rescan are NOT re-indexed, so without
+    // this pass the current run would have no ledger for them and its coverage
+    // would read as incomplete. Reuse the prior run's verified ledger when the
+    // content hash AND analyzer version still match (the file being "unchanged"
+    // already implies a matching analysis fingerprint), copying it forward with
+    // explicit provenance so the run never claims the analyzer re-executed. When
+    // no reusable ledger exists (e.g. a file first seen before the ledger
+    // existed), analyze it fresh this run so it is still fully accounted.
+    for path in &result.unchanged_files {
+        let Some(identity) = normalize_relative_path(path, case_insensitive) else {
+            continue;
+        };
+        let file_identifier = file_id(&project.id, &identity);
+        let reusable =
+            crate::line_ledger::find_reusable_ledger(connection, &project.id, &file_identifier, run_id)?;
+        let can_reuse = match (&reusable, known_hashes.get(path)) {
+            (Some(prior), Some(current_hash)) => {
+                prior.content_hash == *current_hash
+                    && analyzer_version_current(&prior.analyzer_id, &prior.analyzer_version)
+            }
+            _ => false,
+        };
+        if let (true, Some(prior)) = (can_reuse, reusable) {
+            crate::line_ledger::copy_file_ledger_forward(
+                connection,
+                &project.id,
+                &file_identifier,
+                &prior.source_run_id,
+                run_id,
+            )?;
+        } else {
+            analyze_unchanged_fresh(connection, project, run_id, path, &identity)?;
+        }
+    }
+
+    Ok(())
+}
+
+/// Whether a prior ledger's analyzer version still matches the current build, so
+/// its cached analysis may be reused rather than re-executed. Any unknown
+/// analyzer id (or a stale version) forces a fresh analysis.
+fn analyzer_version_current(analyzer_id: &str, version: &str) -> bool {
+    match analyzer_id {
+        "source_indexer" => version == source_indexer::INDEXER_VERSION,
+        "lexical_scan" => version == env!("CARGO_PKG_VERSION"),
+        _ => false,
+    }
+}
+
+/// Fallback for an unchanged file with no reusable prior ledger: read and
+/// classify it this run with the lexical fallback, so the file is still fully
+/// accounted. Uses the lexical analyzer (not a native re-parse) because we are
+/// not re-running the indexer here — an honest, conservative tier rather than a
+/// claim the native parser executed. A read failure is a non-fatal coverage gap.
+fn analyze_unchanged_fresh(
+    connection: &Connection,
+    project: &ProjectRecord,
+    run_id: &str,
+    relative_path: &str,
+    identity: &str,
+) -> Result<(), IndexServiceError> {
+    let root = Path::new(&project.root_path);
+    let full_path = root.join(relative_path);
+    match fs::metadata(&full_path) {
+        Ok(metadata) if metadata.len() > MAX_LEXICAL_FALLBACK_BYTES => return Ok(()),
+        Ok(_) => {}
+        Err(_) => return Ok(()),
+    }
+    let bytes = match fs::read(&full_path) {
+        Ok(bytes) => bytes,
+        Err(_) => return Ok(()),
+    };
+    let head_len = bytes.len().min(512);
+    let detection = crate::language_registry::detect(relative_path, &bytes[..head_len]);
+    let content_hash = crate::collaboration::sha256_hex(&bytes);
+    let source = String::from_utf8_lossy(&bytes);
+    let scan = crate::lexical_scan::scan_lexical(&source, &detection);
+    let context = crate::line_ledger::LedgerContext {
+        project_id: project.id.clone(),
+        run_id: run_id.to_string(),
+        file_id: file_id(&project.id, identity),
+        relative_path: relative_path.to_string(),
+        content_hash,
+        language: detection.language.clone(),
+        analysis_tier: detection.tier,
+        analyzer_id: "lexical_scan".to_string(),
+        analyzer_version: env!("CARGO_PKG_VERSION").to_string(),
+    };
+    crate::line_ledger::record_file_ledger(connection, &context, &scan.ledger)?;
+    Ok(())
 }
 
 #[derive(Debug, Clone)]
@@ -1695,7 +2230,12 @@ fn graph_summary(
     })
 }
 
-fn finish_run(
+/// Persist the index delta/stats for the run but keep it in the non-terminal
+/// 'running' state — this does NOT publish 'completed'. Completion is published
+/// only by [`finalize_run_completed`], after the coverage pipeline (inventory,
+/// ledger, validation) has succeeded, so a run is never observably 'completed'
+/// before its coverage exists. `finished_at` is left unset until finalization.
+fn record_index_stats(
     connection: &Connection,
     run_id: &str,
     delta: &IndexDelta,
@@ -1703,7 +2243,7 @@ fn finish_run(
 ) -> Result<(), rusqlite::Error> {
     cached_execute(connection,
         "UPDATE analysis_runs SET \
-           status = 'completed', finished_at = CURRENT_TIMESTAMP, \
+           status = 'running', \
            files_scanned = ?2, files_added = ?3, files_modified = ?4, files_unchanged = ?5, files_deleted = ?6, \
            symbols_added = ?7, symbols_updated = ?8, symbols_removed = ?9, parse_errors = ?10, skipped_files = ?11, \
            duration_ms = ?12 WHERE id = ?1",
@@ -1722,6 +2262,1184 @@ fn finish_run(
             i64::try_from(duration_ms).unwrap_or(i64::MAX),
         ],
     )?;
+    Ok(())
+}
+
+/// Atomically publish successful completion — called only after coverage
+/// persistence and integrity validation have both succeeded. Guarded on the run
+/// still being 'running' so it can never overwrite a run already marked 'failed'
+/// or 'cancelled'.
+fn finalize_run_completed(
+    connection: &Connection,
+    run_id: &str,
+    elapsed_ms: u128,
+) -> Result<(), rusqlite::Error> {
+    cached_execute(connection,
+        "UPDATE analysis_runs SET status = 'completed', finished_at = CURRENT_TIMESTAMP, duration_ms = ?2 \
+         WHERE id = ?1 AND status = 'running'",
+        params![run_id, i64::try_from(elapsed_ms).unwrap_or(i64::MAX)],
+    )?;
+    Ok(())
+}
+
+/// Analyze and persist this run's cross-language / FFI edges (Rust↔C/C++).
+/// Reads the run's Rust/C/C++ source files, runs the pure FFI analyzer, and
+/// stores the resulting edges snapshot-scoped to the run. A file that cannot be
+/// read is a skipped source (non-fatal); a DB write failure propagates to the
+/// caller, which treats this whole pass as best-effort.
+/// Load the authoritative, run-pinned content hashes written by the independent
+/// inventory pass, keyed by relative path. This is the verified snapshot the FFI
+/// analyzer validates its own reads against. Only files the inventory read
+/// cleanly (`read_status = 'read'`) carry a trustworthy pin; a file the inventory
+/// could not read, found too large, detected as binary, or saw change during the
+/// scan is deliberately absent from this map, so the FFI pass excludes it rather
+/// than attaching evidence from an unverified snapshot.
+fn load_inventory_hashes(
+    connection: &Connection,
+    project_id: &str,
+    run_id: &str,
+) -> Result<BTreeMap<String, String>, IndexServiceError> {
+    let mut statement = connection.prepare(
+        "SELECT relative_path, content_hash FROM scan_file_inventory \
+         WHERE project_id = ?1 AND run_id = ?2 AND read_status = 'read' AND content_hash <> ''",
+    )?;
+    let rows = statement.query_map(params![project_id, run_id], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    })?;
+    let mut pinned = BTreeMap::new();
+    for row in rows {
+        let (path, hash) = row?;
+        pinned.insert(path, hash);
+    }
+    Ok(pinned)
+}
+
+/// Record cross-language / FFI edges for this run, with an explicit execution
+/// lifecycle so the outcome is never silently assumed completed.
+///
+/// `running` is published before any analysis; the terminal state is published
+/// only after the edges and record commit together ([`crate::cross_language::persist_with_record`]).
+/// Every FFI-relevant file — indexed AND unchanged — is validated against the
+/// run-pinned inventory snapshot ([`load_inventory_hashes`]): a file that is not
+/// in the pinned snapshot, or whose content now differs from it, is excluded and
+/// the run is reported `partial`, never attaching evidence from a modified file
+/// to this run. Any failure after `running` is published is turned into a
+/// durable `failed` record rather than left stale.
+fn record_cross_language_edges(
+    connection: &Connection,
+    project: &ProjectRecord,
+    run_id: &str,
+    result: &IndexResult,
+) -> Result<(), IndexServiceError> {
+    // Publish the non-terminal `running` marker BEFORE any analysis, so an
+    // interrupted process leaves a recoverable record, never a false completion.
+    crate::cross_language::record_run(
+        connection,
+        &project.id,
+        run_id,
+        crate::cross_language::RUN_RUNNING,
+        0,
+        0,
+        0,
+        None,
+    )?;
+
+    let outcome = analyze_and_persist_ffi(connection, project, run_id, result);
+    if let Err(error) = &outcome {
+        // Never leave a stale `running` (or a false `completed`) behind: record
+        // the failure explicitly. If even this write fails the record stays
+        // `running` and is recovered at startup; the caller additionally surfaces
+        // the failure in the durable scan-progress stream, so it is never lost.
+        let _ = crate::cross_language::record_run(
+            connection,
+            &project.id,
+            run_id,
+            crate::cross_language::RUN_FAILED,
+            0,
+            0,
+            0,
+            Some(&error.to_string()),
+        );
+    }
+    outcome
+}
+
+/// The analysis + persistence body of the FFI stage, run after `running` has
+/// been published. Returns `Err` on any failure so the caller can record the
+/// terminal `failed` state and surface it durably.
+fn analyze_and_persist_ffi(
+    connection: &Connection,
+    project: &ProjectRecord,
+    run_id: &str,
+    result: &IndexResult,
+) -> Result<(), IndexServiceError> {
+    let root = Path::new(&project.root_path);
+    // The COMPLETE current snapshot of FFI-relevant files — indexed (new/changed)
+    // AND unchanged. Cross-language resolution is cross-file (a changed C file
+    // re-resolves callers in unchanged Rust files), so the whole snapshot must be
+    // analyzed together, not only the changed files. Edges are persisted under
+    // this run's id, so a rescan produces a fresh, complete, non-stale set.
+    let mut candidates: Vec<(String, String)> = Vec::new();
+    for indexed in &result.indexed_files {
+        // Prefer the indexer's language; fall back to a path-based classification
+        // so Node build metadata (e.g. package.json indexed as JSON) is included.
+        let language = ffi_language_name(&indexed.language)
+            .map(str::to_string)
+            .or_else(|| ffi_language_for_path(&indexed.relative_path).map(str::to_string));
+        if let Some(language) = language {
+            candidates.push((indexed.relative_path.clone(), language));
+        }
+    }
+    for path in &result.unchanged_files {
+        if let Some(language) = ffi_language_for_path(path) {
+            candidates.push((path.clone(), language.to_string()));
+        }
+    }
+    // Files with no native parser (e.g. binding.gyp) are still FFI-relevant
+    // metadata; include them, classified by path, so they are read + hash-pinned.
+    for entry in &result.inventoried_unparsed {
+        if let Some(language) = ffi_language_for_path(&entry.relative_path) {
+            candidates.push((entry.relative_path.clone(), language.to_string()));
+        }
+    }
+
+    if candidates.is_empty() {
+        // No FFI-relevant files: the analyzer is unavailable for this snapshot.
+        return crate::cross_language::record_run(
+            connection,
+            &project.id,
+            run_id,
+            crate::cross_language::RUN_UNAVAILABLE,
+            0,
+            0,
+            0,
+            Some("no FFI-relevant source files in this snapshot"),
+        )
+        .map_err(Into::into);
+    }
+
+    // The authoritative per-run snapshot hashes (indexed AND unchanged files),
+    // written by the independent inventory pass that already ran for this run.
+    let pinned = load_inventory_hashes(connection, &project.id, run_id)?;
+
+    let mut owned: Vec<(String, String, String, String)> = Vec::new();
+    let mut skipped = 0u64;
+    for (path, language) in candidates {
+        let Some(pinned_hash) = pinned.get(&path) else {
+            // Not in the verified snapshot (unreadable / too large / binary /
+            // changed during the inventory pass): cannot be validated, excluded.
+            skipped += 1;
+            continue;
+        };
+        let Ok(bytes) = fs::read(root.join(&path)) else {
+            // Became unreadable after inventory: excluded from this snapshot.
+            skipped += 1;
+            continue;
+        };
+        // Hash the raw bytes exactly as the inventory pass did, so the comparison
+        // is meaningful.
+        let hash = crate::collaboration::sha256_hex(&bytes);
+        if &hash != pinned_hash {
+            // Changed between the pinned snapshot and now: never attach its edges
+            // to this run.
+            skipped += 1;
+            continue;
+        }
+        let Ok(content) = String::from_utf8(bytes) else {
+            // Not UTF-8 text (its hash matched, but it is not analyzable source).
+            skipped += 1;
+            continue;
+        };
+        owned.push((path, language, content, hash));
+    }
+    let files: Vec<crate::cross_language::SourceFile> = owned
+        .iter()
+        .map(|(path, language, content, hash)| crate::cross_language::SourceFile {
+            relative_path: path,
+            language,
+            content,
+            content_hash: hash,
+        })
+        .collect();
+    let edges = crate::cross_language::analyze(&files);
+
+    // `partial` when some files could not be validated against the pinned
+    // snapshot and were excluded, else `completed`. The FFI record is honest
+    // regardless of the index run's own (completed) status. Edges and the
+    // terminal record commit atomically: a persistence failure rolls both back
+    // and leaves the record `running`, never a false `completed`.
+    let (state, reason) = if skipped > 0 {
+        (
+            crate::cross_language::RUN_PARTIAL,
+            Some(format!(
+                "{skipped} FFI-relevant file(s) could not be validated against the pinned \
+                 snapshot (changed/unreadable); excluded from FFI evidence"
+            )),
+        )
+    } else {
+        (crate::cross_language::RUN_COMPLETED, None)
+    };
+    crate::cross_language::persist_with_record(
+        connection,
+        &project.id,
+        run_id,
+        &edges,
+        state,
+        owned.len() as u64,
+        skipped,
+        reason.as_deref(),
+    )
+    .map_err(Into::into)
+}
+
+/// The FFI analyzer's language name for a source language, or `None` if the
+/// language has no cross-language adapter.
+fn ffi_language_name(language: &str) -> Option<&'static str> {
+    match language {
+        "Rust" => Some("Rust"),
+        "C" => Some("C"),
+        "C++" => Some("C++"),
+        "Python" => Some("Python"),
+        "Go" => Some("Go"),
+        "Java" => Some("Java"),
+        "JavaScript" => Some("JavaScript"),
+        "TypeScript" => Some("TypeScript"),
+        _ => None,
+    }
+}
+
+/// The FFI language for an unchanged file (classified by extension, since the
+/// index result carries only its path).
+fn ffi_language_for_path(relative_path: &str) -> Option<&'static str> {
+    let ext = Path::new(relative_path)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase)?;
+    match ext.as_str() {
+        "rs" => Some("Rust"),
+        "c" | "h" => Some("C"),
+        "cc" | "cpp" | "cxx" | "hpp" | "hh" => Some("C++"),
+        "py" => Some("Python"),
+        "go" => Some("Go"),
+        "java" => Some("Java"),
+        "js" | "mjs" | "cjs" | "jsx" => Some("JavaScript"),
+        "ts" | "mts" | "cts" | "tsx" => Some("TypeScript"),
+        _ => {
+            // Node native-build metadata is read as bounded metadata input (not
+            // parsed as source), classified by basename.
+            match Path::new(relative_path).file_name().and_then(|n| n.to_str()) {
+                Some("binding.gyp") => Some("NodeBuildMeta"),
+                Some("package.json") => Some("NodeBuildMeta"),
+                _ => None,
+            }
+        }
+    }
+}
+
+/// The language of a file that may contain HTTP client calls (service-boundary
+/// analysis), classified by extension. Distinct from the FFI set: here JS/TS,
+/// Python, Go, Rust and Java are all client-call candidates.
+fn service_client_language(relative_path: &str) -> Option<&'static str> {
+    let ext = Path::new(relative_path)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase)?;
+    match ext.as_str() {
+        "js" | "mjs" | "cjs" | "jsx" => Some("JavaScript"),
+        "ts" | "mts" | "cts" | "tsx" => Some("TypeScript"),
+        "py" => Some("Python"),
+        "go" => Some("Go"),
+        "rs" => Some("Rust"),
+        "java" => Some("Java"),
+        // Protobuf service definitions (no native parser → read via inventory).
+        "proto" => Some("Protobuf"),
+        _ => None,
+    }
+}
+
+/// Load the run's server route snapshot as `ServerRoute`s (with each route's
+/// owning file path resolved from the files table), the authoritative set of
+/// endpoints REST clients are resolved against.
+fn load_server_routes(
+    connection: &Connection,
+    project_id: &str,
+    run_id: &str,
+) -> Result<Vec<crate::service_boundary::ServerRoute>, IndexServiceError> {
+    let members = crate::route_snapshot::route_members(connection, project_id, run_id)?;
+    let mut paths: BTreeMap<String, String> = BTreeMap::new();
+    {
+        let mut statement =
+            connection.prepare("SELECT id, relative_path FROM files WHERE project_id = ?1")?;
+        let rows = statement.query_map(params![project_id], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        for row in rows {
+            let (id, path) = row?;
+            paths.insert(id, path);
+        }
+    }
+    Ok(members
+        .into_iter()
+        .map(|m| crate::service_boundary::ServerRoute {
+            http_method: m.http_method,
+            path_template: m.path_template,
+            handler_name: m.handler_name,
+            relative_path: paths.get(&m.file_id).cloned().unwrap_or_default(),
+            content_hash: m.source_content_hash,
+            framework: m.framework,
+        })
+        .collect())
+}
+
+/// Record service-boundary (currently REST) relationships for this run, with the
+/// same explicit lifecycle as the FFI stage: `running` before analysis, terminal
+/// only on success, any failure recorded durably (never a silent or false state).
+/// Record service-boundary relationships (REST + gRPC) for this run. The shared,
+/// snapshot-validated source set is collected once; each category then runs
+/// independently with its own `running → terminal` lifecycle and per-category
+/// execution record, so an incomplete gRPC analysis is never reported completed
+/// merely because REST succeeded.
+fn record_service_boundary_edges(
+    connection: &Connection,
+    project: &ProjectRecord,
+    run_id: &str,
+    result: &IndexResult,
+) -> Result<(), IndexServiceError> {
+    let root = Path::new(&project.root_path);
+    let mut candidates: Vec<(String, String)> = Vec::new();
+    for indexed in &result.indexed_files {
+        if let Some(language) = service_client_language(&indexed.relative_path) {
+            candidates.push((indexed.relative_path.clone(), language.to_string()));
+        }
+    }
+    for path in &result.unchanged_files {
+        if let Some(language) = service_client_language(path) {
+            candidates.push((path.clone(), language.to_string()));
+        }
+    }
+    for entry in &result.inventoried_unparsed {
+        if let Some(language) = service_client_language(&entry.relative_path) {
+            candidates.push((entry.relative_path.clone(), language.to_string()));
+        }
+    }
+
+    // Validate every candidate against the run-pinned inventory snapshot, so
+    // evidence never comes from a changed/unreadable file (→ partial).
+    let pinned = load_inventory_hashes(connection, &project.id, run_id)?;
+    let mut owned: Vec<(String, String, String, String)> = Vec::new();
+    let mut skipped = 0u64;
+    for (path, language) in candidates {
+        let Some(pinned_hash) = pinned.get(&path) else {
+            skipped += 1;
+            continue;
+        };
+        let Ok(bytes) = fs::read(root.join(&path)) else {
+            skipped += 1;
+            continue;
+        };
+        let hash = crate::collaboration::sha256_hex(&bytes);
+        if &hash != pinned_hash {
+            skipped += 1;
+            continue;
+        }
+        let Ok(content) = String::from_utf8(bytes) else {
+            skipped += 1;
+            continue;
+        };
+        owned.push((path, language, content, hash));
+    }
+    let files: Vec<crate::service_boundary::SourceFile> = owned
+        .iter()
+        .map(|(path, language, content, hash)| crate::service_boundary::SourceFile {
+            relative_path: path,
+            language,
+            content,
+            content_hash: hash,
+        })
+        .collect();
+    let routes = load_server_routes(connection, &project.id, run_id)?;
+
+    let is_rest =
+        |l: &str| matches!(l, "JavaScript" | "TypeScript" | "Python" | "Go" | "Rust" | "Java");
+    let is_grpc =
+        |l: &str| matches!(l, "Protobuf" | "JavaScript" | "TypeScript" | "Python" | "Go" | "Java");
+    let is_ipc =
+        |l: &str| matches!(l, "JavaScript" | "TypeScript" | "Python" | "Go" | "Rust" | "Java");
+    let has_rest = owned.iter().any(|(_, l, _, _)| is_rest(l));
+    let has_grpc = owned.iter().any(|(_, l, _, _)| is_grpc(l));
+    let has_ipc = owned.iter().any(|(_, l, _, _)| is_ipc(l));
+    let analyzed = owned.len() as u64;
+
+    let rest = run_service_category(
+        connection,
+        &project.id,
+        run_id,
+        crate::service_boundary::CATEGORY_REST,
+        has_rest,
+        skipped,
+        analyzed,
+        || crate::service_boundary::analyze_rest(&files, &routes),
+    );
+    let grpc = run_service_category(
+        connection,
+        &project.id,
+        run_id,
+        crate::service_boundary::CATEGORY_GRPC,
+        has_grpc,
+        skipped,
+        analyzed,
+        || crate::service_boundary::analyze_grpc(&files),
+    );
+    let ipc = run_service_category(
+        connection,
+        &project.id,
+        run_id,
+        crate::service_boundary::CATEGORY_IPC,
+        has_ipc,
+        skipped,
+        analyzed,
+        || crate::service_boundary::analyze_ipc(&files),
+    );
+    rest.and(grpc).and(ipc)
+}
+
+/// Record security source→sink flows (Stage 5) for this run, with the same
+/// explicit lifecycle as the FFI/service stages: `running` before analysis,
+/// terminal only on success, failure recorded durably. Analyzes the validated
+/// Python files in the pinned snapshot (changed/unreadable → excluded → partial).
+fn record_security_flows(
+    connection: &Connection,
+    project: &ProjectRecord,
+    run_id: &str,
+    result: &IndexResult,
+) -> Result<(), IndexServiceError> {
+    crate::security_flow::record_run(
+        connection,
+        &project.id,
+        run_id,
+        crate::security_flow::RUN_RUNNING,
+        0,
+        0,
+        0,
+        None,
+    )?;
+    let outcome = analyze_and_persist_security(connection, project, run_id, result);
+    if let Err(error) = &outcome {
+        let _ = crate::security_flow::record_run(
+            connection,
+            &project.id,
+            run_id,
+            crate::security_flow::RUN_FAILED,
+            0,
+            0,
+            0,
+            Some(&error.to_string()),
+        );
+    }
+    outcome
+}
+
+fn record_authz_findings(
+    connection: &Connection,
+    project: &ProjectRecord,
+    run_id: &str,
+    result: &IndexResult,
+) -> Result<(), IndexServiceError> {
+    crate::authz_analysis::record_run(
+        connection,
+        &project.id,
+        run_id,
+        crate::authz_analysis::RUN_RUNNING,
+        0,
+        0,
+        0,
+        None,
+    )?;
+    let outcome = analyze_and_persist_authz(connection, project, run_id, result);
+    if let Err(error) = &outcome {
+        let _ = crate::authz_analysis::record_run(
+            connection,
+            &project.id,
+            run_id,
+            crate::authz_analysis::RUN_FAILED,
+            0,
+            0,
+            0,
+            Some(&error.to_string()),
+        );
+    }
+    outcome
+}
+
+fn analyze_and_persist_authz(
+    connection: &Connection,
+    project: &ProjectRecord,
+    run_id: &str,
+    result: &IndexResult,
+) -> Result<(), IndexServiceError> {
+    let root = Path::new(&project.root_path);
+    let lang_of = |p: &str| -> Option<&'static str> {
+        let ext = Path::new(p)
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(str::to_ascii_lowercase)?;
+        match ext.as_str() {
+            "py" => Some("Python"),
+            "js" | "mjs" | "cjs" | "jsx" => Some("JavaScript"),
+            "ts" | "mts" | "cts" | "tsx" => Some("TypeScript"),
+            "go" => Some("Go"),
+            "java" => Some("Java"),
+            "cs" => Some("C#"),
+            "rb" => Some("Ruby"),
+            _ => None,
+        }
+    };
+    let mut candidates: Vec<String> = Vec::new();
+    for indexed in &result.indexed_files {
+        if lang_of(&indexed.relative_path).is_some() {
+            candidates.push(indexed.relative_path.clone());
+        }
+    }
+    for path in &result.unchanged_files {
+        if lang_of(path).is_some() {
+            candidates.push(path.clone());
+        }
+    }
+    for entry in &result.inventoried_unparsed {
+        if lang_of(&entry.relative_path).is_some() {
+            candidates.push(entry.relative_path.clone());
+        }
+    }
+    if candidates.is_empty() {
+        return crate::authz_analysis::record_run(
+            connection,
+            &project.id,
+            run_id,
+            crate::authz_analysis::RUN_UNAVAILABLE,
+            0,
+            0,
+            0,
+            Some("no files in a language this analyzer supports (Python/JS/TS/Go/Java/C#/Ruby)"),
+        )
+        .map_err(Into::into);
+    }
+    let pinned = load_inventory_hashes(connection, &project.id, run_id)?;
+    let mut owned: Vec<(String, &'static str, String)> = Vec::new();
+    let mut skipped = 0u64;
+    for path in candidates {
+        let (Some(language), Some(pinned_hash)) = (lang_of(&path), pinned.get(&path)) else {
+            skipped += 1;
+            continue;
+        };
+        let Ok(bytes) = fs::read(root.join(&path)) else {
+            skipped += 1;
+            continue;
+        };
+        if &crate::collaboration::sha256_hex(&bytes) != pinned_hash {
+            skipped += 1;
+            continue;
+        }
+        let Ok(content) = String::from_utf8(bytes) else {
+            skipped += 1;
+            continue;
+        };
+        owned.push((path, language, content));
+    }
+    let files: Vec<crate::authz_analysis::SourceFile> = owned
+        .iter()
+        .map(|(path, language, content)| crate::authz_analysis::SourceFile {
+            relative_path: path,
+            language,
+            content,
+            content_hash: pinned.get(path).map(String::as_str).unwrap_or(""),
+        })
+        .collect();
+    let findings = crate::authz_analysis::analyze(&files);
+    let (state, reason) = if skipped > 0 {
+        (
+            crate::authz_analysis::RUN_PARTIAL,
+            Some(format!(
+                "{skipped} file(s) could not be validated against the pinned snapshot; excluded"
+            )),
+        )
+    } else {
+        (crate::authz_analysis::RUN_COMPLETED, None)
+    };
+    crate::authz_analysis::persist_with_record(
+        connection,
+        &project.id,
+        run_id,
+        &findings,
+        state,
+        owned.len() as u64,
+        skipped,
+        reason.as_deref(),
+    )?;
+    let path_to_file_id = file_ids_by_path(connection, &project.id)?;
+    write_authz_findings_to_store(connection, &project.id, run_id, &findings, &path_to_file_id)?;
+    Ok(())
+}
+
+/// Write authorization findings into the shared `findings` + `finding_evidence`
+/// tables (analyzer_key='authz'), anchored at the handler.
+fn write_authz_findings_to_store(
+    connection: &Connection,
+    project_id: &str,
+    run_id: &str,
+    findings: &[crate::authz_analysis::AuthzFinding],
+    path_to_file_id: &std::collections::BTreeMap<String, String>,
+) -> Result<(), IndexServiceError> {
+    use crate::identity::deterministic_id;
+    if findings.is_empty() {
+        return Ok(());
+    }
+    let tx = connection.unchecked_transaction()?;
+    for f in findings {
+        let fp = deterministic_id(
+            "authz-store-finding",
+            &[
+                project_id,
+                &f.relative_path,
+                &f.handler_line.unwrap_or(0).to_string(),
+                &f.finding_class,
+                &f.sensitive_operation,
+            ],
+        );
+        let finding_id = deterministic_id("security-finding-id", &[project_id, &fp]);
+        let line = f.handler_line.unwrap_or(0);
+        let file_id = path_to_file_id.get(&f.relative_path);
+        let title = match f.finding_class.as_str() {
+            "idor" => format!(
+                "IDOR: {}() exposes an object by a user-controlled id without an ownership check",
+                f.function_name.as_deref().unwrap_or("handler")
+            ),
+            "authentication_only" => format!(
+                "Authentication without authorization: {} in {}()",
+                f.sensitive_operation,
+                f.function_name.as_deref().unwrap_or("handler")
+            ),
+            _ => format!(
+                "Missing authorization: {} in {}()",
+                f.sensitive_operation,
+                f.function_name.as_deref().unwrap_or("handler")
+            ),
+        };
+        tx.execute(
+            "INSERT INTO findings( \
+               id, project_id, run_id, category, sub_category, severity, confidence, title, description, \
+               file_id, symbol_id, source_start_line, source_end_line, cwe, owasp, status, fingerprint, \
+               rule_version, first_seen, last_seen, analyzer_key, last_run_id, resolved_at \
+             ) VALUES (?1, ?2, ?3, 'security', ?4, 'high', 0.5, ?5, ?6, ?7, NULL, ?8, ?9, ?10, NULL, \
+                       'open', ?11, 'authz-1', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, 'authz', ?3, NULL) \
+             ON CONFLICT(project_id, fingerprint) DO UPDATE SET \
+               run_id = excluded.run_id, sub_category = excluded.sub_category, severity = excluded.severity, \
+               confidence = excluded.confidence, title = excluded.title, description = excluded.description, \
+               file_id = excluded.file_id, source_start_line = excluded.source_start_line, \
+               source_end_line = excluded.source_end_line, cwe = excluded.cwe, status = 'open', \
+               last_seen = CURRENT_TIMESTAMP, analyzer_key = excluded.analyzer_key, \
+               last_run_id = excluded.last_run_id, resolved_at = NULL",
+            params![
+                finding_id,
+                project_id,
+                run_id,
+                f.finding_class,
+                title,
+                f.evidence,
+                file_id,
+                line,
+                line,
+                f.cwe,
+                fp,
+            ],
+        )?;
+        tx.execute("DELETE FROM finding_evidence WHERE finding_id = ?1", [&finding_id])?;
+        let ev_id = deterministic_id("authz-evidence", &[&finding_id, &f.relative_path]);
+        let meta = serde_json::json!({
+            "analyzer": "authz",
+            "finding_class": f.finding_class,
+            "guard_state": f.guard_state,
+            "confidence_rung": f.confidence_rung,
+            "confidence_label": "potential",
+            "sensitive_operation": f.sensitive_operation,
+            "route_template": f.route_template,
+            "guards": f.guards_json,
+        })
+        .to_string();
+        tx.execute(
+            "INSERT INTO finding_evidence( \
+               id, finding_id, evidence_type, uri, line_start, line_end, summary, metadata_json \
+             ) VALUES (?1, ?2, 'source', ?3, ?4, ?5, ?6, ?7)",
+            params![ev_id, finding_id, f.relative_path, line, line, f.evidence, meta],
+        )?;
+    }
+    tx.commit()?;
+    Ok(())
+}
+
+fn analyze_and_persist_security(
+    connection: &Connection,
+    project: &ProjectRecord,
+    run_id: &str,
+    result: &IndexResult,
+) -> Result<(), IndexServiceError> {
+    let root = Path::new(&project.root_path);
+    // Python candidate files (the languages this slice analyzes).
+    // Languages this analyzer supports (Python + JS/TS), by extension.
+    let lang_of = |p: &str| -> Option<&'static str> {
+        let ext = Path::new(p)
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(str::to_ascii_lowercase)?;
+        match ext.as_str() {
+            "py" => Some("Python"),
+            "js" | "mjs" | "cjs" | "jsx" => Some("JavaScript"),
+            "ts" | "mts" | "cts" | "tsx" => Some("TypeScript"),
+            "go" => Some("Go"),
+            "java" => Some("Java"),
+            _ => None,
+        }
+    };
+    let mut candidates: Vec<String> = Vec::new();
+    for indexed in &result.indexed_files {
+        if lang_of(&indexed.relative_path).is_some() {
+            candidates.push(indexed.relative_path.clone());
+        }
+    }
+    for path in &result.unchanged_files {
+        if lang_of(path).is_some() {
+            candidates.push(path.clone());
+        }
+    }
+    for entry in &result.inventoried_unparsed {
+        if lang_of(&entry.relative_path).is_some() {
+            candidates.push(entry.relative_path.clone());
+        }
+    }
+    if candidates.is_empty() {
+        return crate::security_flow::record_run(
+            connection,
+            &project.id,
+            run_id,
+            crate::security_flow::RUN_UNAVAILABLE,
+            0,
+            0,
+            0,
+            Some("no files in a language this analyzer supports (Python/JS/TS) in this snapshot"),
+        )
+        .map_err(Into::into);
+    }
+
+    let pinned = load_inventory_hashes(connection, &project.id, run_id)?;
+    let mut owned: Vec<(String, &'static str, String)> = Vec::new();
+    let mut skipped = 0u64;
+    for path in candidates {
+        let Some(language) = lang_of(&path) else {
+            skipped += 1;
+            continue;
+        };
+        let Some(pinned_hash) = pinned.get(&path) else {
+            skipped += 1;
+            continue;
+        };
+        let Ok(bytes) = fs::read(root.join(&path)) else {
+            skipped += 1;
+            continue;
+        };
+        let hash = crate::collaboration::sha256_hex(&bytes);
+        if &hash != pinned_hash {
+            skipped += 1;
+            continue;
+        }
+        let Ok(content) = String::from_utf8(bytes) else {
+            skipped += 1;
+            continue;
+        };
+        owned.push((path, language, content));
+    }
+    let files: Vec<crate::security_flow::SourceFile> = owned
+        .iter()
+        .map(|(path, language, content)| crate::security_flow::SourceFile {
+            relative_path: path,
+            language,
+            content,
+            content_hash: pinned.get(path).map(String::as_str).unwrap_or(""),
+        })
+        .collect();
+    // Each analyzer filters to its own languages; run all and combine. The
+    // intra-procedural analyzers emit direct source→sink flows; the
+    // interprocedural stitcher adds source→call→sink flows tracked across
+    // uniquely-resolved calls (Stage 5.4). Identities differ (interprocedural
+    // sinks live in the callee file/line), and persistence upserts by a
+    // deterministic id, so the two sets combine without duplication.
+    let mut flows = crate::security_flow::analyze_python(&files);
+    flows.extend(crate::security_flow::analyze_js(&files));
+    flows.extend(crate::security_flow::analyze_go(&files));
+    flows.extend(crate::security_flow::analyze_java(&files));
+    flows.extend(crate::security_flow::interprocedural_flows(&files));
+    flows.extend(crate::security_flow::return_propagated_flows(&files));
+    // Cross-boundary (Stage 5.4 item 5): an untrusted value that reaches a
+    // RESOLVED FFI / REST / gRPC / IPC boundary call site crosses a trust
+    // boundary (rung-3 potential). The FFI edges (cross_language_edges) and the
+    // service edges (service_boundary_edges) were persisted earlier in THIS run,
+    // so we read them back, keep only the resolved ones, and never infer a value
+    // transfer from a structural / candidate / ambiguous / unresolved edge.
+    let boundaries = resolved_boundaries_for_run(connection, &project.id, run_id);
+    flows.extend(crate::security_flow::cross_boundary_flows(&files, &boundaries));
+
+    let (state, reason) = if skipped > 0 {
+        (
+            crate::security_flow::RUN_PARTIAL,
+            Some(format!(
+                "{skipped} file(s) could not be validated against the pinned snapshot; excluded"
+            )),
+        )
+    } else {
+        (crate::security_flow::RUN_COMPLETED, None)
+    };
+    crate::security_flow::persist_with_record(
+        connection,
+        &project.id,
+        run_id,
+        &flows,
+        state,
+        owned.len() as u64,
+        skipped,
+        reason.as_deref(),
+    )?;
+    // Stage 5.5: surface the rung-4 UNSANITIZED flows in the shared findings
+    // store (findings + finding_evidence) so they reach reports, agents and the
+    // desktop like every other finding. Sanitized flows and rung-1/2/3 leads
+    // (including cross-boundary egress) are NOT auto-promoted.
+    let path_to_file_id = file_ids_by_path(connection, &project.id)?;
+    crate::security_flow_findings::persist_flow_findings(
+        connection,
+        &project.id,
+        run_id,
+        &flows,
+        &path_to_file_id,
+    )?;
+    // Finding lifecycle (closure): only after a COMPLETE scan — every candidate
+    // file validated against the pinned snapshot, none skipped — resolve the
+    // security-flow findings whose flow is gone (the code was fixed), so the
+    // shared findings list stops reporting a fixed vulnerability as open. On a
+    // PARTIAL/failed scan an absent flow may be merely unanalyzed, not fixed, so
+    // closure is skipped. Manual review states and historical evidence are
+    // preserved by `reconcile_resolved_flow_findings` itself.
+    if state == crate::security_flow::RUN_COMPLETED {
+        crate::security_flow_findings::reconcile_resolved_flow_findings(
+            connection,
+            &project.id,
+            run_id,
+            &flows,
+        )?;
+    }
+    Ok(())
+}
+
+/// Build a `relative_path → files.id` map for the project's active files, so a
+/// finding can anchor at its sink file.
+fn file_ids_by_path(
+    connection: &Connection,
+    project_id: &str,
+) -> Result<std::collections::BTreeMap<String, String>, IndexServiceError> {
+    let mut map = std::collections::BTreeMap::new();
+    let mut statement = connection
+        .prepare("SELECT relative_path, id FROM files WHERE project_id = ?1 AND is_active = 1")?;
+    let rows = statement.query_map(params![project_id], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    })?;
+    for row in rows {
+        let (path, id) = row?;
+        map.insert(path, id);
+    }
+    Ok(map)
+}
+
+/// Load the RESOLVED boundaries for a run and project them into the DB-free
+/// [`crate::security_flow::ResolvedBoundary`] shape the cross-boundary propagator
+/// consumes. Only `resolution_state = 'resolved'` edges are kept — a candidate /
+/// ambiguous / unresolved / unsupported edge never carries taint across. The edge
+/// tables were written earlier in this same run; cross-boundary flows are additive
+/// enrichment, so a read fault degrades to "no boundaries" rather than failing the
+/// whole security run (the primary intra/inter-procedural flows still persist).
+fn resolved_boundaries_for_run(
+    connection: &Connection,
+    project_id: &str,
+    run_id: &str,
+) -> Vec<crate::security_flow::ResolvedBoundary> {
+    use crate::security_flow::ResolvedBoundary;
+    let mut out: Vec<ResolvedBoundary> = Vec::new();
+    // FFI edges (cross_language_edges): the recorded line is the `extern`
+    // declaration, not the call site, so match by the native target symbol.
+    if let Ok(edges) = crate::cross_language::list_edges(connection, project_id, run_id) {
+        for e in edges
+            .into_iter()
+            .filter(|e| e.resolution_state == crate::cross_language::STATE_RESOLVED)
+        {
+            let target_identity = e
+                .target_symbol
+                .clone()
+                .or_else(|| e.source_symbol.clone())
+                .unwrap_or_else(|| e.boundary_type.clone());
+            out.push(ResolvedBoundary {
+                category: "ffi".to_string(),
+                source_relative_path: e.source_relative_path,
+                source_line: None,
+                call_symbol: e.target_symbol.clone(),
+                target_relative_path: e.target_relative_path,
+                target_identity,
+                trust_boundary: e.trust_boundary,
+            });
+        }
+    }
+    // Service edges (service_boundary_edges): REST / gRPC / IPC. The client call
+    // site line is exact, so match by line.
+    if let Ok(edges) = crate::service_boundary::list_edges(connection, project_id, run_id) {
+        for e in edges
+            .into_iter()
+            .filter(|e| e.resolution_state == crate::service_boundary::STATE_RESOLVED)
+        {
+            let target_identity = e
+                .route_template
+                .clone()
+                .or_else(|| e.service_identity.clone())
+                .or_else(|| e.target_symbol.clone())
+                .unwrap_or_else(|| e.category.clone());
+            out.push(ResolvedBoundary {
+                category: e.category,
+                source_relative_path: e.source_relative_path,
+                source_line: e.source_start_line,
+                call_symbol: None,
+                target_relative_path: e.target_relative_path,
+                target_identity,
+                trust_boundary: e.trust_boundary,
+            });
+        }
+    }
+    out
+}
+
+/// Run one service-boundary category with the standard lifecycle: publish
+/// `running`, then either record `unavailable` (no relevant files), persist the
+/// edge set atomically with its terminal state, or (on any failure) record
+/// `failed` — so each category's outcome is honest and independent of the others.
+#[allow(clippy::too_many_arguments)]
+fn run_service_category(
+    connection: &Connection,
+    project_id: &str,
+    run_id: &str,
+    category: &str,
+    available: bool,
+    skipped: u64,
+    analyzed: u64,
+    analyze: impl FnOnce() -> Vec<crate::service_boundary::ServiceEdge>,
+) -> Result<(), IndexServiceError> {
+    crate::service_boundary::record_run(
+        connection,
+        project_id,
+        run_id,
+        category,
+        crate::service_boundary::RUN_RUNNING,
+        0,
+        0,
+        0,
+        None,
+    )?;
+    let res = (|| -> Result<(), IndexServiceError> {
+        if !available {
+            return crate::service_boundary::record_run(
+                connection,
+                project_id,
+                run_id,
+                category,
+                crate::service_boundary::RUN_UNAVAILABLE,
+                0,
+                0,
+                0,
+                Some("no source files for this category in this snapshot"),
+            )
+            .map_err(Into::into);
+        }
+        let edges = analyze();
+        let (state, reason) = if skipped > 0 {
+            (
+                crate::service_boundary::RUN_PARTIAL,
+                Some(format!(
+                    "{skipped} file(s) could not be validated against the pinned snapshot; excluded"
+                )),
+            )
+        } else {
+            (crate::service_boundary::RUN_COMPLETED, None)
+        };
+        crate::service_boundary::persist_with_record(
+            connection,
+            project_id,
+            run_id,
+            category,
+            &edges,
+            state,
+            analyzed,
+            skipped,
+            reason.as_deref(),
+        )
+        .map_err(Into::into)
+    })();
+    if let Err(error) = &res {
+        let _ = crate::service_boundary::record_run(
+            connection,
+            project_id,
+            run_id,
+            category,
+            crate::service_boundary::RUN_FAILED,
+            0,
+            0,
+            0,
+            Some(&error.to_string()),
+        );
+    }
+    res
+}
+
+/// Record this index run's route snapshot: the exact set of currently-active
+/// routes that belong to the run's source revision, including routes carried
+/// forward from unchanged files. `source_routes` is a mutable current-state
+/// table (an unchanged route keeps its old run id), so without this pass an
+/// incremental rescan's routes could not be counted by run id, and a historical
+/// snapshot could not be reconstructed after later edits. Each route is
+/// classified against its most recent earlier membership: `discovered` (never
+/// seen), `unchanged` (same content hash), or `modified` (different hash) — a
+/// carried-forward route is never claimed as freshly analyzed. A DB write
+/// failure propagates so an incomplete snapshot cannot be mistaken for complete.
+fn record_route_snapshot(
+    connection: &Connection,
+    project_id: &str,
+    run_id: &str,
+) -> Result<(), IndexServiceError> {
+    // The current snapshot = every active route for the project.
+    let active: Vec<(
+        String,
+        String,
+        Option<String>,
+        String,
+        String,
+        Option<String>,
+        String,
+        i64,
+        i64,
+    )> = {
+        let mut statement = connection.prepare(
+            "SELECT id, file_id, handler_file_id, framework, http_method, handler_name, \
+                    path_template, start_line, end_line \
+             FROM source_routes WHERE project_id = ?1 AND is_active = 1",
+        )?;
+        let rows = statement.query_map([project_id], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, Option<String>>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, Option<String>>(5)?,
+                row.get::<_, String>(6)?,
+                row.get::<_, i64>(7)?,
+                row.get::<_, i64>(8)?,
+            ))
+        })?;
+        rows.collect::<Result<Vec<_>, _>>()?
+    };
+
+    for (
+        route_id,
+        file_id,
+        handler_file_id,
+        framework,
+        http_method,
+        handler_name,
+        path_template,
+        start_line,
+        end_line,
+    ) in active
+    {
+        // The route's content hash this run: re-read from the live row (it holds
+        // the latest source_content_hash whether written this run or carried).
+        let content_hash: String = connection.query_row(
+            "SELECT source_content_hash FROM source_routes WHERE id = ?1",
+            [&route_id],
+            |row| row.get(0),
+        )?;
+        // Classify against the most recent EARLIER snapshot membership.
+        // Order by rowid (monotonic insertion order), not created_at: snapshot
+        // rows for successive runs can share a second-resolution timestamp, and
+        // the IMMEDIATE prior membership is the one most recently inserted.
+        let prior_hash: Option<String> = connection
+            .query_row(
+                "SELECT source_content_hash FROM route_snapshot_members \
+                 WHERE source_route_id = ?1 AND run_id != ?2 \
+                 ORDER BY rowid DESC LIMIT 1",
+                params![route_id, run_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let membership = match &prior_hash {
+            None => "discovered",
+            Some(previous) if *previous == content_hash => "unchanged",
+            Some(_) => "modified",
+        };
+        connection.execute(
+            "INSERT INTO route_snapshot_members( \
+               run_id, project_id, source_route_id, file_id, handler_file_id, framework, \
+               http_method, path_template, handler_name, source_content_hash, membership, \
+               start_line, end_line \
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13) \
+             ON CONFLICT(run_id, source_route_id) DO UPDATE SET \
+               file_id = excluded.file_id, handler_file_id = excluded.handler_file_id, \
+               framework = excluded.framework, http_method = excluded.http_method, \
+               path_template = excluded.path_template, handler_name = excluded.handler_name, \
+               source_content_hash = excluded.source_content_hash, membership = excluded.membership, \
+               start_line = excluded.start_line, end_line = excluded.end_line",
+            params![
+                run_id,
+                project_id,
+                route_id,
+                file_id,
+                handler_file_id,
+                framework,
+                http_method,
+                path_template,
+                handler_name,
+                content_hash,
+                membership,
+                start_line,
+                end_line,
+            ],
+        )?;
+    }
+    Ok(())
+}
+
+/// Integrity gate run before a scan may be marked completed: every file that
+/// received a per-line ledger must have every one of its lines accounted for
+/// (the ledger's core invariant). A violation means the persistence pipeline
+/// produced an inconsistent ledger, so the run is failed rather than published
+/// as complete. Honest partial-depth coverage (lexical-only tiers, unknown line
+/// counts) is NOT a violation — those lines are still accounted, just not deeply
+/// analyzed — so this never turns a normal limited scan into a failure.
+fn validate_run_integrity(
+    connection: &Connection,
+    project_id: &str,
+    run_id: &str,
+) -> Result<(), IndexServiceError> {
+    let unaccounted: i64 = connection.query_row(
+        "SELECT COUNT(*) FROM source_line_ledger_file \
+         WHERE project_id = ?1 AND run_id = ?2 AND accounted_lines != total_lines",
+        params![project_id, run_id],
+        |row| row.get(0),
+    )?;
+    if unaccounted > 0 {
+        return Err(IndexServiceError::CoverageIntegrity(format!(
+            "run {run_id}: {unaccounted} ledgered file(s) have unaccounted lines"
+        )));
+    }
     Ok(())
 }
 
@@ -1827,7 +3545,8 @@ mod tests {
 
     use crate::{Database, ImportResolutionState, ProjectQueryService};
 
-    use super::{load_composer_psr4_roots, ProjectIndexService};
+    use super::{load_composer_psr4_roots, validate_run_integrity, ProjectIndexService};
+    use rusqlite::params;
 
     #[test]
     fn loads_bounded_composer_psr4_roots_from_autoload_sections() {
@@ -1887,6 +3606,113 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM projects", [], |row| row.get(0))
             .expect("project count");
         assert_eq!(count, 1);
+    }
+
+    #[test]
+    fn index_records_line_ledger_for_unparsed_files() {
+        let repository = tempdir().expect("repository");
+        fs::write(repository.path().join("app.ts"), "export const x = 1;").expect("ts");
+        fs::write(
+            repository.path().join("model.rb"),
+            "class Account\n\n  # note\n  def charge; system(\"x\"); end\nend\n",
+        )
+        .expect("rb");
+        let database = Database::open_in_memory().expect("database");
+        let summary = ProjectIndexService::new(&database)
+            .index_project(repository.path())
+            .expect("index");
+
+        // The Ruby file has no native parser but must still be line-accounted
+        // via the lexical fallback, persisted to the coverage ledger.
+        let coverage = crate::line_ledger::coverage_for_run(
+            database.connection(),
+            &summary.project_id,
+            &summary.run_id,
+        )
+        .expect("coverage");
+        assert!(coverage.files >= 1, "unparsed files should have a ledger");
+        assert!(coverage.total_lines >= 5, "ruby file lines accounted");
+        assert!(coverage.is_fully_accounted(), "every line accounted once");
+        assert!(coverage.analyzed_lines >= 1, "code lines lexically analyzed");
+        assert!(coverage.comment_lines >= 1, "comment line accounted");
+    }
+
+    #[test]
+    fn native_files_get_structural_line_ledger() {
+        let repository = tempdir().expect("repository");
+        fs::write(
+            repository.path().join("app.ts"),
+            "export const x = 1;\n// note\n\nexport function f() { return x; }\n",
+        )
+        .expect("ts");
+        let database = Database::open_in_memory().expect("database");
+        let summary = ProjectIndexService::new(&database)
+            .index_project(repository.path())
+            .expect("index");
+
+        // The natively-parsed TS file's code lines are recorded at the
+        // structural tier (tree-sitter extracted symbols), not lexical.
+        let structural: i64 = database
+            .connection()
+            .query_row(
+                "SELECT COALESCE(SUM(line_count), 0) FROM source_line_ledger \
+                 WHERE project_id = ?1 AND run_id = ?2 AND disposition = 'structurally_analyzed'",
+                rusqlite::params![summary.project_id, summary.run_id],
+                |row| row.get(0),
+            )
+            .expect("structural lines");
+        assert!(structural >= 1, "native code lines should be structurally analyzed");
+
+        let coverage = crate::line_ledger::coverage_for_run(
+            database.connection(),
+            &summary.project_id,
+            &summary.run_id,
+        )
+        .expect("coverage");
+        assert!(coverage.is_fully_accounted(), "every native line accounted");
+        assert!(coverage.analyzed_lines >= 1);
+    }
+
+    #[test]
+    fn lexical_finding_in_unsupported_file_reaches_findings_db() {
+        let repository = tempdir().expect("repository");
+        // Perl has no native parser; the lexical pass flags the command sink.
+        fs::write(
+            repository.path().join("runner.pl"),
+            "sub run {\n  system(\"ls \" . $cmd);\n}\n",
+        )
+        .expect("pl");
+        let database = Database::open_in_memory().expect("database");
+        let summary = ProjectIndexService::new(&database)
+            .index_project(repository.path())
+            .expect("index");
+
+        // The finding is in the shared findings DB, with its CWE and source path.
+        let (count, cwe, path): (i64, String, String) = database
+            .connection()
+            .query_row(
+                "SELECT COUNT(*), COALESCE(MAX(f.cwe), ''), COALESCE(MAX(e.uri), '') \
+                 FROM findings f LEFT JOIN finding_evidence e ON e.finding_id = f.id \
+                 WHERE f.project_id = ?1 AND f.analyzer_key = 'lexical_scan'",
+                rusqlite::params![summary.project_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .expect("query findings");
+        assert!(count >= 1, "lexical finding must reach the findings DB");
+        assert_eq!(cwe, "CWE-78");
+        assert_eq!(path, "runner.pl");
+
+        // Low confidence marks it potential, not confirmed.
+        let confidence: f64 = database
+            .connection()
+            .query_row(
+                "SELECT confidence FROM findings \
+                 WHERE project_id = ?1 AND analyzer_key = 'lexical_scan' LIMIT 1",
+                rusqlite::params![summary.project_id],
+                |row| row.get(0),
+            )
+            .expect("confidence");
+        assert!(confidence < 0.5, "lexical findings are potential (low confidence)");
     }
 
     #[test]
@@ -2480,5 +4306,249 @@ class UserController
             )
             .expect("status");
         assert_eq!(latest_status, "failed");
+    }
+
+    #[test]
+    fn validate_run_integrity_flags_unaccounted_lines() {
+        let database = Database::open_in_memory().expect("database");
+        let conn = database.connection();
+        // A ledgered file whose lines are not fully accounted for is an internal
+        // inconsistency: validation must reject it so the run is not completed.
+        conn.execute(
+            "INSERT INTO source_line_ledger_file \
+               (id, project_id, run_id, file_id, relative_path, content_hash, language, \
+                analysis_tier, total_lines, accounted_lines, analyzed_lines, blocked_lines) \
+             VALUES ('r:f','p','r','f','a.rs','h','Rust','native', 10, 7, 7, 0)",
+            [],
+        )
+        .expect("insert inconsistent roll-up");
+        assert!(
+            validate_run_integrity(conn, "p", "r").is_err(),
+            "unaccounted lines must fail validation"
+        );
+        conn.execute(
+            "UPDATE source_line_ledger_file SET accounted_lines = 10 WHERE id = 'r:f'",
+            [],
+        )
+        .expect("make consistent");
+        assert!(
+            validate_run_integrity(conn, "p", "r").is_ok(),
+            "a fully-accounted ledger passes validation"
+        );
+    }
+
+    #[test]
+    fn successful_scan_publishes_completed_only_with_coverage_persisted() {
+        let repository = tempdir().expect("repository");
+        fs::write(
+            repository.path().join("app.ts"),
+            "export const x = 1;\nexport const y = 2;\n",
+        )
+        .expect("source");
+        let database = Database::open_in_memory().expect("database");
+        let summary = ProjectIndexService::new(&database)
+            .index_project(repository.path())
+            .expect("index");
+
+        // Completion is published only after coverage persists: a 'completed'
+        // run always has both a finished_at and a persisted per-line ledger.
+        let (status, finished): (String, Option<String>) = database
+            .connection()
+            .query_row(
+                "SELECT status, finished_at FROM analysis_runs WHERE id = ?1",
+                params![summary.run_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .expect("run row");
+        assert_eq!(status, "completed");
+        assert!(finished.is_some(), "a completed run records finished_at");
+        let ledger_files: i64 = database
+            .connection()
+            .query_row(
+                "SELECT COUNT(*) FROM source_line_ledger_file WHERE run_id = ?1",
+                params![summary.run_id],
+                |row| row.get(0),
+            )
+            .expect("ledger count");
+        assert!(
+            ledger_files >= 1,
+            "a completed run has its coverage ledger persisted"
+        );
+    }
+
+    /// Seed a project + completed source-index run and return a ProjectRecord
+    /// rooted at `repo`. The FFI stage validates against `scan_file_inventory`,
+    /// which these tests populate directly to pin a specific snapshot.
+    fn seed_ffi_project(database: &Database, repo: &std::path::Path) -> crate::ProjectRecord {
+        database
+            .connection()
+            .execute_batch(
+                "INSERT INTO projects(id,root_path,display_name) VALUES ('p','/ignored','p');
+                 INSERT INTO analysis_runs(id,project_id,status,analyzer_version,run_kind) \
+                   VALUES ('r','p','completed','v','source_index');",
+            )
+            .expect("seed");
+        crate::ProjectRecord {
+            id: "p".into(),
+            display_name: "p".into(),
+            root_path: repo.to_string_lossy().into_owned(),
+            path_identity: repo.to_string_lossy().into_owned(),
+            git_remote: None,
+            last_opened_at: None,
+            last_indexed_at: None,
+        }
+    }
+
+    fn pin_inventory(conn: &rusqlite::Connection, path: &str, hash: &str, language: &str) {
+        conn.execute(
+            "INSERT INTO scan_file_inventory(id,project_id,run_id,file_id,relative_path,content_hash,\
+               expected_line_count,byte_size,language,discovery_status,read_status,analyzer_capability,error) \
+             VALUES (?1,'p','r',?2,?3,?4,1,16,?5,'unchanged','read','native',NULL)",
+            params![format!("r:{path}"), format!("fid:{path}"), path, hash, language],
+        )
+        .expect("pin inventory");
+    }
+
+    #[test]
+    fn ffi_detects_unchanged_file_changed_since_pinned_snapshot() {
+        use crate::cross_language;
+        let repository = tempdir().expect("repository");
+        let rust = "extern \"C\" { fn encrypt(x: i32) -> i32; }\n";
+        let c_src = "int encrypt(int x) { return x; }\n";
+        fs::write(repository.path().join("lib.rs"), rust).expect("rs");
+        fs::write(repository.path().join("crypto.c"), c_src).expect("c");
+
+        let database = Database::open_in_memory().expect("database");
+        let conn = database.connection();
+        let project = seed_ffi_project(&database, repository.path());
+
+        // Pin the Rust file to its real content, but pin the C file to a STALE
+        // hash — i.e. the C file changed between indexing and FFI analysis.
+        pin_inventory(conn, "lib.rs", &crate::collaboration::sha256_hex(rust.as_bytes()), "Rust");
+        let stale = crate::collaboration::sha256_hex(b"int encrypt(int x){return x+1;}// old\n");
+        pin_inventory(conn, "crypto.c", &stale, "C");
+
+        // Both files are "unchanged" from the index delta's perspective.
+        let result = source_indexer::IndexResult {
+            unchanged_files: vec!["lib.rs".to_string(), "crypto.c".to_string()],
+            ..Default::default()
+        };
+        super::record_cross_language_edges(conn, &project, "r", &result).expect("ffi records");
+
+        // The inconsistency is detected and reported honestly: the changed C file
+        // is excluded (partial), and the Rust import cannot resolve to it.
+        let run = cross_language::load_run(conn, "p", "r").expect("load").expect("run");
+        assert_eq!(run.state, cross_language::RUN_PARTIAL, "a changed snapshot file yields partial");
+        assert_eq!(run.files_skipped, 1, "the stale C file is excluded from evidence");
+        assert_eq!(run.files_analyzed, 1, "only the validated Rust file is analyzed");
+
+        let edges = cross_language::list_edges(conn, "p", "r").expect("edges");
+        let import = edges
+            .iter()
+            .find(|e| e.source_symbol.as_deref() == Some("encrypt"))
+            .expect("import edge");
+        assert_eq!(
+            import.resolution_state,
+            cross_language::STATE_UNRESOLVED,
+            "the excluded, unverified C file must never be used as a resolved target"
+        );
+        assert!(
+            import.target_relative_path.is_none(),
+            "no FFI evidence may come from the modified file"
+        );
+    }
+
+    #[test]
+    fn ffi_completes_when_every_file_matches_the_pinned_snapshot() {
+        use crate::cross_language;
+        let repository = tempdir().expect("repository");
+        let rust = "extern \"C\" { fn encrypt(x: i32) -> i32; }\n";
+        let c_src = "int encrypt(int x) { return x; }\n";
+        fs::write(repository.path().join("lib.rs"), rust).expect("rs");
+        fs::write(repository.path().join("crypto.c"), c_src).expect("c");
+
+        let database = Database::open_in_memory().expect("database");
+        let conn = database.connection();
+        let project = seed_ffi_project(&database, repository.path());
+        pin_inventory(conn, "lib.rs", &crate::collaboration::sha256_hex(rust.as_bytes()), "Rust");
+        pin_inventory(conn, "crypto.c", &crate::collaboration::sha256_hex(c_src.as_bytes()), "C");
+
+        let result = source_indexer::IndexResult {
+            unchanged_files: vec!["lib.rs".to_string(), "crypto.c".to_string()],
+            ..Default::default()
+        };
+        super::record_cross_language_edges(conn, &project, "r", &result).expect("ffi records");
+
+        let run = cross_language::load_run(conn, "p", "r").expect("load").expect("run");
+        assert_eq!(run.state, cross_language::RUN_COMPLETED, "all files validated → completed");
+        assert_eq!(run.files_skipped, 0);
+        assert_eq!(run.files_analyzed, 2);
+        let edges = cross_language::list_edges(conn, "p", "r").expect("edges");
+        let import = edges
+            .iter()
+            .find(|e| e.source_symbol.as_deref() == Some("encrypt"))
+            .expect("import edge");
+        assert_eq!(import.resolution_state, cross_language::STATE_RESOLVED);
+        assert_eq!(import.target_relative_path.as_deref(), Some("crypto.c"));
+    }
+
+    #[test]
+    fn ffi_node_metadata_changed_since_snapshot_yields_partial() {
+        use crate::cross_language;
+        let repository = tempdir().expect("repository");
+        fs::create_dir_all(repository.path().join("src")).expect("src");
+        let js = "const a = require('./build/Release/secure.node');\n";
+        let c = "#include <node_api.h>\nnapi_value Init(napi_env e, napi_value ex){return ex;}\nNODE_API_MODULE(secure, Init)\n";
+        let gyp = "{ \"targets\": [ { \"target_name\": \"secure\", \"sources\": [ \"src/secure.c\" ] } ] }\n";
+        fs::write(repository.path().join("index.js"), js).expect("js");
+        fs::write(repository.path().join("src/secure.c"), c).expect("c");
+        fs::write(repository.path().join("binding.gyp"), gyp).expect("gyp");
+
+        let database = Database::open_in_memory().expect("database");
+        let conn = database.connection();
+        let project = seed_ffi_project(&database, repository.path());
+        pin_inventory(conn, "index.js", &crate::collaboration::sha256_hex(js.as_bytes()), "JavaScript");
+        pin_inventory(conn, "src/secure.c", &crate::collaboration::sha256_hex(c.as_bytes()), "C");
+        // binding.gyp is pinned to a STALE hash: it changed after the snapshot.
+        let stale = crate::collaboration::sha256_hex(b"{ \"targets\": [] } // old\n");
+        pin_inventory(conn, "binding.gyp", &stale, "NodeBuildMeta");
+
+        let result = source_indexer::IndexResult {
+            unchanged_files: vec!["index.js".to_string(), "src/secure.c".to_string()],
+            inventoried_unparsed: vec![source_indexer::SkippedFile {
+                relative_path: "binding.gyp".to_string(),
+                reason: "no native parser".to_string(),
+            }],
+            ..Default::default()
+        };
+        super::record_cross_language_edges(conn, &project, "r", &result).expect("ffi records");
+
+        // The changed metadata file is excluded → honest partial; the valid JS/C
+        // files still resolve the native boundary.
+        let run = cross_language::load_run(conn, "p", "r").expect("load").expect("run");
+        assert_eq!(run.state, cross_language::RUN_PARTIAL);
+        assert_eq!(run.files_skipped, 1, "the changed binding.gyp is excluded");
+        let edges = cross_language::list_edges(conn, "p", "r").expect("edges");
+        let node = edges.iter().find(|e| e.boundary_type == "node_native").expect("node edge");
+        assert_eq!(node.resolution_state, cross_language::STATE_RESOLVED);
+        assert_eq!(node.target_relative_path.as_deref(), Some("src/secure.c"));
+    }
+
+    #[test]
+    fn ffi_is_unavailable_when_no_ffi_relevant_files() {
+        use crate::cross_language;
+        let repository = tempdir().expect("repository");
+        // A non-FFI file (JS/TS are now FFI-relevant for Node).
+        fs::write(repository.path().join("README.md"), "# docs\n").expect("md");
+        let database = Database::open_in_memory().expect("database");
+        let conn = database.connection();
+        let project = seed_ffi_project(&database, repository.path());
+        let result = source_indexer::IndexResult {
+            unchanged_files: vec!["README.md".to_string()],
+            ..Default::default()
+        };
+        super::record_cross_language_edges(conn, &project, "r", &result).expect("ffi records");
+        let run = cross_language::load_run(conn, "p", "r").expect("load").expect("run");
+        assert_eq!(run.state, cross_language::RUN_UNAVAILABLE);
     }
 }
