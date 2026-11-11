@@ -828,6 +828,16 @@ fn language_spec(path: &Path) -> Option<LanguageSpec> {
             language: tree_sitter_php::LANGUAGE_PHP.into(),
             definitions_query: tree_sitter_php::TAGS_QUERY,
         }),
+        "cs" => Some(LanguageSpec {
+            name: "C#",
+            language: tree_sitter_c_sharp::LANGUAGE.into(),
+            definitions_query: tree_sitter_c_sharp::TAGS_QUERY,
+        }),
+        "rb" => Some(LanguageSpec {
+            name: "Ruby",
+            language: tree_sitter_ruby::LANGUAGE.into(),
+            definitions_query: tree_sitter_ruby::TAGS_QUERY,
+        }),
         _ => None,
     }
 }
@@ -951,6 +961,22 @@ mod tests {
                 .iter()
                 .any(|symbol| symbol.name == expected_name));
         }
+    }
+
+    #[test]
+    fn parses_csharp_and_ruby_with_compilable_tags_queries() {
+        // Confirms the newly wired grammars parse and their TAGS_QUERY compiles
+        // (the query is compiled during indexing; a bad query would error here).
+        let cs = parse_fixture(
+            "Sample.cs",
+            "public class Sample { public int Add(int a, int b) { return a + b; } }",
+        );
+        assert_eq!(cs.language, "C#");
+        assert_eq!(cs.parse_state, ParseState::Parsed);
+
+        let rb = parse_fixture("sample.rb", "def add(a, b)\n  a + b\nend\n");
+        assert_eq!(rb.language, "Ruby");
+        assert_eq!(rb.parse_state, ParseState::Parsed);
     }
 
     #[test]
@@ -1116,7 +1142,7 @@ export const exportedArrow = async () => 3;
         let dir = tempdir().expect("tempdir");
         // One natively parsed file and three with no tree-sitter grammar.
         fs::write(dir.path().join("app.ts"), "export const x = 1;").expect("ts");
-        fs::write(dir.path().join("model.rb"), "class Account; end").expect("rb");
+        fs::write(dir.path().join("data.lua"), "local x = 1").expect("lua");
         fs::write(dir.path().join("Token.sol"), "contract Token {}").expect("sol");
         fs::write(dir.path().join("notes.txt"), "plain text").expect("txt");
 
@@ -1133,7 +1159,7 @@ export const exportedArrow = async () => 3;
             .iter()
             .map(|entry| entry.relative_path.as_str())
             .collect();
-        assert_eq!(paths, vec!["Token.sol", "model.rb", "notes.txt"]);
+        assert_eq!(paths, vec!["Token.sol", "data.lua", "notes.txt"]);
         assert!(result
             .inventoried_unparsed
             .iter()

@@ -29,6 +29,14 @@ pub fn extract_routes(
             let (routes, handler_inputs) = extract_spring_routes(source, root);
             (routes, Vec::new(), handler_inputs)
         }
+        "C#" => {
+            let (routes, handler_inputs) = extract_aspnet_routes(source, root);
+            (routes, Vec::new(), handler_inputs)
+        }
+        "Ruby" => {
+            let (routes, handler_inputs) = extract_rails_routes(source, root);
+            (routes, Vec::new(), handler_inputs)
+        }
         "Python" => {
             let (mut routes, mut mounts) = extract_fastapi_routes(source, root);
             // `@app.get(...)` is valid in both FastAPI and Flask 2+. Routers bound to
@@ -3046,6 +3054,17 @@ fn collect_node_annotations(source: &str, node: Node<'_>, out: &mut Vec<String>)
                     out.push(t.trim().to_string());
                 }
             }
+            // C# attributes: `[HttpGet("{id}")]` → one `attribute_list` holding
+            // one or more `attribute` nodes. Collect each inner attribute.
+            "attribute_list" => {
+                for gc in named_children(child) {
+                    if gc.kind() == "attribute" {
+                        if let Some(t) = text(source, gc) {
+                            out.push(t.trim().to_string());
+                        }
+                    }
+                }
+            }
             "modifiers" => {
                 for gc in named_children(child) {
                     if matches!(gc.kind(), "annotation" | "marker_annotation") {
@@ -3060,14 +3079,24 @@ fn collect_node_annotations(source: &str, node: Node<'_>, out: &mut Vec<String>)
     }
     let mut sibling = node.prev_sibling();
     while let Some(prev) = sibling {
-        if matches!(prev.kind(), "decorator" | "annotation" | "marker_annotation") {
-            if let Some(t) = text(source, prev) {
-                out.push(t.trim().to_string());
+        match prev.kind() {
+            "decorator" | "annotation" | "marker_annotation" => {
+                if let Some(t) = text(source, prev) {
+                    out.push(t.trim().to_string());
+                }
             }
-            sibling = prev.prev_sibling();
-        } else {
-            break;
+            "attribute_list" => {
+                for gc in named_children(prev) {
+                    if gc.kind() == "attribute" {
+                        if let Some(t) = text(source, gc) {
+                            out.push(t.trim().to_string());
+                        }
+                    }
+                }
+            }
+            _ => break,
         }
+        sibling = prev.prev_sibling();
     }
 }
 
@@ -3273,6 +3302,321 @@ fn extract_nestjs_routes(source: &str, root: Node<'_>) -> Vec<IndexedRoute> {
         });
     });
     routes
+}
+
+// ---- Stage 7: ASP.NET Core (C#) ----
+
+/// The ASP.NET `[controller]` route token for a class — its name without the
+/// `Controller` suffix, lowercased (the convention ASP.NET generates).
+fn aspnet_controller_token(class_name: &str) -> String {
+    class_name
+        .strip_suffix("Controller")
+        .unwrap_or(class_name)
+        .to_ascii_lowercase()
+}
+
+/// Substitute the `[controller]` / `[action]` route tokens.
+fn aspnet_substitute(path: &str, controller: &str, action: &str) -> String {
+    path.replace("[controller]", controller)
+        .replace("[action]", &action.to_ascii_lowercase())
+}
+
+/// Map an ASP.NET HTTP-verb attribute to `(http_method, path)`.
+fn aspnet_mapping(attribute: &str) -> Option<(String, String)> {
+    let method = match annotation_name(attribute) {
+        "HttpGet" => "GET",
+        "HttpPost" => "POST",
+        "HttpPut" => "PUT",
+        "HttpDelete" => "DELETE",
+        "HttpPatch" => "PATCH",
+        "HttpHead" => "HEAD",
+        "HttpOptions" => "OPTIONS",
+        _ => return None,
+    };
+    let path = quoted_strings(attribute).into_iter().next().unwrap_or_default();
+    Some((method.to_string(), path))
+}
+
+/// ASP.NET Core route extraction: attribute-routed controllers and minimal-API
+/// `app.MapGet(...)` endpoints.
+fn extract_aspnet_routes(
+    source: &str,
+    root: Node<'_>,
+) -> (Vec<IndexedRoute>, Vec<IndexedHandlerInput>) {
+    let mut routes = Vec::new();
+
+    // Controllers: `[Route("api/[controller]")]` + `[HttpGet("{id}")]` methods.
+    // (class_byte_start, class_byte_end, name, route_template_raw)
+    let mut classes: Vec<(usize, usize, String, String)> = Vec::new();
+    walk(root, &mut |node| {
+        if node.kind() != "class_declaration" {
+            return;
+        }
+        let name = node
+            .child_by_field_name("name")
+            .and_then(|n| text(source, n))
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default();
+        let annotations = leading_annotations(source, node);
+        let is_controller = name.ends_with("Controller")
+            || annotations
+                .iter()
+                .any(|a| matches!(annotation_name(a), "ApiController" | "Controller"));
+        if !is_controller {
+            return;
+        }
+        let route_template = annotations
+            .iter()
+            .find(|a| annotation_name(a) == "Route")
+            .and_then(|a| quoted_strings(a).into_iter().next())
+            .unwrap_or_default();
+        classes.push((node.start_byte(), node.end_byte(), name, route_template));
+    });
+
+    walk(root, &mut |node| {
+        if node.kind() != "method_declaration" {
+            return;
+        }
+        let Some((idx, (_, _, class_name, class_route))) = classes
+            .iter()
+            .enumerate()
+            .filter(|(_, (s, e, _, _))| *s <= node.start_byte() && node.start_byte() < *e)
+            .min_by_key(|(_, (s, e, _, _))| e - s)
+        else {
+            return;
+        };
+        let _ = idx;
+        let annotations = leading_annotations(source, node);
+        let Some((http_method, method_path)) = annotations.iter().find_map(|a| aspnet_mapping(a))
+        else {
+            return;
+        };
+        let handler_name = node
+            .child_by_field_name("name")
+            .and_then(|n| text(source, n))
+            .map(|s| s.trim().to_string());
+        let action = handler_name.clone().unwrap_or_default();
+        let controller_token = aspnet_controller_token(class_name);
+        let class_prefix = aspnet_substitute(class_route, &controller_token, &action);
+        let method_path = aspnet_substitute(&method_path, &controller_token, &action);
+        let full_path = combine_paths((!class_prefix.is_empty()).then_some(class_prefix.as_str()), &method_path);
+        let mut parameters = path_parameters(&full_path);
+        normalize_parameters(&mut parameters);
+        let start = node.start_position();
+        let end = node.end_position();
+        routes.push(IndexedRoute {
+            framework: "aspnet".to_string(),
+            router_name: class_name.clone(),
+            router_prefix: class_prefix,
+            http_method,
+            path_template: full_path,
+            handler_name,
+            parameters,
+            request_content_type: None,
+            start_line: start.row + 1,
+            end_line: end.row + 1,
+        });
+    });
+
+    // Minimal APIs: `app.MapGet("/path", handler)`.
+    if source.contains(".Map") {
+        walk(root, &mut |node| {
+            if node.kind() != "invocation_expression" {
+                return;
+            }
+            let Some(value) = text(source, node) else { return };
+            let Some(open) = value.find('(') else { return };
+            let callee = value[..open].trim();
+            let Some((_, method_raw)) = callee.rsplit_once('.') else { return };
+            let http_method = match method_raw.trim() {
+                "MapGet" => "GET",
+                "MapPost" => "POST",
+                "MapPut" => "PUT",
+                "MapDelete" => "DELETE",
+                "MapPatch" => "PATCH",
+                _ => return,
+            };
+            let Some(path) = quoted_strings(&value[open + 1..]).into_iter().next() else { return };
+            let mut parameters = path_parameters(&path);
+            normalize_parameters(&mut parameters);
+            let start = node.start_position();
+            let end = node.end_position();
+            routes.push(IndexedRoute {
+                framework: "aspnet".to_string(),
+                router_name: "MinimalApi".to_string(),
+                router_prefix: String::new(),
+                http_method: http_method.to_string(),
+                path_template: normalize_path(&path),
+                handler_name: None,
+                parameters,
+                request_content_type: None,
+                start_line: start.row + 1,
+                end_line: end.row + 1,
+            });
+        });
+    }
+
+    (routes, Vec::new())
+}
+
+// ---- Stage 7: Ruby on Rails (routes.rb) ----
+
+/// The leading method name of a Ruby call/command (`resources :users` →
+/// `resources`).
+fn ruby_call_method(value: &str) -> &str {
+    let trimmed = value.trim_start();
+    let end = trimmed
+        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .unwrap_or(trimmed.len());
+    &trimmed[..end]
+}
+
+/// The first `:symbol` in a Ruby expression head.
+fn ruby_first_symbol(value: &str) -> Option<String> {
+    let bytes = value.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b':' && i + 1 < bytes.len() && (bytes[i + 1].is_ascii_alphabetic() || bytes[i + 1] == b'_') {
+            let start = i + 1;
+            let mut end = start;
+            while end < bytes.len() && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_') {
+                end += 1;
+            }
+            return Some(value[start..end].to_string());
+        }
+        i += 1;
+    }
+    None
+}
+
+/// The seven standard RESTful routes for `resources :name` as
+/// `(method, path_suffix, action)` relative to the collection base.
+fn rails_resource_routes(name: &str) -> Vec<(&'static str, String, &'static str)> {
+    vec![
+        ("GET", format!("/{name}"), "index"),
+        ("POST", format!("/{name}"), "create"),
+        ("GET", format!("/{name}/new"), "new"),
+        ("GET", format!("/{name}/:id/edit"), "edit"),
+        ("GET", format!("/{name}/:id"), "show"),
+        ("PATCH", format!("/{name}/:id"), "update"),
+        ("PUT", format!("/{name}/:id"), "update"),
+        ("DELETE", format!("/{name}/:id"), "destroy"),
+    ]
+}
+
+/// Ruby on Rails route extraction from a `routes.rb` DSL. Handles `resources`,
+/// `resource`, the HTTP-verb helpers, `root`, and `namespace`/`scope` prefix
+/// nesting (by block byte-range containment).
+fn extract_rails_routes(
+    source: &str,
+    root: Node<'_>,
+) -> (Vec<IndexedRoute>, Vec<IndexedHandlerInput>) {
+    if !source.contains("routes.draw") && !source.contains(".routes") {
+        return (Vec::new(), Vec::new());
+    }
+    // Namespace/scope prefix blocks: (start_byte, end_byte, prefix).
+    let mut blocks: Vec<(usize, usize, String)> = Vec::new();
+    walk(root, &mut |node| {
+        if node.kind() != "call" {
+            return;
+        }
+        let Some(value) = text(source, node) else { return };
+        let head = value.split(" do").next().unwrap_or(value);
+        let prefix = match ruby_call_method(value) {
+            "namespace" => ruby_first_symbol(head).map(|s| format!("/{s}")),
+            "scope" => quoted_strings(head)
+                .into_iter()
+                .find(|s| s.starts_with('/'))
+                .or_else(|| ruby_first_symbol(head).map(|s| format!("/{s}"))),
+            _ => None,
+        };
+        if let Some(prefix) = prefix {
+            blocks.push((node.start_byte(), node.end_byte(), prefix));
+        }
+    });
+    let enclosing_prefix = |start: usize, own_end: usize| -> String {
+        let mut applicable: Vec<&(usize, usize, String)> = blocks
+            .iter()
+            .filter(|(s, e, _)| *s <= start && own_end <= *e && !(*s == start && *e == own_end))
+            .collect();
+        applicable.sort_by_key(|(s, e, _)| (*s, std::cmp::Reverse(*e)));
+        let mut combined = String::new();
+        for (_, _, prefix) in applicable {
+            combined = combine_paths((!combined.is_empty()).then_some(combined.as_str()), prefix);
+        }
+        combined
+    };
+
+    let mut routes = Vec::new();
+    let mut push = |method: &str, path: String, handler: Option<String>, node: Node<'_>| {
+        let full = normalize_path(&path);
+        let mut parameters = path_parameters(&full);
+        normalize_parameters(&mut parameters);
+        let start = node.start_position();
+        let end = node.end_position();
+        routes.push(IndexedRoute {
+            framework: "rails".to_string(),
+            router_name: handler
+                .as_deref()
+                .and_then(|h| h.split('#').next())
+                .unwrap_or("")
+                .to_string(),
+            router_prefix: String::new(),
+            http_method: method.to_string(),
+            path_template: full,
+            handler_name: handler,
+            parameters,
+            request_content_type: None,
+            start_line: start.row + 1,
+            end_line: end.row + 1,
+        });
+    };
+
+    walk(root, &mut |node| {
+        if node.kind() != "call" {
+            return;
+        }
+        let Some(value) = text(source, node) else { return };
+        let method = ruby_call_method(value);
+        let verb = method.to_ascii_uppercase();
+        let prefix = enclosing_prefix(node.start_byte(), node.end_byte());
+        match method {
+            "resources" | "resource" => {
+                let Some(name) = ruby_first_symbol(value.split(" do").next().unwrap_or(value)) else {
+                    return;
+                };
+                let singular = method == "resource";
+                for (m, suffix, action) in rails_resource_routes(&name) {
+                    // A singular `resource` has no index action and no :id segment.
+                    if singular && action == "index" {
+                        continue;
+                    }
+                    let suffix = if singular { suffix.replace("/:id", "") } else { suffix };
+                    let path = combine_paths((!prefix.is_empty()).then_some(prefix.as_str()), &suffix);
+                    push(m, path, Some(format!("{name}#{action}")), node);
+                }
+            }
+            "get" | "post" | "put" | "patch" | "delete" => {
+                let head = value.lines().next().unwrap_or(value);
+                let strings = quoted_strings(head);
+                let Some(path) = strings.first().cloned() else { return };
+                if path.contains('#') {
+                    return; // this was a `to:`/mapping string, not a path
+                }
+                let handler = strings.iter().find(|s| s.contains('#')).cloned();
+                let path = combine_paths((!prefix.is_empty()).then_some(prefix.as_str()), &path);
+                push(&verb, path, handler, node);
+            }
+            "root" => {
+                let handler = quoted_strings(value).into_iter().find(|s| s.contains('#'));
+                let path = combine_paths((!prefix.is_empty()).then_some(prefix.as_str()), "/");
+                push("GET", path, handler, node);
+            }
+            _ => {}
+        }
+    });
+
+    (routes, Vec::new())
 }
 
 fn go_handlers<'a>(source: &str, root: Node<'a>) -> BTreeMap<String, Node<'a>> {
@@ -9683,5 +10027,107 @@ export class PlainService {
 }
 "#;
         assert!(ts_routes(source).is_empty(), "a class without @Controller is not a route source");
+    }
+
+    fn cs_routes(source: &str) -> Vec<crate::IndexedRoute> {
+        let mut parser = Parser::new();
+        parser
+            .set_language(&tree_sitter_c_sharp::LANGUAGE.into())
+            .expect("c# language");
+        let tree = parser.parse(source, None).expect("tree");
+        extract_routes("C#", "Controller.cs", source, tree.root_node()).0
+    }
+
+    #[test]
+    fn aspnet_attribute_controller_combines_route_token_with_http_verbs() {
+        let source = r#"
+[ApiController]
+[Route("api/[controller]")]
+public class UsersController : ControllerBase {
+    [HttpGet("{id}")]
+    public IActionResult Get(int id) { return Ok(); }
+
+    [HttpPost]
+    public IActionResult Create() { return Ok(); }
+}
+"#;
+        let routes = cs_routes(source);
+        let get = routes.iter().find(|r| r.http_method == "GET").expect("GET");
+        assert_eq!(get.framework, "aspnet");
+        assert_eq!(get.path_template, "/api/users/{id}");
+        assert_eq!(get.router_name, "UsersController");
+        assert_eq!(get.handler_name.as_deref(), Some("Get"));
+        assert!(get.parameters.iter().any(|p| p.name == "id" && p.location == "path"));
+
+        let create = routes.iter().find(|r| r.handler_name.as_deref() == Some("Create")).expect("create");
+        assert_eq!(create.http_method, "POST");
+        assert_eq!(create.path_template, "/api/users");
+    }
+
+    #[test]
+    fn aspnet_minimal_api_map_methods_are_routes() {
+        let source = r#"
+var app = builder.Build();
+app.MapGet("/health", () => "ok");
+app.MapPost("/users", (User u) => Results.Ok());
+app.Run();
+"#;
+        let routes = cs_routes(source);
+        assert!(routes.iter().any(|r| r.http_method == "GET" && r.path_template == "/health"));
+        assert!(routes.iter().any(|r| r.http_method == "POST" && r.path_template == "/users"));
+    }
+
+    #[test]
+    fn aspnet_plain_class_is_not_a_route() {
+        let source = r#"
+public class Helper {
+    public int Add(int a, int b) { return a + b; }
+}
+"#;
+        assert!(cs_routes(source).is_empty(), "a non-controller class yields no routes");
+    }
+
+    fn rb_routes(source: &str) -> Vec<crate::IndexedRoute> {
+        let mut parser = Parser::new();
+        parser
+            .set_language(&tree_sitter_ruby::LANGUAGE.into())
+            .expect("ruby language");
+        let tree = parser.parse(source, None).expect("tree");
+        extract_routes("Ruby", "config/routes.rb", source, tree.root_node()).0
+    }
+
+    #[test]
+    fn rails_resources_expand_with_namespace_prefix() {
+        let source = r#"
+Rails.application.routes.draw do
+  resources :users
+  namespace :admin do
+    resources :reports
+  end
+  get '/login', to: 'sessions#new'
+  root 'home#index'
+end
+"#;
+        let routes = rb_routes(source);
+        let has = |m: &str, p: &str| routes.iter().any(|r| r.http_method == m && r.path_template == p);
+        assert!(has("GET", "/users"), "index");
+        assert!(has("POST", "/users"), "create");
+        assert!(has("GET", "/users/:id"), "show");
+        assert!(has("DELETE", "/users/:id"), "destroy");
+        assert!(has("PATCH", "/users/:id"), "update patch");
+        assert!(has("GET", "/admin/reports"), "namespaced index");
+        assert!(has("DELETE", "/admin/reports/:id"), "namespaced destroy");
+        assert!(has("GET", "/login"), "verb route");
+        assert!(has("GET", "/"), "root");
+        let show = routes.iter().find(|r| r.http_method == "GET" && r.path_template == "/users/:id").unwrap();
+        assert_eq!(show.handler_name.as_deref(), Some("users#show"));
+        assert!(show.parameters.iter().any(|p| p.name == "id" && p.location == "path"));
+    }
+
+    #[test]
+    fn rails_non_routes_ruby_file_yields_nothing() {
+        // A plain Ruby file (no routes.draw) is not treated as a route source.
+        let source = "class Widget\n  def price\n    get_total\n  end\nend\n";
+        assert!(rb_routes(source).is_empty(), "a non-routes .rb file yields no routes");
     }
 }

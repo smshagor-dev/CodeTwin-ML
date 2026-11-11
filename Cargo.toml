@@ -50,5 +50,7 @@ tree-sitter-c = "0.24.2"
 tree-sitter-cpp = "0.23.4"
 tree-sitter-php = "0.24.2"
 tree-sitter-java = "0.23.5"
+tree-sitter-c-sharp = "0.23.5"
+tree-sitter-ruby = "0.23.1"
 tauri = { version = "2", features = [] }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls"] }
