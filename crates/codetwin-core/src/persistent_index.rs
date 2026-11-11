@@ -2765,6 +2765,7 @@ fn analyze_and_persist_authz(
             "go" => Some("Go"),
             "java" => Some("Java"),
             "cs" => Some("C#"),
+            "rb" => Some("Ruby"),
             _ => None,
         }
     };
@@ -2793,7 +2794,7 @@ fn analyze_and_persist_authz(
             0,
             0,
             0,
-            Some("no files in a language this analyzer supports (Python/JS/TS/Go/Java)"),
+            Some("no files in a language this analyzer supports (Python/JS/TS/Go/Java/C#/Ruby)"),
         )
         .map_err(Into::into);
     }
@@ -2885,6 +2886,11 @@ fn write_authz_findings_to_store(
         let title = match f.finding_class.as_str() {
             "idor" => format!(
                 "IDOR: {}() exposes an object by a user-controlled id without an ownership check",
+                f.function_name.as_deref().unwrap_or("handler")
+            ),
+            "authentication_only" => format!(
+                "Authentication without authorization: {} in {}()",
+                f.sensitive_operation,
                 f.function_name.as_deref().unwrap_or("handler")
             ),
             _ => format!(

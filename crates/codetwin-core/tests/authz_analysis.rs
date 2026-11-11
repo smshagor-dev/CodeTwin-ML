@@ -130,3 +130,90 @@ fn project_without_sensitive_handlers_records_a_clean_authz_run() {
     assert_eq!(rec.findings_found, 0, "no sensitive handler ⇒ no authorization finding");
     assert_eq!(authz_store_count(&db, &run.project_id), 0);
 }
+
+/// Count authz findings of a given class for a run.
+fn class_count(db: &Database, project: &str, run: &str, class: &str) -> usize {
+    authz_analysis::list_findings(db.connection(), project, run)
+        .unwrap()
+        .into_iter()
+        .filter(|f| f.finding_class == class)
+        .count()
+}
+
+#[test]
+fn real_scan_rails_before_action_with_inheritance_only_filter_and_rescans() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().join("application_controller.rb");
+    let payments = dir.path().join("payments_controller.rb");
+
+    // Run A: ApplicationController authenticates everyone; PaymentsController
+    // authorizes only :refund with require_admin. :payout inherits authentication
+    // but no operation-level authorization → authentication_only.
+    fs::write(
+        &base,
+        "class ApplicationController < ActionController::Base\n  before_action :authenticate_user!\nend\n",
+    )
+    .unwrap();
+    fs::write(
+        &payments,
+        "class PaymentsController < ApplicationController\n  before_action :require_admin, only: [:refund]\n\n  def refund\n    process_refund(params[:id])\n  end\n\n  def payout\n    issue_payout(params[:id])\n  end\nend\n",
+    )
+    .unwrap();
+
+    let db = Database::open_in_memory().unwrap();
+    let service = ProjectIndexService::new(&db);
+    let a = service.index_project(dir.path()).unwrap();
+    let a_findings = authz_analysis::list_findings(db.connection(), &a.project_id, &a.run_id).unwrap();
+
+    // refund is authorized by require_admin (only: [:refund]) → not flagged.
+    assert!(
+        a_findings.iter().all(|f| f.function_name.as_deref() != Some("refund")),
+        "require_admin (only: [:refund]) authorizes refund: {a_findings:?}"
+    );
+    // payout is only authenticated (inherited), not authorized → authentication_only.
+    let payout: Vec<_> = a_findings.iter().filter(|f| f.function_name.as_deref() == Some("payout")).collect();
+    assert_eq!(payout.len(), 1, "payout surfaces exactly one finding: {a_findings:?}");
+    assert_eq!(payout[0].finding_class, "authentication_only");
+    assert_eq!(payout[0].sensitive_operation, "payment");
+    assert_eq!(payout[0].confidence_rung, 3, "potential, never auto-confirmed");
+    assert_eq!(class_count(&db, &a.project_id, &a.run_id, "missing_authorization"), 0);
+    // The finding reaches the shared findings store.
+    assert_eq!(authz_store_count(&db, &a.project_id), 1);
+
+    // Run B: authorize all payment actions with a class-wide require_admin. Now
+    // both actions are authorized → no findings.
+    fs::write(
+        &payments,
+        "class PaymentsController < ApplicationController\n  before_action :require_admin\n\n  def refund\n    process_refund(params[:id])\n  end\n\n  def payout\n    issue_payout(params[:id])\n  end\nend\n",
+    )
+    .unwrap();
+    let b = service.index_project(dir.path()).unwrap();
+    let b_findings = authz_analysis::list_findings(db.connection(), &b.project_id, &b.run_id).unwrap();
+    assert!(b_findings.is_empty(), "class-wide require_admin authorizes both actions: {b_findings:?}");
+
+    // Run C: strip all authorization (base + controller) → both actions become
+    // missing_authorization.
+    fs::write(
+        &base,
+        "class ApplicationController < ActionController::Base\nend\n",
+    )
+    .unwrap();
+    fs::write(
+        &payments,
+        "class PaymentsController < ApplicationController\n  def refund\n    process_refund(params[:id])\n  end\n\n  def payout\n    issue_payout(params[:id])\n  end\nend\n",
+    )
+    .unwrap();
+    let c = service.index_project(dir.path()).unwrap();
+    assert_eq!(
+        class_count(&db, &c.project_id, &c.run_id, "missing_authorization"),
+        2,
+        "both sensitive actions are now unguarded in run C"
+    );
+
+    // Historical runs A and B are immutable.
+    assert_eq!(class_count(&db, &a.project_id, &a.run_id, "authentication_only"), 1, "run A unchanged");
+    assert!(
+        authz_analysis::list_findings(db.connection(), &b.project_id, &b.run_id).unwrap().is_empty(),
+        "run B unchanged"
+    );
+}

@@ -111,6 +111,50 @@ fn route_sensitivity(path: &str) -> Option<&'static str> {
     }
 }
 
+/// The kind of protection a guard provides.
+///
+/// This distinction matters: proving the caller is *logged in*
+/// (`Authentication`) is not the same as proving they are allowed to perform a
+/// *specific privileged operation* (`Authorization`). A refund or admin action
+/// guarded only by authentication is still reachable by any authenticated user,
+/// so it is reported (as `authentication_only`) rather than treated as enforced.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GuardKind {
+    Authentication,
+    Authorization,
+}
+
+/// Classify a decorator/annotation (by name, with its raw source text available
+/// to disambiguate parameterized attributes like `[Authorize(Roles="Admin")]`).
+/// Returns `None` when the name is not a recognized guard.
+fn decorator_guard_kind(name: &str, raw: &str) -> Option<GuardKind> {
+    let last = name.rsplit('.').next().unwrap_or(name).to_ascii_lowercase();
+    let raw_l = raw.to_ascii_lowercase();
+    let names_role = raw_l.contains("role") || raw_l.contains("policy") || raw_l.contains("perm");
+    match last.as_str() {
+        // Authentication-only: establishes identity, not operation-level rights.
+        "login_required" | "requires_auth" | "auth_required" | "authenticated"
+        | "jwt_required" | "token_required" | "is_authenticated" | "isauthenticated"
+        | "authenticate" | "authenticate_user" => Some(GuardKind::Authentication),
+        // `[Authorize]` / `@Authorize` (ASP.NET, generic) is authentication unless
+        // it names a role or policy, in which case it is operation authorization.
+        "authorize" | "authorized" => {
+            if names_role {
+                Some(GuardKind::Authorization)
+            } else {
+                Some(GuardKind::Authentication)
+            }
+        }
+        // Everything else recognized gates on a role / permission / policy.
+        "admin_required" | "require_admin" | "staff_member_required" | "permission_required"
+        | "permissions_required" | "roles_required" | "role_required" | "requires_role"
+        | "require_role" | "requires_permission" | "has_permission" | "has_role"
+        | "preauthorize" | "postauthorize" | "secured" | "rolesallowed" | "denyall"
+        | "useguards" | "roles" => Some(GuardKind::Authorization),
+        _ => None,
+    }
+}
+
 /// Decorator/annotation names (bare, no `@`) that are recognized AUTH/AUTHZ
 /// guards applied to a declaration.
 fn is_guard_decorator(name: &str) -> bool {
@@ -148,15 +192,25 @@ fn is_guard_decorator(name: &str) -> bool {
     )
 }
 
-/// An in-body authorization CHECK: references an identity / role / permission
-/// token AND is a control statement. Heuristic but conservative.
-fn authz_regexes() -> (Regex, Regex) {
-    let identity = Regex::new(
-        r"(?i)\b(current_user|currentuser|request\.user|req\.user|g\.user|session\.user|is_admin|isadmin|is_staff|is_superuser|has_role|hasrole|has_permission|haspermission|check_permission|checkpermission|require_permission|can_access|isauthenticated|is_authenticated|getprincipal|securitycontext|ctx\.user|user\.role|user\.is_admin|unauthorized|forbidden|accessdenied|access_denied)\b",
+/// In-body check regexes. An authorization check references a role / permission
+/// / ownership token; an authentication check references only identity presence.
+/// `control` restricts both to control statements. Heuristic but conservative.
+///
+/// Returns `(authz_identity, authn_identity, control)`. A line is classified as
+/// an authorization check if it matches `authz_identity`; failing that, an
+/// authentication check if it matches `authn_identity` — authorization wins when
+/// both match (e.g. `if not current_user.is_admin`).
+fn authz_regexes() -> (Regex, Regex, Regex) {
+    let authz_identity = Regex::new(
+        r"(?i)(\bis_admin\b|\bisadmin\b|\bis_staff\b|\bis_superuser\b|\bhas_role\b|\bhasrole\b|\bhas_permission\b|\bhaspermission\b|\bcheck_permission\b|\bcheckpermission\b|\brequire_permission\b|\bcan_access\b|\bcan\?|\badmin\?|\bauthorize!|user\.role|user\.is_admin|\baccessdenied\b|\baccess_denied\b|\bforbidden\b|\bowner_id\b|\bbelongs_to\b|\bis_owner\b|\bisowner\b|\bowned_by\b|hasauthority|hasrole)",
     )
-    .expect("identity re");
-    let control = Regex::new(r"(?i)\b(if|unless|abort|raise|throw|return|assert|guard|require)\b").expect("control re");
-    (identity, control)
+    .expect("authz identity re");
+    let authn_identity = Regex::new(
+        r"(?i)(\bcurrent_user\b|\bcurrentuser\b|request\.user|req\.user|g\.user|session\.user|\bis_authenticated\b|\bisauthenticated\b|\bgetprincipal\b|\bsecuritycontext\b|ctx\.user|\bunauthorized\b|\blogged_in\b|\bsigned_in\b)",
+    )
+    .expect("authn identity re");
+    let control = Regex::new(r"(?i)(\b(?:if|unless|abort|raise|throw|return|assert|guard|require|head|redirect)\b|authorize!|authorize\b)").expect("control re");
+    (authz_identity, authn_identity, control)
 }
 
 /// A user-controlled identifier source (for the IDOR pattern).
@@ -196,8 +250,28 @@ struct Unit {
     body_start: usize,
     body_end: usize,
     decorators: Vec<String>,
+    /// Raw (trimmed) source text of each decorator/annotation, index-aligned with
+    /// `decorators`. Lets guard classification inspect attribute arguments such as
+    /// `[Authorize(Roles = "Admin")]` that a bare name does not reveal.
+    decorator_raw: Vec<String>,
     route_path: Option<String>,
     route_method: Option<String>,
+}
+
+impl Unit {
+    /// The strongest guard kind demonstrably applied to this declaration by a
+    /// decorator/annotation (authorization outranks authentication).
+    fn decorator_guard_kind(&self) -> Option<GuardKind> {
+        let mut kind = None;
+        for (name, raw) in self.decorators.iter().zip(self.decorator_raw.iter()) {
+            match decorator_guard_kind(name, raw) {
+                Some(GuardKind::Authorization) => return Some(GuardKind::Authorization),
+                Some(GuardKind::Authentication) => kind = Some(GuardKind::Authentication),
+                None => {}
+            }
+        }
+        kind
+    }
 }
 
 fn lang_family(language: &str) -> &'static str {
@@ -220,6 +294,7 @@ fn python_units(lines: &[&str]) -> Vec<Unit> {
         let def_indent = caps[1].len();
         let name = caps[2].to_string();
         let mut decorators = Vec::new();
+        let mut decorator_raw = Vec::new();
         let mut route_path = None;
         let mut route_method = None;
         let mut j = i;
@@ -231,6 +306,7 @@ fn python_units(lines: &[&str]) -> Vec<Unit> {
             }
             if let Some(d) = dec_re.captures(prev) {
                 decorators.push(d[1].to_string());
+                decorator_raw.push(prev.trim().to_string());
                 if let Some(r) = route_re.captures(prev) {
                     route_method = Some(r[1].to_ascii_uppercase());
                     route_path = Some(r[2].to_string());
@@ -256,6 +332,7 @@ fn python_units(lines: &[&str]) -> Vec<Unit> {
             body_start: i + 1,
             body_end: end,
             decorators,
+            decorator_raw,
             route_path,
             route_method,
         });
@@ -329,6 +406,7 @@ fn brace_units(blanked: &str, lines: &[&str], language: &str) -> Vec<Unit> {
         let body_start = line_index_of(&line_starts, k) + 1;
         let body_end = (line_index_of(&line_starts, end_byte) + 1).min(lines.len());
         let mut decorators = Vec::new();
+        let mut decorator_raw = Vec::new();
         let mut route_path = None;
         let mut route_method = None;
         let mut j = i;
@@ -345,6 +423,7 @@ fn brace_units(blanked: &str, lines: &[&str], language: &str) -> Vec<Unit> {
                     route_method = java_route_method(&anno);
                 }
                 decorators.push(anno);
+                decorator_raw.push(prev.trim().to_string());
                 j -= 1;
             } else {
                 break;
@@ -356,6 +435,7 @@ fn brace_units(blanked: &str, lines: &[&str], language: &str) -> Vec<Unit> {
             body_start,
             body_end,
             decorators,
+            decorator_raw,
             route_path,
             route_method,
         });
@@ -395,11 +475,15 @@ fn line_index_of(line_starts: &[usize], char_offset: usize) -> usize {
 /// Analyze every supported file and return authorization findings.
 pub fn analyze(files: &[SourceFile]) -> Vec<AuthzFinding> {
     let op_specs = sensitive_op_specs();
-    let (identity_re, control_re) = authz_regexes();
+    let (authz_id_re, authn_id_re, control_re) = authz_regexes();
     let uid_re = user_id_source_re();
     let obj_re = object_access_re();
     let own_re = ownership_re();
     let mut findings = Vec::new();
+
+    // Ruby (Rails) uses class-level `before_action` callbacks and inheritance
+    // rather than per-declaration decorators, so it has a dedicated analyzer.
+    findings.extend(analyze_ruby(files, &op_specs, &uid_re, &obj_re, &own_re));
 
     for file in files {
         let family = lang_family(file.language);
@@ -460,35 +544,53 @@ pub fn analyze(files: &[SourceFile]) -> Vec<AuthzFinding> {
 
             // 2) Guard applicability. Structural only: a known decorator/annotation
             // ON the declaration, or an in-body check that dominates the operation.
-            let decorator_guard = unit.decorators.iter().any(|d| is_guard_decorator(d));
-            let mut in_body_guard_before = false;
-            let mut in_body_guard_any = false;
+            // Authorization (role/permission/ownership) and authentication (logged
+            // in) are tracked SEPARATELY — a sensitive operation protected only by
+            // authentication is not authorized, only identified.
+            let decorator_kind = unit.decorator_guard_kind();
+            let decorator_authz = decorator_kind == Some(GuardKind::Authorization);
+            let decorator_authn = decorator_kind == Some(GuardKind::Authentication);
+            let (mut authz_before, mut authz_any) = (false, false);
+            let (mut authn_before, mut authn_any) = (false, false);
             for (li, l) in body.iter().enumerate() {
-                if identity_re.is_match(l) && control_re.is_match(l) {
-                    in_body_guard_any = true;
-                    if (unit.body_start + li + 1) as i64 <= op_line {
-                        in_body_guard_before = true;
-                    }
+                if !control_re.is_match(l) {
+                    continue;
+                }
+                let dominates = (unit.body_start + li + 1) as i64 <= op_line;
+                if authz_id_re.is_match(l) {
+                    authz_any = true;
+                    authz_before |= dominates;
+                } else if authn_id_re.is_match(l) {
+                    authn_any = true;
+                    authn_before |= dominates;
                 }
             }
+            let authz_applies = decorator_authz || authz_before;
+            let authn_applies = decorator_authn || authn_before;
+            let in_body_guard_any = authz_any || authn_any;
             let guards: Vec<String> = unit
                 .decorators
                 .iter()
                 .filter(|d| is_guard_decorator(d))
                 .cloned()
                 .collect();
-            let (guard_state, applied) = if decorator_guard || in_body_guard_before {
-                ("enforced", true)
+            // `enforced`  = operation-level authorization demonstrably applies.
+            // `authenticated` = only authentication applies (reported separately).
+            // `partial`   = a check exists but does not dominate the operation.
+            // `missing`   = no guard at all.
+            let guard_state = if authz_applies {
+                "enforced"
+            } else if authn_applies {
+                "authenticated"
             } else if in_body_guard_any {
-                // An authz check exists but does not dominate the operation (it runs
-                // after it, or not on every path) → applicability unproven. A
-                // non-guard decorator (e.g. a bare route annotation) is NOT a guard
-                // signal and does not downgrade the verdict.
-                ("partial", false)
+                "partial"
             } else {
-                ("missing", false)
+                "missing"
             };
-            let has_ownership = body.iter().any(|l| own_re.is_match(l)) || applied;
+            // Only an authorization guard (role/permission/ownership) defuses an
+            // IDOR; mere authentication does not — any logged-in user could still
+            // reach another principal's object.
+            let has_ownership = body.iter().any(|l| own_re.is_match(l)) || authz_applies;
 
             // 3) IDOR: a user-controlled id into an object access with no ownership
             // check anywhere in the body (narrow, conservative). CWE-639.
@@ -523,16 +625,36 @@ pub fn analyze(files: &[SourceFile]) -> Vec<AuthzFinding> {
                 });
             }
 
-            // 4) Missing authorization on a sensitive operation.
+            // 4) Missing (or authentication-only) authorization on a sensitive op.
             if let Some((category, s_op_line, op_evidence)) = &sensitive {
-                if guard_state == "missing" {
+                if guard_state == "missing" || guard_state == "authenticated" {
                     let guards_json = serde_json::to_string(&serde_json::json!({
                         "decorators": unit.decorators,
                         "recognized_guards": guards,
-                        "in_body_check": in_body_guard_any,
-                        "dominates_operation": in_body_guard_before,
+                        "authorization_check": authz_any,
+                        "authentication_check": authn_any,
+                        "dominates_operation": authz_before || authn_before,
                     }))
                     .ok();
+                    let (finding_class, evidence, resolution_detail) = if guard_state == "authenticated" {
+                        (
+                            "authentication_only",
+                            format!(
+                                "the {category} operation in {}() is protected by authentication but no role/ownership authorization is applied — any authenticated caller can perform it",
+                                unit.name
+                            ),
+                            "the handler requires a logged-in caller but performs no operation-specific role or ownership check; potential (rung-3), not a confirmed bypass",
+                        )
+                    } else {
+                        (
+                            "missing_authorization",
+                            format!(
+                                "the {category} operation in {}() has no authorization guard applied to the handler",
+                                unit.name
+                            ),
+                            "no guard decorator/annotation on the declaration and no in-body authorization check dominates the operation; potential (rung-3), not a confirmed bypass",
+                        )
+                    };
                     findings.push(AuthzFinding {
                         relative_path: file.relative_path.to_string(),
                         language: file.language.to_string(),
@@ -543,19 +665,14 @@ pub fn analyze(files: &[SourceFile]) -> Vec<AuthzFinding> {
                         sensitive_operation: category.to_string(),
                         operation_line: Some(*s_op_line),
                         operation_evidence: op_evidence.clone(),
-                        finding_class: "missing_authorization".to_string(),
+                        finding_class: finding_class.to_string(),
                         guard_state: guard_state.to_string(),
                         guards_json,
                         confidence_rung: RUNG_POTENTIAL,
                         cwe: Some("CWE-862".to_string()),
                         source_content_hash: file.content_hash.to_string(),
-                        evidence: format!(
-                            "the {category} operation in {}() has no authorization guard applied to the handler",
-                            unit.name
-                        ),
-                        resolution_detail: Some(
-                            "no guard decorator/annotation on the declaration and no in-body authorization check dominates the operation; potential (rung-3), not a confirmed bypass".to_string(),
-                        ),
+                        evidence,
+                        resolution_detail: Some(resolution_detail.to_string()),
                     });
                 }
             }
@@ -572,6 +689,477 @@ pub fn analyze(files: &[SourceFile]) -> Vec<AuthzFinding> {
             .cmp(&(&b.relative_path, b.handler_line, &b.finding_class, &b.sensitive_operation))
     });
     findings.dedup();
+    findings
+}
+
+// ---- Ruby (Rails) authorization ----
+//
+// Rails expresses authorization with class-level `before_action` callbacks that
+// apply to a controller's actions (optionally narrowed by `only:`/`except:`),
+// inherited down the `<` superclass chain and removable by `skip_before_action`.
+// None of that fits the per-declaration decorator model used for the other
+// languages, so Ruby has its own extractor. The analyzer is lexical (consistent
+// with the rest of this module); block nesting is tracked by `def`/`class`/`end`.
+
+/// A `before_action`/`skip_before_action` callback with its action filters.
+#[derive(Debug, Clone)]
+struct RubyCallback {
+    name: String,
+    only: Vec<String>,
+    except: Vec<String>,
+}
+
+impl RubyCallback {
+    /// Whether this callback is in force for the given action method.
+    fn applies_to(&self, action: &str) -> bool {
+        if !self.only.is_empty() && !self.only.iter().any(|a| a == action) {
+            return false;
+        }
+        if self.except.iter().any(|a| a == action) {
+            return false;
+        }
+        true
+    }
+}
+
+#[derive(Debug, Clone)]
+struct RubyMethod {
+    name: String,
+    decl_idx: usize,
+    body_start: usize,
+    body_end: usize,
+}
+
+#[derive(Debug, Clone)]
+struct RubyClass {
+    name: String,
+    parent: Option<String>,
+    before: Vec<RubyCallback>,
+    skip: Vec<RubyCallback>,
+    methods: Vec<RubyMethod>,
+    file_idx: usize,
+}
+
+/// Classify a Rails callback name as authentication vs authorization (vs not a
+/// guard at all). Conservative substring matching on the callback identifier.
+fn ruby_guard_kind(name: &str) -> Option<GuardKind> {
+    let n = name.trim_end_matches(['!', '?']).to_ascii_lowercase();
+    if n.contains("admin")
+        || n.contains("role")
+        || n.contains("permission")
+        || n.contains("authorize")
+        || n.contains("authorise")
+        || n.contains("owner")
+        || n.contains("staff")
+        || n.contains("privilege")
+        || n.contains("policy")
+        || n.starts_with("can_")
+        || n.contains("ensure_")
+    {
+        Some(GuardKind::Authorization)
+    } else if n.contains("authenticate")
+        || n.contains("authentication")
+        || n.contains("login")
+        || n.contains("logged_in")
+        || n.contains("signed_in")
+        || n.contains("require_user")
+        || n.contains("current_user")
+        || n.contains("verify_user")
+        || n.contains("require_login")
+    {
+        Some(GuardKind::Authentication)
+    } else {
+        None
+    }
+}
+
+/// Extract `:symbol` tokens (Ruby symbols) from a fragment.
+fn ruby_symbols(fragment: &str) -> Vec<String> {
+    let re = Regex::new(r":([A-Za-z_]\w*[!?]?)").expect("ruby symbol re");
+    re.captures_iter(fragment).map(|c| c[1].to_string()).collect()
+}
+
+/// Parse the argument tail of a `before_action`/`skip_before_action` line into
+/// its callbacks, each carrying any shared `only:`/`except:` filter.
+fn parse_ruby_callbacks(tail: &str) -> Vec<RubyCallback> {
+    let only_pos = tail.find("only:");
+    let except_pos = tail.find("except:");
+    let seg = |start: usize| -> String {
+        let end = [only_pos, except_pos]
+            .iter()
+            .flatten()
+            .copied()
+            .filter(|&p| p > start)
+            .min()
+            .unwrap_or(tail.len());
+        tail[start..end].to_string()
+    };
+    let first_kw = [only_pos, except_pos].iter().flatten().copied().min();
+    let cb_seg = &tail[..first_kw.unwrap_or(tail.len())];
+    let names = ruby_symbols(cb_seg);
+    let only = only_pos.map(|p| ruby_symbols(&seg(p))).unwrap_or_default();
+    let except = except_pos.map(|p| ruby_symbols(&seg(p))).unwrap_or_default();
+    names
+        .into_iter()
+        .map(|name| RubyCallback {
+            name,
+            only: only.clone(),
+            except: except.clone(),
+        })
+        .collect()
+}
+
+/// Parse Ruby classes (name, superclass, callbacks, methods) from one blanked
+/// file. Nesting is tracked lexically via `class`/`module`/`def`/block openers
+/// and `end`.
+fn parse_ruby_file(file_idx: usize, lines: &[&str]) -> Vec<RubyClass> {
+    let class_re = Regex::new(r"^\s*class\s+([A-Za-z_][\w:]*)(?:\s*<\s*([A-Za-z_][\w:]*))?").expect("class re");
+    let def_re = Regex::new(r"^\s*def\s+(?:self\.)?([A-Za-z_]\w*[!?=]?)").expect("def re");
+    let before_re = Regex::new(r"^\s*(?:prepend_|append_)?before_(?:action|filter)\b(.*)$").expect("before re");
+    let skip_re = Regex::new(r"^\s*skip_before_(?:action|filter)\b(.*)$").expect("skip re");
+    let opener_re = Regex::new(r"^\s*(?:module|if|unless|while|until|for|case|begin)\b").expect("opener re");
+    let do_re = Regex::new(r"\bdo\b(\s*\|[^|]*\|)?\s*$").expect("do re");
+    let end_re = Regex::new(r"^\s*end\b").expect("end re");
+    let last = |s: &str| s.rsplit("::").next().unwrap_or(s).to_string();
+
+    enum Frame {
+        Class(usize),
+        Def { class_idx: Option<usize>, name: String, start: usize },
+        Other,
+    }
+    let mut classes: Vec<RubyClass> = Vec::new();
+    let mut stack: Vec<Frame> = Vec::new();
+    let nearest_class = |stack: &[Frame]| -> Option<usize> {
+        for f in stack.iter().rev() {
+            match f {
+                Frame::Class(idx) => return Some(*idx),
+                Frame::Def { .. } => return None,
+                Frame::Other => continue,
+            }
+        }
+        None
+    };
+
+    for (i, raw) in lines.iter().enumerate() {
+        let line = *raw;
+        if line.trim().is_empty() {
+            continue;
+        }
+        // A trailing `end` on its own closes the innermost frame.
+        if end_re.is_match(line) {
+            // Always pop the innermost frame; only a `def` with a known enclosing
+            // class contributes a method.
+            if let Some(Frame::Def { class_idx: Some(ci), name, start }) = stack.pop() {
+                classes[ci].methods.push(RubyMethod {
+                    name,
+                    decl_idx: start,
+                    body_start: start + 1,
+                    body_end: i,
+                });
+            }
+            continue;
+        }
+        if let Some(c) = class_re.captures(line) {
+            let idx = classes.len();
+            classes.push(RubyClass {
+                name: last(&c[1]),
+                parent: c.get(2).map(|m| last(m.as_str())),
+                before: Vec::new(),
+                skip: Vec::new(),
+                methods: Vec::new(),
+                file_idx,
+            });
+            stack.push(Frame::Class(idx));
+            continue;
+        }
+        if let Some(c) = def_re.captures(line) {
+            let class_idx = nearest_class(&stack);
+            let name = c[1].to_string();
+            // One-line method (`def x; ...; end`) closes on the same line.
+            if end_re.is_match(line.trim_start_matches(|ch: char| ch != ';')) || line.trim_end().ends_with("end") {
+                if let Some(ci) = class_idx {
+                    classes[ci].methods.push(RubyMethod {
+                        name,
+                        decl_idx: i,
+                        body_start: i,
+                        body_end: i + 1,
+                    });
+                }
+            } else {
+                stack.push(Frame::Def { class_idx, name, start: i });
+            }
+            continue;
+        }
+        if let Some(c) = before_re.captures(line) {
+            if let Some(ci) = nearest_class(&stack) {
+                classes[ci].before.extend(parse_ruby_callbacks(&c[1]));
+            }
+            continue;
+        }
+        if let Some(c) = skip_re.captures(line) {
+            if let Some(ci) = nearest_class(&stack) {
+                classes[ci].skip.extend(parse_ruby_callbacks(&c[1]));
+            }
+            continue;
+        }
+        if opener_re.is_match(line) || do_re.is_match(line) {
+            stack.push(Frame::Other);
+        }
+    }
+    classes
+}
+
+/// The before-action callbacks effectively in force for `action`, resolved up
+/// the inheritance chain and with `skip_before_action` removed. Returns the
+/// effective callback names.
+fn effective_ruby_callbacks(
+    classes: &[RubyClass],
+    by_name: &std::collections::HashMap<String, usize>,
+    start_idx: usize,
+    action: &str,
+) -> Vec<String> {
+    // Walk self → ancestors (bounded, cycle-guarded).
+    let mut chain = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut cur = Some(start_idx);
+    while let Some(idx) = cur {
+        if !seen.insert(idx) || chain.len() > 16 {
+            break;
+        }
+        chain.push(idx);
+        cur = classes[idx]
+            .parent
+            .as_ref()
+            .and_then(|p| by_name.get(p).copied());
+    }
+    let mut befores: Vec<String> = Vec::new();
+    let mut skips: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for &idx in &chain {
+        for cb in &classes[idx].before {
+            if cb.applies_to(action) {
+                befores.push(cb.name.clone());
+            }
+        }
+        for cb in &classes[idx].skip {
+            if cb.applies_to(action) {
+                skips.insert(cb.name.clone());
+            }
+        }
+    }
+    befores.into_iter().filter(|n| !skips.contains(n)).collect()
+}
+
+/// Analyze Ruby/Rails files for missing or authentication-only authorization.
+fn analyze_ruby(
+    files: &[SourceFile],
+    op_specs: &[(Regex, &'static str)],
+    uid_re: &Regex,
+    obj_re: &Regex,
+    own_re: &Regex,
+) -> Vec<AuthzFinding> {
+    let ruby_idx: Vec<usize> = files
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| f.language == "Ruby")
+        .map(|(i, _)| i)
+        .collect();
+    if ruby_idx.is_empty() {
+        return Vec::new();
+    }
+    let (authz_id_re, authn_id_re, control_re) = authz_regexes();
+    let params_re = Regex::new(r"params\s*\[").expect("ruby params re");
+
+    // Blank + split every Ruby file, parse its classes, and keep the lines so
+    // method bodies (which may live in a different file than an ancestor class)
+    // stay addressable during cross-file inheritance resolution.
+    let mut blanked: Vec<String> = Vec::with_capacity(files.len());
+    for f in files {
+        if f.language == "Ruby" {
+            blanked.push(blank_comments(f.content, "Python")); // Ruby uses `#` line comments
+        } else {
+            blanked.push(String::new());
+        }
+    }
+    let file_lines: Vec<Vec<&str>> = blanked.iter().map(|b| b.lines().collect()).collect();
+    let mut classes: Vec<RubyClass> = Vec::new();
+    for &fi in &ruby_idx {
+        classes.extend(parse_ruby_file(fi, &file_lines[fi]));
+    }
+    let mut by_name: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for (i, c) in classes.iter().enumerate() {
+        by_name.entry(c.name.clone()).or_insert(i);
+    }
+
+    let mut findings = Vec::new();
+    for class_idx in 0..classes.len() {
+        let file_idx = classes[class_idx].file_idx;
+        let file = &files[file_idx];
+        let lines = &file_lines[file_idx];
+        // Clone the method list to avoid borrowing `classes` while reading it.
+        let methods = classes[class_idx].methods.clone();
+        for method in &methods {
+            let body = &lines[method.body_start.min(lines.len())..method.body_end.min(lines.len())];
+            let decl_line = (method.decl_idx + 1) as i64;
+
+            // Sensitivity: prefer a concrete sensitive operation IN the body (which
+            // gives a precise line a guard must dominate); fall back to the action
+            // name, in which case the operation is the action as a whole and any
+            // in-body guard dominates it.
+            let mut sensitive: Option<(&'static str, i64, String)> = None;
+            let mut op_line_override: Option<i64> = None;
+            'body: for (li, l) in body.iter().enumerate() {
+                // A guard line (e.g. `authorize! :refund`) is not the operation.
+                if authz_id_re.is_match(l) || authn_id_re.is_match(l) {
+                    continue;
+                }
+                for (re, cat) in op_specs {
+                    if re.is_match(l) {
+                        let line = (method.body_start + li + 1) as i64;
+                        sensitive = Some((cat, line, l.trim().to_string()));
+                        op_line_override = Some(line);
+                        break 'body;
+                    }
+                }
+            }
+            if sensitive.is_none() {
+                for (re, cat) in op_specs {
+                    if re.is_match(&method.name) {
+                        sensitive = Some((cat, decl_line, format!("action {}", method.name)));
+                        op_line_override = Some((method.body_end + 1) as i64);
+                        break;
+                    }
+                }
+            }
+            let reads_user_id = body.iter().any(|l| params_re.is_match(l) || uid_re.is_match(l));
+            let object_access = body
+                .iter()
+                .any(|l| obj_re.is_match(l) && !uid_re.is_match(l) && !params_re.is_match(l));
+            if sensitive.is_none() && !(reads_user_id && object_access) {
+                continue;
+            }
+
+            let op_line = op_line_override.unwrap_or_else(|| {
+                body.iter()
+                    .enumerate()
+                    .find(|(_, l)| obj_re.is_match(l))
+                    .map(|(li, _)| (method.body_start + li + 1) as i64)
+                    .unwrap_or(decl_line)
+            });
+
+            // Effective before_action callbacks (inheritance + only/except + skip).
+            let effective = effective_ruby_callbacks(&classes, &by_name, class_idx, &method.name);
+            let cb_authz = effective.iter().any(|n| ruby_guard_kind(n) == Some(GuardKind::Authorization));
+            let cb_authn = effective.iter().any(|n| ruby_guard_kind(n) == Some(GuardKind::Authentication));
+
+            // In-body checks (e.g. `authorize! :refund` / `head :forbidden unless admin?`).
+            let (mut authz_before, mut authn_before) = (false, false);
+            let (mut authz_any, mut authn_any) = (false, false);
+            for (li, l) in body.iter().enumerate() {
+                if !control_re.is_match(l) {
+                    continue;
+                }
+                let dominates = (method.body_start + li + 1) as i64 <= op_line;
+                if authz_id_re.is_match(l) {
+                    authz_any = true;
+                    authz_before |= dominates;
+                } else if authn_id_re.is_match(l) {
+                    authn_any = true;
+                    authn_before |= dominates;
+                }
+            }
+            let authz_applies = cb_authz || authz_before;
+            let authn_applies = cb_authn || authn_before;
+            let guard_state = if authz_applies {
+                "enforced"
+            } else if authn_applies {
+                "authenticated"
+            } else if authz_any || authn_any {
+                "partial"
+            } else {
+                "missing"
+            };
+            let has_ownership = body.iter().any(|l| own_re.is_match(l)) || authz_applies;
+
+            if reads_user_id && object_access && !has_ownership {
+                findings.push(AuthzFinding {
+                    relative_path: file.relative_path.to_string(),
+                    language: file.language.to_string(),
+                    function_name: Some(method.name.clone()),
+                    handler_line: Some(decl_line),
+                    route_method: None,
+                    route_template: None,
+                    sensitive_operation: sensitive
+                        .as_ref()
+                        .map(|s| s.0.to_string())
+                        .unwrap_or_else(|| "resource_access".to_string()),
+                    operation_line: Some(op_line),
+                    operation_evidence: "user-controlled identifier used to access an object".to_string(),
+                    finding_class: "idor".to_string(),
+                    guard_state: "missing".to_string(),
+                    guards_json: None,
+                    confidence_rung: RUNG_POTENTIAL,
+                    cwe: Some("CWE-639".to_string()),
+                    source_content_hash: file.content_hash.to_string(),
+                    evidence: format!(
+                        "{}() reads a user-controlled identifier and accesses an object by it with no ownership check — possible IDOR",
+                        method.name
+                    ),
+                    resolution_detail: Some(
+                        "no ownership/authorization comparison found in the action body; potential (rung-3), not a confirmed bypass".to_string(),
+                    ),
+                });
+            }
+
+            if let Some((category, s_op_line, op_evidence)) = &sensitive {
+                if guard_state == "missing" || guard_state == "authenticated" {
+                    let guards_json = serde_json::to_string(&serde_json::json!({
+                        "effective_before_actions": effective,
+                        "authorization_check": authz_any,
+                        "authentication_check": authn_any,
+                    }))
+                    .ok();
+                    let (finding_class, evidence, resolution_detail) = if guard_state == "authenticated" {
+                        (
+                            "authentication_only",
+                            format!(
+                                "the {category} action {}() is protected by authentication (before_action) but no role/ownership authorization is applied — any authenticated user can perform it",
+                                method.name
+                            ),
+                            "a before_action enforces authentication but no operation-specific role or ownership check applies; potential (rung-3), not a confirmed bypass",
+                        )
+                    } else {
+                        (
+                            "missing_authorization",
+                            format!(
+                                "the {category} action {}() has no authorization before_action applied (directly or by inheritance)",
+                                method.name
+                            ),
+                            "no before_action authorization callback is in force for this action and no in-body check dominates the operation; potential (rung-3), not a confirmed bypass",
+                        )
+                    };
+                    findings.push(AuthzFinding {
+                        relative_path: file.relative_path.to_string(),
+                        language: file.language.to_string(),
+                        function_name: Some(method.name.clone()),
+                        handler_line: Some(decl_line),
+                        route_method: None,
+                        route_template: None,
+                        sensitive_operation: category.to_string(),
+                        operation_line: Some(*s_op_line),
+                        operation_evidence: op_evidence.clone(),
+                        finding_class: finding_class.to_string(),
+                        guard_state: guard_state.to_string(),
+                        guards_json,
+                        confidence_rung: RUNG_POTENTIAL,
+                        cwe: Some("CWE-862".to_string()),
+                        source_content_hash: file.content_hash.to_string(),
+                        evidence,
+                        resolution_detail: Some(resolution_detail.to_string()),
+                    });
+                }
+            }
+        }
+    }
     findings
 }
 
@@ -903,6 +1491,137 @@ mod tests {
         let py = "def get_invoice():\n    iid = request.args.get('id')\n    invoice = Invoice.objects.get(iid)\n    if invoice.owner_id != current_user.id:\n        abort(403)\n    refund_order(invoice)\n";
         let f = analyze(&[file("inv.py", "Python", py)]);
         assert!(f.iter().all(|x| x.finding_class != "idor"), "an ownership comparison defuses the IDOR");
+    }
+
+    // ---- authentication vs authorization distinction ----
+
+    #[test]
+    fn authentication_only_guard_on_a_sensitive_handler_is_reported_separately() {
+        // `@login_required` proves identity, not authorization for a refund.
+        let py = "@login_required\ndef refund_order(order_id):\n    process_refund(order_id)\n";
+        let f = analyze(&[file("pay.py", "Python", py)]);
+        assert!(
+            f.iter().all(|x| x.finding_class != "missing_authorization"),
+            "authentication is present, so it is not 'missing'"
+        );
+        let authn: Vec<_> = f.iter().filter(|x| x.finding_class == "authentication_only").collect();
+        assert_eq!(authn.len(), 1, "authenticated but not authorized is its own class");
+        assert_eq!(authn[0].guard_state, "authenticated");
+        assert_eq!(authn[0].cwe.as_deref(), Some("CWE-862"));
+    }
+
+    #[test]
+    fn aspnet_bare_authorize_is_authentication_only_but_roles_is_authorization() {
+        let bare = "public class AdminController {\n  [HttpPost]\n  [Authorize]\n  public void MakeAdmin(int id) {\n    grantAdmin(id);\n  }\n}\n";
+        let f = analyze(&[file("A.cs", "C#", bare)]);
+        assert_eq!(
+            f.iter().filter(|x| x.finding_class == "authentication_only").count(),
+            1,
+            "[Authorize] with no role is authentication only"
+        );
+        let roled = "public class AdminController {\n  [HttpPost]\n  [Authorize(Roles = \"Admin\")]\n  public void MakeAdmin(int id) {\n    grantAdmin(id);\n  }\n}\n";
+        let f2 = analyze(&[file("A.cs", "C#", roled)]);
+        assert!(
+            f2.is_empty(),
+            "[Authorize(Roles=...)] is operation authorization — enforced, no finding: {f2:?}"
+        );
+    }
+
+    // ---- Rails before_action authorization ----
+
+    #[test]
+    fn rails_unguarded_refund_action_is_missing_authorization() {
+        let rb = "class PaymentsController < ApplicationController\n  def refund\n    process_refund(params[:id])\n  end\nend\n";
+        let f = analyze(&[file("payments_controller.rb", "Ruby", rb)]);
+        let missing: Vec<_> = f.iter().filter(|x| x.finding_class == "missing_authorization").collect();
+        assert_eq!(missing.len(), 1, "no before_action protects refund: {f:?}");
+        assert_eq!(missing[0].sensitive_operation, "refund");
+        assert_eq!(missing[0].function_name.as_deref(), Some("refund"));
+    }
+
+    #[test]
+    fn rails_before_action_admin_enforces_authorization() {
+        let rb = "class PaymentsController < ApplicationController\n  before_action :require_admin\n  def refund\n    process_refund(params[:id])\n  end\nend\n";
+        let f = analyze(&[file("payments_controller.rb", "Ruby", rb)]);
+        assert!(f.is_empty(), "require_admin before_action authorizes refund: {f:?}");
+    }
+
+    #[test]
+    fn rails_before_action_authenticate_is_authentication_only() {
+        let rb = "class PaymentsController < ApplicationController\n  before_action :authenticate_user!\n  def refund\n    process_refund(params[:id])\n  end\nend\n";
+        let f = analyze(&[file("payments_controller.rb", "Ruby", rb)]);
+        let authn: Vec<_> = f.iter().filter(|x| x.finding_class == "authentication_only").collect();
+        assert_eq!(authn.len(), 1, "authenticated but not authorized: {f:?}");
+    }
+
+    #[test]
+    fn rails_only_filter_scopes_the_guard_to_listed_actions() {
+        // require_admin only applies to :refund; :payout is left unguarded.
+        let rb = "class PaymentsController < ApplicationController\n  before_action :require_admin, only: [:refund]\n  def refund\n    process_refund(params[:id])\n  end\n  def payout\n    issue_payout(params[:id])\n  end\nend\n";
+        let f = analyze(&[file("payments_controller.rb", "Ruby", rb)]);
+        assert!(
+            f.iter().all(|x| x.function_name.as_deref() != Some("refund")),
+            "refund is covered by only: [:refund]: {f:?}"
+        );
+        assert_eq!(
+            f.iter().filter(|x| x.function_name.as_deref() == Some("payout")).count(),
+            1,
+            "payout is NOT in only: so it is unguarded: {f:?}"
+        );
+    }
+
+    #[test]
+    fn rails_except_filter_excludes_the_named_action() {
+        let rb = "class PaymentsController < ApplicationController\n  before_action :require_admin, except: [:refund]\n  def refund\n    process_refund(params[:id])\n  end\nend\n";
+        let f = analyze(&[file("payments_controller.rb", "Ruby", rb)]);
+        assert_eq!(
+            f.iter().filter(|x| x.finding_class == "missing_authorization").count(),
+            1,
+            "refund is excluded from require_admin, so it is unguarded: {f:?}"
+        );
+    }
+
+    #[test]
+    fn rails_inherits_before_action_from_a_parent_controller() {
+        let base = "class ApplicationController < ActionController::Base\n  before_action :require_admin\nend\n";
+        let child = "class PaymentsController < ApplicationController\n  def refund\n    process_refund(params[:id])\n  end\nend\n";
+        let f = analyze(&[
+            file("application_controller.rb", "Ruby", base),
+            file("payments_controller.rb", "Ruby", child),
+        ]);
+        assert!(
+            f.is_empty(),
+            "require_admin inherited from ApplicationController authorizes refund: {f:?}"
+        );
+    }
+
+    #[test]
+    fn rails_skip_before_action_removes_an_inherited_guard() {
+        let base = "class ApplicationController < ActionController::Base\n  before_action :require_admin\nend\n";
+        let child = "class PaymentsController < ApplicationController\n  skip_before_action :require_admin, only: [:refund]\n  def refund\n    process_refund(params[:id])\n  end\nend\n";
+        let f = analyze(&[
+            file("application_controller.rb", "Ruby", base),
+            file("payments_controller.rb", "Ruby", child),
+        ]);
+        assert_eq!(
+            f.iter().filter(|x| x.finding_class == "missing_authorization").count(),
+            1,
+            "skip_before_action removes the inherited guard for refund: {f:?}"
+        );
+    }
+
+    #[test]
+    fn rails_in_body_authorize_bang_dominates_the_operation() {
+        let rb = "class PaymentsController < ApplicationController\n  def refund\n    authorize! :refund, @order\n    process_refund(params[:id])\n  end\nend\n";
+        let f = analyze(&[file("payments_controller.rb", "Ruby", rb)]);
+        assert!(f.is_empty(), "authorize! dominates the refund op: {f:?}");
+    }
+
+    #[test]
+    fn rails_non_sensitive_action_is_never_flagged() {
+        let rb = "class ProductsController < ApplicationController\n  def index\n    @products = Product.all\n  end\nend\n";
+        let f = analyze(&[file("products_controller.rb", "Ruby", rb)]);
+        assert!(f.is_empty(), "a plain index action is not sensitive: {f:?}");
     }
 
     #[test]

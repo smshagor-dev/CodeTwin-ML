@@ -32,7 +32,7 @@ CREATE TABLE authz_findings (
 
     finding_class         TEXT NOT NULL,
     guard_state           TEXT NOT NULL
-        CHECK (guard_state IN ('missing','partial','ambiguous','enforced')),
+        CHECK (guard_state IN ('missing','partial','ambiguous','enforced','authenticated')),
     guards_json           TEXT,
 
     confidence_rung       INTEGER NOT NULL CHECK (confidence_rung BETWEEN 1 AND 5),

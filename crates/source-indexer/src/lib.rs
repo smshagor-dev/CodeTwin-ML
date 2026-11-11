@@ -838,6 +838,11 @@ fn language_spec(path: &Path) -> Option<LanguageSpec> {
             language: tree_sitter_ruby::LANGUAGE.into(),
             definitions_query: tree_sitter_ruby::TAGS_QUERY,
         }),
+        "swift" => Some(LanguageSpec {
+            name: "Swift",
+            language: tree_sitter_swift::LANGUAGE.into(),
+            definitions_query: tree_sitter_swift::TAGS_QUERY,
+        }),
         _ => None,
     }
 }
@@ -977,6 +982,22 @@ mod tests {
         let rb = parse_fixture("sample.rb", "def add(a, b)\n  a + b\nend\n");
         assert_eq!(rb.language, "Ruby");
         assert_eq!(rb.parse_state, ParseState::Parsed);
+    }
+
+    #[test]
+    fn parses_swift_with_native_grammar_and_compilable_tags_query() {
+        // Confirms the Swift grammar parses natively and its TAGS_QUERY compiles.
+        let sw = parse_fixture(
+            "Sample.swift",
+            "func add(a: Int, b: Int) -> Int { return a + b }\nclass Sample {\n    func greet() {}\n}\n",
+        );
+        assert_eq!(sw.language, "Swift");
+        assert_eq!(sw.parse_state, ParseState::Parsed);
+        assert!(
+            sw.symbols.iter().any(|s| s.name == "add"),
+            "expected the top-level Swift function `add` among {:?}",
+            sw.symbols
+        );
     }
 
     #[test]
