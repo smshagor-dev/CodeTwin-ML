@@ -20,9 +20,14 @@ pub fn extract_routes(
         "JavaScript" | "TypeScript" | "TypeScript TSX" => {
             let (mut routes, mounts) = extract_express_routes(source, root);
             routes.extend(extract_nextjs_app_routes(relative_path, source, root));
+            routes.extend(extract_nestjs_routes(source, root));
             let mut handler_inputs = javascript_handler_inputs(source, root);
             handler_inputs.extend(nextjs_handler_inputs(relative_path, source, root));
             (routes, mounts, handler_inputs)
+        }
+        "Java" => {
+            let (routes, handler_inputs) = extract_spring_routes(source, root);
+            (routes, Vec::new(), handler_inputs)
         }
         "Python" => {
             let (mut routes, mut mounts) = extract_fastapi_routes(source, root);
@@ -3008,6 +3013,266 @@ fn extract_go_routes(
     });
 
     (routes, mounts, handler_inputs)
+}
+
+// ---- Stage 6: annotation / decorator route frameworks ----
+
+/// The annotation / decorator source texts attached to a class or method
+/// declaration — collected from the node's own children (Java `modifiers`,
+/// TypeScript `decorator` children) and from preceding `decorator`/`annotation`
+/// siblings (TypeScript attaches class decorators as siblings in some grammars).
+fn leading_annotations(source: &str, node: Node<'_>) -> Vec<String> {
+    let mut out = Vec::new();
+    collect_node_annotations(source, node, &mut out);
+    // A `@Controller(...) export class ...` wraps the declaration in an
+    // `export_statement`, so the class decorators are children of the parent (or
+    // precede it) rather than adjacent to the declaration itself.
+    if let Some(parent) = node.parent() {
+        if parent.kind() == "export_statement" {
+            collect_node_annotations(source, parent, &mut out);
+        }
+    }
+    out.dedup();
+    out
+}
+
+/// Collect `decorator`/`annotation` texts that are children of `node` (including
+/// Java `modifiers`) or immediately precede it as siblings.
+fn collect_node_annotations(source: &str, node: Node<'_>, out: &mut Vec<String>) {
+    for child in named_children(node) {
+        match child.kind() {
+            "annotation" | "marker_annotation" | "decorator" => {
+                if let Some(t) = text(source, child) {
+                    out.push(t.trim().to_string());
+                }
+            }
+            "modifiers" => {
+                for gc in named_children(child) {
+                    if matches!(gc.kind(), "annotation" | "marker_annotation") {
+                        if let Some(t) = text(source, gc) {
+                            out.push(t.trim().to_string());
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut sibling = node.prev_sibling();
+    while let Some(prev) = sibling {
+        if matches!(prev.kind(), "decorator" | "annotation" | "marker_annotation") {
+            if let Some(t) = text(source, prev) {
+                out.push(t.trim().to_string());
+            }
+            sibling = prev.prev_sibling();
+        } else {
+            break;
+        }
+    }
+}
+
+/// The bare annotation / decorator name (`@a.b.Get(...)` → `Get`).
+fn annotation_name(annotation: &str) -> &str {
+    let without_at = annotation.trim().trim_start_matches('@').trim();
+    let head = without_at
+        .split(['(', ' ', '\n', '\t', '{'])
+        .next()
+        .unwrap_or("");
+    head.rsplit('.').next().unwrap_or(head)
+}
+
+/// The enclosing class range that contains `method_start`, with its prefix.
+fn enclosing_prefix(classes: &[(usize, usize, String, String)], method_start: usize) -> (String, String) {
+    classes
+        .iter()
+        .filter(|(start, end, _, _)| *start <= method_start && method_start < *end)
+        .min_by_key(|(start, end, _, _)| end - start)
+        .map(|(_, _, name, prefix)| (name.clone(), prefix.clone()))
+        .unwrap_or_default()
+}
+
+/// Map a Spring mapping annotation to `(http_method, path)`. A method-level
+/// `@RequestMapping` without an explicit `method=` defaults to GET (documented).
+fn spring_mapping(annotation: &str) -> Option<(String, String)> {
+    let path = quoted_strings(annotation).into_iter().next().unwrap_or_default();
+    let method = match annotation_name(annotation) {
+        "GetMapping" => "GET",
+        "PostMapping" => "POST",
+        "PutMapping" => "PUT",
+        "DeleteMapping" => "DELETE",
+        "PatchMapping" => "PATCH",
+        "RequestMapping" => {
+            let upper = annotation.to_ascii_uppercase();
+            ["GET", "POST", "PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"]
+                .into_iter()
+                .find(|m| upper.contains(&format!("REQUESTMETHOD.{m}")))
+                .unwrap_or("GET")
+        }
+        _ => return None,
+    };
+    Some((method.to_string(), path))
+}
+
+/// Spring Boot (`@RestController`/`@Controller` + `@*Mapping`) route extraction.
+fn extract_spring_routes(
+    source: &str,
+    root: Node<'_>,
+) -> (Vec<IndexedRoute>, Vec<IndexedHandlerInput>) {
+    if !source.contains("Mapping") && !source.contains("Controller") {
+        return (Vec::new(), Vec::new());
+    }
+    // Class ranges with their controller prefix (@RequestMapping on the class).
+    let mut classes: Vec<(usize, usize, String, String)> = Vec::new();
+    walk(root, &mut |node| {
+        if node.kind() != "class_declaration" {
+            return;
+        }
+        let annotations = leading_annotations(source, node);
+        let is_controller = annotations
+            .iter()
+            .any(|a| matches!(annotation_name(a), "RestController" | "Controller"));
+        if !is_controller {
+            return;
+        }
+        let name = node
+            .child_by_field_name("name")
+            .and_then(|n| text(source, n))
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default();
+        let prefix = annotations
+            .iter()
+            .find(|a| annotation_name(a) == "RequestMapping")
+            .and_then(|a| quoted_strings(a).into_iter().next())
+            .unwrap_or_default();
+        classes.push((node.start_byte(), node.end_byte(), name, prefix));
+    });
+    if classes.is_empty() {
+        return (Vec::new(), Vec::new());
+    }
+
+    let mut routes = Vec::new();
+    walk(root, &mut |node| {
+        if node.kind() != "method_declaration" {
+            return;
+        }
+        let annotations = leading_annotations(source, node);
+        let Some((http_method, path)) =
+            annotations.iter().find_map(|a| spring_mapping(a))
+        else {
+            return;
+        };
+        let handler_name = node
+            .child_by_field_name("name")
+            .and_then(|n| text(source, n))
+            .map(|s| s.trim().to_string());
+        let (class_name, class_prefix) = enclosing_prefix(&classes, node.start_byte());
+        let full_path = combine_paths(
+            (!class_prefix.is_empty()).then_some(class_prefix.as_str()),
+            &path,
+        );
+        let mut parameters = path_parameters(&full_path);
+        normalize_parameters(&mut parameters);
+        let start = node.start_position();
+        let end = node.end_position();
+        routes.push(IndexedRoute {
+            framework: "spring".to_string(),
+            router_name: class_name,
+            router_prefix: class_prefix,
+            http_method,
+            path_template: full_path,
+            handler_name,
+            parameters,
+            request_content_type: None,
+            start_line: start.row + 1,
+            end_line: end.row + 1,
+        });
+    });
+    (routes, Vec::new())
+}
+
+/// Map a NestJS method decorator to `(http_method, path)`.
+fn nest_mapping(decorator: &str) -> Option<(String, String)> {
+    let method = match annotation_name(decorator) {
+        "Get" => "GET",
+        "Post" => "POST",
+        "Put" => "PUT",
+        "Delete" => "DELETE",
+        "Patch" => "PATCH",
+        "Options" => "OPTIONS",
+        "Head" => "HEAD",
+        "All" => "GET",
+        _ => return None,
+    };
+    let path = quoted_strings(decorator).into_iter().next().unwrap_or_default();
+    Some((method.to_string(), path))
+}
+
+/// NestJS (`@Controller('prefix')` + `@Get`/`@Post`/…) route extraction.
+fn extract_nestjs_routes(source: &str, root: Node<'_>) -> Vec<IndexedRoute> {
+    if !source.contains("@Controller") {
+        return Vec::new();
+    }
+    let mut classes: Vec<(usize, usize, String, String)> = Vec::new();
+    walk(root, &mut |node| {
+        if node.kind() != "class_declaration" {
+            return;
+        }
+        let annotations = leading_annotations(source, node);
+        if !annotations.iter().any(|a| annotation_name(a) == "Controller") {
+            return;
+        }
+        let name = node
+            .child_by_field_name("name")
+            .and_then(|n| text(source, n))
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default();
+        let prefix = annotations
+            .iter()
+            .find(|a| annotation_name(a) == "Controller")
+            .and_then(|a| quoted_strings(a).into_iter().next())
+            .unwrap_or_default();
+        classes.push((node.start_byte(), node.end_byte(), name, prefix));
+    });
+    if classes.is_empty() {
+        return Vec::new();
+    }
+
+    let mut routes = Vec::new();
+    walk(root, &mut |node| {
+        if node.kind() != "method_definition" {
+            return;
+        }
+        let annotations = leading_annotations(source, node);
+        let Some((http_method, path)) = annotations.iter().find_map(|a| nest_mapping(a)) else {
+            return;
+        };
+        let handler_name = node
+            .child_by_field_name("name")
+            .and_then(|n| text(source, n))
+            .map(|s| s.trim().to_string());
+        let (class_name, class_prefix) = enclosing_prefix(&classes, node.start_byte());
+        let full_path = combine_paths(
+            (!class_prefix.is_empty()).then_some(class_prefix.as_str()),
+            &path,
+        );
+        let mut parameters = path_parameters(&full_path);
+        normalize_parameters(&mut parameters);
+        let start = node.start_position();
+        let end = node.end_position();
+        routes.push(IndexedRoute {
+            framework: "nestjs".to_string(),
+            router_name: class_name,
+            router_prefix: class_prefix,
+            http_method,
+            path_template: full_path,
+            handler_name,
+            parameters,
+            request_content_type: None,
+            start_line: start.row + 1,
+            end_line: end.row + 1,
+        });
+    });
+    routes
 }
 
 fn go_handlers<'a>(source: &str, root: Node<'a>) -> BTreeMap<String, Node<'a>> {
@@ -9310,5 +9575,113 @@ app.include_router(router)
             .parameters
             .iter()
             .any(|value| value.name == "next" && value.location == "query"));
+    }
+
+    // ---- Stage 6: Spring Boot + NestJS ----
+
+    fn java_routes(source: &str) -> Vec<crate::IndexedRoute> {
+        let mut parser = Parser::new();
+        parser
+            .set_language(&tree_sitter_java::LANGUAGE.into())
+            .expect("java language");
+        let tree = parser.parse(source, None).expect("tree");
+        extract_routes("Java", "Controller.java", source, tree.root_node()).0
+    }
+
+    fn ts_routes(source: &str) -> Vec<crate::IndexedRoute> {
+        let mut parser = Parser::new();
+        parser
+            .set_language(&tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into())
+            .expect("ts language");
+        let tree = parser.parse(source, None).expect("tree");
+        extract_routes("TypeScript", "controller.ts", source, tree.root_node()).0
+    }
+
+    #[test]
+    fn spring_controller_combines_class_prefix_with_method_mappings() {
+        let source = r#"
+@RestController
+@RequestMapping("/api/users")
+public class UserController {
+    @GetMapping("/{id}")
+    public User get(@PathVariable Long id) { return null; }
+
+    @PostMapping
+    public void create() {}
+
+    @RequestMapping(value = "/search", method = RequestMethod.POST)
+    public void search() {}
+}
+"#;
+        let routes = java_routes(source);
+        let get = routes
+            .iter()
+            .find(|r| r.http_method == "GET")
+            .expect("GET route");
+        assert_eq!(get.framework, "spring");
+        assert_eq!(get.path_template, "/api/users/{id}");
+        assert_eq!(get.router_name, "UserController");
+        assert_eq!(get.handler_name.as_deref(), Some("get"));
+        assert!(get.parameters.iter().any(|p| p.name == "id" && p.location == "path"));
+
+        let create = routes.iter().find(|r| r.handler_name.as_deref() == Some("create")).expect("create");
+        assert_eq!(create.http_method, "POST");
+        assert_eq!(create.path_template, "/api/users");
+
+        let search = routes.iter().find(|r| r.handler_name.as_deref() == Some("search")).expect("search");
+        assert_eq!(search.http_method, "POST");
+        assert_eq!(search.path_template, "/api/users/search");
+    }
+
+    #[test]
+    fn spring_plain_class_without_controller_is_not_a_route() {
+        let source = r#"
+public class Helper {
+    public void refund(Long id) {}
+}
+"#;
+        assert!(java_routes(source).is_empty(), "a non-controller class yields no routes");
+    }
+
+    #[test]
+    fn nestjs_controller_combines_prefix_with_method_decorators() {
+        let source = r#"
+@Controller('users')
+export class UsersController {
+  @Get(':id')
+  findOne(@Param('id') id: string) { return id; }
+
+  @Post()
+  create() {}
+
+  @Delete(':id')
+  remove() {}
+}
+"#;
+        let routes = ts_routes(source);
+        let get = routes.iter().find(|r| r.http_method == "GET").expect("GET");
+        assert_eq!(get.framework, "nestjs");
+        assert_eq!(get.path_template, "/users/:id");
+        assert_eq!(get.router_name, "UsersController");
+        assert_eq!(get.handler_name.as_deref(), Some("findOne"));
+        assert!(get.parameters.iter().any(|p| p.name == "id" && p.location == "path"));
+
+        let create = routes.iter().find(|r| r.handler_name.as_deref() == Some("create")).expect("create");
+        assert_eq!(create.http_method, "POST");
+        assert_eq!(create.path_template, "/users");
+
+        let remove = routes.iter().find(|r| r.handler_name.as_deref() == Some("remove")).expect("remove");
+        assert_eq!(remove.http_method, "DELETE");
+        assert_eq!(remove.path_template, "/users/:id");
+    }
+
+    #[test]
+    fn nestjs_non_controller_class_is_not_a_route() {
+        let source = r#"
+export class PlainService {
+  doWork() { return 1; }
+}
+"#;
+        assert!(ts_routes(source).is_empty(), "a class without @Controller is not a route source");
     }
 }

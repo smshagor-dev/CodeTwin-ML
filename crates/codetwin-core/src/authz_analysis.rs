@@ -142,6 +142,9 @@ fn is_guard_decorator(name: &str) -> bool {
             | "denyall"
             | "authorize"
             | "authorized"
+            // NestJS (TypeScript) guard decorators.
+            | "useguards"
+            | "roles"
     )
 }
 
@@ -838,6 +841,27 @@ mod tests {
         let missing: Vec<_> = f.iter().filter(|x| x.finding_class == "missing_authorization").collect();
         assert_eq!(missing.len(), 1);
         assert_eq!(missing[0].sensitive_operation, "admin_access");
+    }
+
+    #[test]
+    fn nestjs_useguards_decorator_is_applied_enforcement() {
+        let ts = "class UsersController {\n  @Delete(':id')\n  @UseGuards(AuthGuard)\n  remove(id) {\n    deleteUser(id);\n  }\n}\n";
+        let f = analyze(&[file("c.ts", "TypeScript", ts)]);
+        assert!(
+            f.iter().all(|x| x.finding_class != "missing_authorization"),
+            "@UseGuards on the handler is applied enforcement"
+        );
+    }
+
+    #[test]
+    fn nestjs_sensitive_handler_without_a_guard_is_flagged() {
+        let ts = "class UsersController {\n  @Delete(':id')\n  remove(id) {\n    deleteUser(id);\n  }\n}\n";
+        let f = analyze(&[file("c.ts", "TypeScript", ts)]);
+        assert_eq!(
+            f.iter().filter(|x| x.finding_class == "missing_authorization").count(),
+            1,
+            "an unguarded account-modification handler is flagged"
+        );
     }
 
     #[test]
