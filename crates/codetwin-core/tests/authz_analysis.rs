@@ -91,6 +91,29 @@ fn real_scan_flags_idor_but_not_the_ownership_checked_handler() {
 }
 
 #[test]
+fn real_scan_respects_aspnet_authorize_attribute() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("AdminController.cs"),
+        "public class AdminController {\n  [HttpPost]\n  public void MakeAdmin(int id) {\n    grantAdmin(id);\n  }\n  [HttpPost]\n  [Authorize(Roles = \"Admin\")]\n  public void GrantRole(int id) {\n    setRole(id);\n  }\n}\n",
+    )
+    .unwrap();
+    let db = Database::open_in_memory().unwrap();
+    let run = ProjectIndexService::new(&db).index_project(dir.path()).unwrap();
+    let findings = authz_analysis::list_findings(db.connection(), &run.project_id, &run.run_id).unwrap();
+    let missing: Vec<_> = findings
+        .iter()
+        .filter(|f| f.finding_class == "missing_authorization")
+        .collect();
+    assert_eq!(missing.len(), 1, "only the un-[Authorize]d action is flagged");
+    assert_eq!(missing[0].function_name.as_deref(), Some("MakeAdmin"));
+    assert!(
+        !findings.iter().any(|f| f.function_name.as_deref() == Some("GrantRole") && f.finding_class == "missing_authorization"),
+        "[Authorize] on GrantRole is applied enforcement"
+    );
+}
+
+#[test]
 fn project_without_sensitive_handlers_records_a_clean_authz_run() {
     let dir = tempfile::tempdir().unwrap();
     fs::write(

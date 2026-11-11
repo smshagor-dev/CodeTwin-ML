@@ -203,7 +203,7 @@ struct Unit {
 fn lang_family(language: &str) -> &'static str {
     match language {
         "Python" => "python",
-        "JavaScript" | "TypeScript" | "Go" | "Java" => "brace",
+        "JavaScript" | "TypeScript" | "Go" | "Java" | "C#" => "brace",
         _ => "other",
     }
 }
@@ -267,7 +267,9 @@ fn python_units(lines: &[&str]) -> Vec<Unit> {
 /// matching, collecting annotation lines above (Java).
 fn brace_units(blanked: &str, lines: &[&str], language: &str) -> Vec<Unit> {
     let header_res: Vec<Regex> = match language {
-        "Java" => vec![Regex::new(
+        // C# method declarations look like Java's (access modifier + return type
+        // + name(params) {), so they share the header pattern.
+        "Java" | "C#" => vec![Regex::new(
             r"^\s*(?:public|protected|private)[\w\s<>\[\],.]*\s([A-Za-z_]\w*)\s*\([^;{}]*\)[^;{}]*\{",
         )
         .expect("java header")],
@@ -281,6 +283,8 @@ fn brace_units(blanked: &str, lines: &[&str], language: &str) -> Vec<Unit> {
         ],
     };
     let ann_re = Regex::new(r#"^\s*@\s*([\w.]+)(?:\s*\(\s*(?:value\s*=\s*)?['"]?([^'")]*)['"]?)?"#).expect("ann re");
+    // C# attributes: `[Authorize]`, `[Authorize(Roles = "Admin")]`, `[HttpGet]`.
+    let attr_re = Regex::new(r#"^\s*\[\s*([\w.]+)(?:\s*\(\s*['"]?([^'")]*)['"]?)?"#).expect("attr re");
     let line_starts = line_start_offsets(lines);
     let chars: Vec<char> = blanked.chars().collect();
     let mut units = Vec::new();
@@ -334,7 +338,7 @@ fn brace_units(blanked: &str, lines: &[&str], language: &str) -> Vec<Unit> {
                 j -= 1;
                 continue;
             }
-            if let Some(a) = ann_re.captures(prev) {
+            if let Some(a) = ann_re.captures(prev).or_else(|| attr_re.captures(prev)) {
                 let anno = a[1].to_string();
                 if let Some(path) = a.get(2).map(|m| m.as_str().to_string()).filter(|s| s.starts_with('/')) {
                     route_path = Some(path);
@@ -861,6 +865,27 @@ mod tests {
             f.iter().filter(|x| x.finding_class == "missing_authorization").count(),
             1,
             "an unguarded account-modification handler is flagged"
+        );
+    }
+
+    #[test]
+    fn aspnet_authorize_attribute_is_applied_enforcement() {
+        let cs = "public class AdminController {\n  [HttpPost]\n  [Authorize(Roles = \"Admin\")]\n  public void MakeAdmin(int id) {\n    grantAdmin(id);\n  }\n}\n";
+        let f = analyze(&[file("A.cs", "C#", cs)]);
+        assert!(
+            f.iter().all(|x| x.finding_class != "missing_authorization"),
+            "[Authorize] on the action is applied enforcement"
+        );
+    }
+
+    #[test]
+    fn aspnet_sensitive_action_without_authorize_is_flagged() {
+        let cs = "public class AdminController {\n  [HttpPost]\n  public void MakeAdmin(int id) {\n    grantAdmin(id);\n  }\n}\n";
+        let f = analyze(&[file("A.cs", "C#", cs)]);
+        assert_eq!(
+            f.iter().filter(|x| x.finding_class == "missing_authorization").count(),
+            1,
+            "an unguarded admin action is flagged"
         );
     }
 

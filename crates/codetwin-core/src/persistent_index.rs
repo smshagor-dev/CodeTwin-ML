@@ -2764,6 +2764,7 @@ fn analyze_and_persist_authz(
             "ts" | "mts" | "cts" | "tsx" => Some("TypeScript"),
             "go" => Some("Go"),
             "java" => Some("Java"),
+            "cs" => Some("C#"),
             _ => None,
         }
     };
@@ -3629,12 +3630,12 @@ mod tests {
     #[test]
     fn lexical_finding_in_unsupported_file_reaches_findings_db() {
         let repository = tempdir().expect("repository");
-        // Ruby has no native parser; the lexical pass flags the command sink.
+        // Perl has no native parser; the lexical pass flags the command sink.
         fs::write(
-            repository.path().join("runner.rb"),
-            "def run(cmd)\n  system(\"ls \" + cmd)\nend\n",
+            repository.path().join("runner.pl"),
+            "sub run {\n  system(\"ls \" . $cmd);\n}\n",
         )
-        .expect("rb");
+        .expect("pl");
         let database = Database::open_in_memory().expect("database");
         let summary = ProjectIndexService::new(&database)
             .index_project(repository.path())
@@ -3653,7 +3654,7 @@ mod tests {
             .expect("query findings");
         assert!(count >= 1, "lexical finding must reach the findings DB");
         assert_eq!(cwe, "CWE-78");
-        assert_eq!(path, "runner.rb");
+        assert_eq!(path, "runner.pl");
 
         // Low confidence marks it potential, not confirmed.
         let confidence: f64 = database
