@@ -36,6 +36,9 @@ pub const PHASE_SERVICE_FAILED: &str = "service_analysis_failed";
 /// completed. Mirrors the FFI/service markers; neither un-completes the scan.
 pub const PHASE_SECURITY: &str = "security_flow_analysis";
 pub const PHASE_SECURITY_FAILED: &str = "security_flow_analysis_failed";
+/// The optional authorization analysis stage, after the scan has completed.
+pub const PHASE_AUTHZ: &str = "authz_analysis";
+pub const PHASE_AUTHZ_FAILED: &str = "authz_analysis_failed";
 
 fn now_ms() -> i64 {
     SystemTime::now()

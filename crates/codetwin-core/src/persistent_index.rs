@@ -328,6 +328,17 @@ impl<'a> ProjectIndexService<'a> {
                         )
                     }
                 }
+                // Authorization analysis (Stage 5.7): same best-effort, additive,
+                // never-silent contract. Independent of the completed scan.
+                match record_authz_findings(conn, &project, &run_id, &result) {
+                    Ok(()) => phase!(crate::scan_progress::PHASE_AUTHZ, None),
+                    Err(error) => {
+                        phase!(
+                            crate::scan_progress::PHASE_AUTHZ_FAILED,
+                            Some(&error.to_string())
+                        )
+                    }
+                }
                 Ok(summary)
             }
             Err(error) => {
@@ -2701,6 +2712,236 @@ fn record_security_flows(
         );
     }
     outcome
+}
+
+fn record_authz_findings(
+    connection: &Connection,
+    project: &ProjectRecord,
+    run_id: &str,
+    result: &IndexResult,
+) -> Result<(), IndexServiceError> {
+    crate::authz_analysis::record_run(
+        connection,
+        &project.id,
+        run_id,
+        crate::authz_analysis::RUN_RUNNING,
+        0,
+        0,
+        0,
+        None,
+    )?;
+    let outcome = analyze_and_persist_authz(connection, project, run_id, result);
+    if let Err(error) = &outcome {
+        let _ = crate::authz_analysis::record_run(
+            connection,
+            &project.id,
+            run_id,
+            crate::authz_analysis::RUN_FAILED,
+            0,
+            0,
+            0,
+            Some(&error.to_string()),
+        );
+    }
+    outcome
+}
+
+fn analyze_and_persist_authz(
+    connection: &Connection,
+    project: &ProjectRecord,
+    run_id: &str,
+    result: &IndexResult,
+) -> Result<(), IndexServiceError> {
+    let root = Path::new(&project.root_path);
+    let lang_of = |p: &str| -> Option<&'static str> {
+        let ext = Path::new(p)
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(str::to_ascii_lowercase)?;
+        match ext.as_str() {
+            "py" => Some("Python"),
+            "js" | "mjs" | "cjs" | "jsx" => Some("JavaScript"),
+            "ts" | "mts" | "cts" | "tsx" => Some("TypeScript"),
+            "go" => Some("Go"),
+            "java" => Some("Java"),
+            _ => None,
+        }
+    };
+    let mut candidates: Vec<String> = Vec::new();
+    for indexed in &result.indexed_files {
+        if lang_of(&indexed.relative_path).is_some() {
+            candidates.push(indexed.relative_path.clone());
+        }
+    }
+    for path in &result.unchanged_files {
+        if lang_of(path).is_some() {
+            candidates.push(path.clone());
+        }
+    }
+    for entry in &result.inventoried_unparsed {
+        if lang_of(&entry.relative_path).is_some() {
+            candidates.push(entry.relative_path.clone());
+        }
+    }
+    if candidates.is_empty() {
+        return crate::authz_analysis::record_run(
+            connection,
+            &project.id,
+            run_id,
+            crate::authz_analysis::RUN_UNAVAILABLE,
+            0,
+            0,
+            0,
+            Some("no files in a language this analyzer supports (Python/JS/TS/Go/Java)"),
+        )
+        .map_err(Into::into);
+    }
+    let pinned = load_inventory_hashes(connection, &project.id, run_id)?;
+    let mut owned: Vec<(String, &'static str, String)> = Vec::new();
+    let mut skipped = 0u64;
+    for path in candidates {
+        let (Some(language), Some(pinned_hash)) = (lang_of(&path), pinned.get(&path)) else {
+            skipped += 1;
+            continue;
+        };
+        let Ok(bytes) = fs::read(root.join(&path)) else {
+            skipped += 1;
+            continue;
+        };
+        if &crate::collaboration::sha256_hex(&bytes) != pinned_hash {
+            skipped += 1;
+            continue;
+        }
+        let Ok(content) = String::from_utf8(bytes) else {
+            skipped += 1;
+            continue;
+        };
+        owned.push((path, language, content));
+    }
+    let files: Vec<crate::authz_analysis::SourceFile> = owned
+        .iter()
+        .map(|(path, language, content)| crate::authz_analysis::SourceFile {
+            relative_path: path,
+            language,
+            content,
+            content_hash: pinned.get(path).map(String::as_str).unwrap_or(""),
+        })
+        .collect();
+    let findings = crate::authz_analysis::analyze(&files);
+    let (state, reason) = if skipped > 0 {
+        (
+            crate::authz_analysis::RUN_PARTIAL,
+            Some(format!(
+                "{skipped} file(s) could not be validated against the pinned snapshot; excluded"
+            )),
+        )
+    } else {
+        (crate::authz_analysis::RUN_COMPLETED, None)
+    };
+    crate::authz_analysis::persist_with_record(
+        connection,
+        &project.id,
+        run_id,
+        &findings,
+        state,
+        owned.len() as u64,
+        skipped,
+        reason.as_deref(),
+    )?;
+    let path_to_file_id = file_ids_by_path(connection, &project.id)?;
+    write_authz_findings_to_store(connection, &project.id, run_id, &findings, &path_to_file_id)?;
+    Ok(())
+}
+
+/// Write authorization findings into the shared `findings` + `finding_evidence`
+/// tables (analyzer_key='authz'), anchored at the handler.
+fn write_authz_findings_to_store(
+    connection: &Connection,
+    project_id: &str,
+    run_id: &str,
+    findings: &[crate::authz_analysis::AuthzFinding],
+    path_to_file_id: &std::collections::BTreeMap<String, String>,
+) -> Result<(), IndexServiceError> {
+    use crate::identity::deterministic_id;
+    if findings.is_empty() {
+        return Ok(());
+    }
+    let tx = connection.unchecked_transaction()?;
+    for f in findings {
+        let fp = deterministic_id(
+            "authz-store-finding",
+            &[
+                project_id,
+                &f.relative_path,
+                &f.handler_line.unwrap_or(0).to_string(),
+                &f.finding_class,
+                &f.sensitive_operation,
+            ],
+        );
+        let finding_id = deterministic_id("security-finding-id", &[project_id, &fp]);
+        let line = f.handler_line.unwrap_or(0);
+        let file_id = path_to_file_id.get(&f.relative_path);
+        let title = match f.finding_class.as_str() {
+            "idor" => format!(
+                "IDOR: {}() exposes an object by a user-controlled id without an ownership check",
+                f.function_name.as_deref().unwrap_or("handler")
+            ),
+            _ => format!(
+                "Missing authorization: {} in {}()",
+                f.sensitive_operation,
+                f.function_name.as_deref().unwrap_or("handler")
+            ),
+        };
+        tx.execute(
+            "INSERT INTO findings( \
+               id, project_id, run_id, category, sub_category, severity, confidence, title, description, \
+               file_id, symbol_id, source_start_line, source_end_line, cwe, owasp, status, fingerprint, \
+               rule_version, first_seen, last_seen, analyzer_key, last_run_id, resolved_at \
+             ) VALUES (?1, ?2, ?3, 'security', ?4, 'high', 0.5, ?5, ?6, ?7, NULL, ?8, ?9, ?10, NULL, \
+                       'open', ?11, 'authz-1', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, 'authz', ?3, NULL) \
+             ON CONFLICT(project_id, fingerprint) DO UPDATE SET \
+               run_id = excluded.run_id, sub_category = excluded.sub_category, severity = excluded.severity, \
+               confidence = excluded.confidence, title = excluded.title, description = excluded.description, \
+               file_id = excluded.file_id, source_start_line = excluded.source_start_line, \
+               source_end_line = excluded.source_end_line, cwe = excluded.cwe, status = 'open', \
+               last_seen = CURRENT_TIMESTAMP, analyzer_key = excluded.analyzer_key, \
+               last_run_id = excluded.last_run_id, resolved_at = NULL",
+            params![
+                finding_id,
+                project_id,
+                run_id,
+                f.finding_class,
+                title,
+                f.evidence,
+                file_id,
+                line,
+                line,
+                f.cwe,
+                fp,
+            ],
+        )?;
+        tx.execute("DELETE FROM finding_evidence WHERE finding_id = ?1", [&finding_id])?;
+        let ev_id = deterministic_id("authz-evidence", &[&finding_id, &f.relative_path]);
+        let meta = serde_json::json!({
+            "analyzer": "authz",
+            "finding_class": f.finding_class,
+            "guard_state": f.guard_state,
+            "confidence_rung": f.confidence_rung,
+            "confidence_label": "potential",
+            "sensitive_operation": f.sensitive_operation,
+            "route_template": f.route_template,
+            "guards": f.guards_json,
+        })
+        .to_string();
+        tx.execute(
+            "INSERT INTO finding_evidence( \
+               id, finding_id, evidence_type, uri, line_start, line_end, summary, metadata_json \
+             ) VALUES (?1, ?2, 'source', ?3, ?4, ?5, ?6, ?7)",
+            params![ev_id, finding_id, f.relative_path, line, line, f.evidence, meta],
+        )?;
+    }
+    tx.commit()?;
+    Ok(())
 }
 
 fn analyze_and_persist_security(
