@@ -316,10 +316,16 @@ pub fn latest_run_id(
     connection: &Connection,
     project_id: &str,
 ) -> Result<Option<String>, rusqlite::Error> {
+    // `created_at` is `datetime('now')` (second granularity), so two scans in the
+    // same second tie. The tiebreak MUST be monotonic with insertion order, or
+    // "latest" can resolve to an older run: `run_id` is a content/hash id (not
+    // time-ordered), so it is wrong here. `rowid` increases with every insert and
+    // a later run's ledger rows are all inserted after an earlier run's, so
+    // `rowid DESC` deterministically returns the most-recently-written run.
     connection
         .query_row(
             "SELECT run_id FROM source_line_ledger_file WHERE project_id = ?1 \
-             ORDER BY created_at DESC, run_id DESC LIMIT 1",
+             ORDER BY created_at DESC, rowid DESC LIMIT 1",
             params![project_id],
             |row| row.get::<_, String>(0),
         )
@@ -399,6 +405,38 @@ mod tests {
         assert_eq!(coverage.blank_lines, scan.ledger.blank as u64);
         assert_eq!(coverage.comment_lines, scan.ledger.comment as u64);
         assert_eq!(coverage.analyzed_lines, scan.ledger.lexically_analyzed as u64);
+    }
+
+    #[test]
+    fn latest_run_id_breaks_created_at_ties_by_insertion_order_not_hash() {
+        // Two runs with an IDENTICAL created_at (datetime('now') is second-grained,
+        // so rapid rescans collide). The later run is inserted with a
+        // lexicographically-SMALLER run_id, so the old `run_id DESC` tiebreak would
+        // wrongly return the earlier run. `latest_run_id` must return the
+        // most-recently-WRITTEN run (monotonic rowid), i.e. the later insert.
+        let db = Database::open_in_memory().expect("db");
+        let conn = db.connection();
+        conn.execute_batch(
+            "INSERT INTO projects(id,root_path,display_name) VALUES ('p','/p','p');",
+        )
+        .unwrap();
+        let insert = |run: &str| {
+            conn.execute(
+                "INSERT INTO source_line_ledger_file(id,project_id,run_id,file_id,relative_path,content_hash,language,analysis_tier,total_lines,accounted_lines,analyzed_lines,blocked_lines,created_at) \
+                 VALUES (?1,'p',?2,'f','a.py','h','Python','native',1,1,1,0,'2026-01-01T00:00:00Z')",
+                params![format!("lf_{run}"), run],
+            )
+            .unwrap();
+        };
+        // Insert the EARLIER run with the GREATER run_id, then the LATER run with
+        // the SMALLER run_id — same created_at for both.
+        insert("zzz_earlier");
+        insert("aaa_later");
+        assert_eq!(
+            latest_run_id(conn, "p").unwrap().as_deref(),
+            Some("aaa_later"),
+            "latest must be the most-recently-written run, not the hash-greater one"
+        );
     }
 
     #[test]

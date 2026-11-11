@@ -655,7 +655,7 @@ pub fn list_graph_runs(
             (SELECT COUNT(*) FROM security_flows e WHERE e.project_id = ?1 AND e.run_id = r.run_id), \
             (SELECT COUNT(*) FROM authz_findings e WHERE e.project_id = ?1 AND e.run_id = r.run_id) \
          FROM runs r LEFT JOIN analysis_runs ar ON ar.id = r.run_id \
-         ORDER BY ar.started_at DESC, r.run_id DESC",
+         ORDER BY ar.started_at DESC, ar.rowid DESC, r.run_id DESC",
     )?;
     let rows = stmt.query_map(params![project_id], |r| {
         Ok(GraphRun {

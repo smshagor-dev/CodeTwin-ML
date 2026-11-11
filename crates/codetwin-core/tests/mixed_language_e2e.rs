@@ -269,6 +269,9 @@ fn fixed_vulnerabilities_do_not_remain_open_after_rescan() {
     );
     let b = svc.index_project(root).unwrap();
     assert_ne!(a.run_id, b.run_id);
+    // B's graph is read via the DEFAULT (latest-run) resolution — exactly what a
+    // user sees after a fix+rescan — so this also guards `latest_run_id` picking
+    // the most-recently-written run when two scans share a created_at second.
     let g_b = build_graph(db.connection(), &b.project_id, &GraphQuery::default()).unwrap();
 
     // B is clean: the fixed taint flow is not a live edge, the fixed route is not flagged.
