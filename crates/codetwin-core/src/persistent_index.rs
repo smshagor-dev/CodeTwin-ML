@@ -288,14 +288,14 @@ impl<'a> ProjectIndexService<'a> {
                     let _ = mark_run_failed(conn, &run_id, started.elapsed().as_millis());
                     return Err(error);
                 }
-                finalize_run_completed(conn, &run_id, started.elapsed().as_millis())?;
-                phase!(crate::scan_progress::PHASE_COMPLETED, None);
-                // Cross-language / FFI edges are additive observability computed
-                // against this run's snapshot. Best-effort: a failure here never
-                // un-completes an already-finished scan — but it is never silent.
-                // The outcome is recorded durably in `ffi_analysis_runs`; here we
-                // also mark it in the scan-progress stream so a failure is
-                // observable even if its own execution record could not be written.
+                // Additive cross-boundary observability (FFI / service / security
+                // flows / authorization) runs BEFORE the run is finalized as
+                // completed, so `run_completed` is the true terminal event of the
+                // progress stream (a `latest()` poll sees completion, not a trailing
+                // analysis phase). Each stage is best-effort: its failure is recorded
+                // (a `*_failed` phase + its own durable run record) but never
+                // propagates, so the scan still finalizes as completed below.
+                // Cross-language / FFI edges are computed against this run's snapshot.
                 match record_cross_language_edges(conn, &project, &run_id, &result) {
                     Ok(()) => phase!(crate::scan_progress::PHASE_FFI, None),
                     Err(error) => {
@@ -339,6 +339,10 @@ impl<'a> ProjectIndexService<'a> {
                         )
                     }
                 }
+                // All additive analysis attempted; finalize completion LAST so
+                // `run_completed` is the terminal progress event for this run.
+                finalize_run_completed(conn, &run_id, started.elapsed().as_millis())?;
+                phase!(crate::scan_progress::PHASE_COMPLETED, None);
                 Ok(summary)
             }
             Err(error) => {
@@ -786,6 +790,27 @@ fn record_coverage_ledger(
             analyzer_version: source_indexer::INDEXER_VERSION.to_string(),
         };
         crate::line_ledger::record_file_ledger(connection, &context, &ledger)?;
+
+        // A language the registry still classifies at the lexical security tier is
+        // parsed natively for symbols/routes but has NO native security analyzer
+        // (e.g. Ruby, C#, Swift). It still gets the lexical security probes so a
+        // command-injection or similar lead is not silently missed just because
+        // the file now parses. Native-tier languages (handled by the taint / FFI
+        // analyzers) are intentionally not re-probed here.
+        if detection.tier == crate::language_registry::AnalysisTier::Lexical {
+            let scan = crate::lexical_scan::scan_lexical(&source, &detection);
+            if !scan.findings.is_empty() {
+                crate::lexical_findings::persist_lexical_findings(
+                    connection,
+                    &project.id,
+                    run_id,
+                    None,
+                    &indexed.relative_path,
+                    &indexed.content_hash,
+                    &scan.findings,
+                )?;
+            }
+        }
     }
 
     // Files with no native parser: inspect with the lexical fallback.
