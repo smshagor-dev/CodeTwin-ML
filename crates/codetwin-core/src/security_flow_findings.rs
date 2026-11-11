@@ -12,10 +12,16 @@
 //! full `path_json`, with a stable fingerprint so rescans update rather than
 //! duplicate.
 //!
-//! Limitation (shared with `lexical_findings`): a finding is upserted only while
-//! the flow is still present; a flow that disappears on a later scan (e.g. the
-//! code was fixed) is not auto-closed here — closure is the verification
-//! pipeline's responsibility.
+//! Lifecycle: `persist_flow_findings` upserts the flows still present. Closure of
+//! a flow that disappeared (e.g. the code was fixed) is a SEPARATE, explicit step
+//! — [`reconcile_resolved_flow_findings`] — that the pipeline runs ONLY after a
+//! fully-complete security-flow scan (every candidate file validated, none
+//! skipped). It transitions a no-longer-observed finding from `open` to
+//! `resolved` and records `resolved_at`/`last_run_id`, but NEVER touches a
+//! finding in any non-`open` (manual review) state and NEVER deletes the finding
+//! or its evidence — historical evidence is preserved. Running it only on a
+//! complete scan is the failure/partial-scan safety guard: on a partial scan an
+//! absent flow may be merely unanalyzed, not fixed, so nothing is closed.
 
 use crate::identity::deterministic_id;
 use crate::security_flow::{SecurityFlow, RUNG_VERIFIED_DATAFLOW};
@@ -204,6 +210,68 @@ pub fn persist_flow_findings(
     Ok(written)
 }
 
+/// Close security-flow findings whose flow is no longer reported (the code was
+/// fixed): transition them from `open` to `resolved`, stamping `resolved_at` and
+/// `last_run_id`. `flows` is the SAME flow set just persisted for this run; the
+/// still-reportable (rung-4, unsanitized) flows define what stays open.
+///
+/// Safety — the caller must invoke this ONLY after a fully-complete security-flow
+/// scan (no skipped files); on a partial scan an absent flow may be unanalyzed,
+/// not fixed. This function additionally:
+///   * only ever touches rows in `status = 'open'`, so a MANUAL review state
+///     (`false_positive`, `accepted_risk`, `triaged`, … anything not `open`) is
+///     preserved verbatim;
+///   * only updates `status`/`resolved_at`/`last_run_id` — the finding row and
+///     all of its `finding_evidence` (historical source→sink evidence) are left
+///     intact;
+///   * is scoped to `analyzer_key = 'security_flow'`, so other analyzers'
+///     findings are never affected.
+///
+/// Returns the number of findings resolved.
+pub fn reconcile_resolved_flow_findings(
+    connection: &Connection,
+    project_id: &str,
+    run_id: &str,
+    flows: &[SecurityFlow],
+) -> Result<usize, rusqlite::Error> {
+    // Fingerprints this scan STILL reports (rung-4, unsanitized) — exactly the
+    // set `persist_flow_findings` (re)opened. Everything else that is currently
+    // open for this analyzer has disappeared and is a fix to close.
+    let current: std::collections::BTreeSet<String> = flows
+        .iter()
+        .filter(|f| is_reportable(f))
+        .map(|f| fingerprint(project_id, f))
+        .collect();
+
+    // Load the open security-flow findings and diff in Rust (clear and
+    // placeholder-safe for any set size, including empty — all-fixed).
+    let open: Vec<(String, String)> = {
+        let mut stmt = connection.prepare(
+            "SELECT id, fingerprint FROM findings \
+             WHERE project_id = ?1 AND analyzer_key = ?2 AND status = 'open'",
+        )?;
+        let rows = stmt.query_map(params![project_id, FLOW_ANALYZER_KEY], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+        })?;
+        rows.collect::<Result<Vec<_>, _>>()?
+    };
+
+    let transaction = connection.unchecked_transaction()?;
+    let mut resolved = 0usize;
+    for (id, fp) in open {
+        if !current.contains(&fp) {
+            resolved += transaction.execute(
+                "UPDATE findings SET status = 'resolved', resolved_at = CURRENT_TIMESTAMP, \
+                   last_run_id = ?1 \
+                 WHERE id = ?2 AND analyzer_key = ?3 AND status = 'open'",
+                params![run_id, id, FLOW_ANALYZER_KEY],
+            )?;
+        }
+    }
+    transaction.commit()?;
+    Ok(resolved)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -238,6 +306,10 @@ mod tests {
                 "INSERT INTO projects(id,root_path,display_name) VALUES ('p','/p','p');
                  INSERT INTO analysis_runs(id,project_id,status,analyzer_version,run_kind) \
                    VALUES ('r','p','completed','v','source_index');
+                 INSERT INTO analysis_runs(id,project_id,status,analyzer_version,run_kind) \
+                   VALUES ('rA','p','completed','v','source_index');
+                 INSERT INTO analysis_runs(id,project_id,status,analyzer_version,run_kind) \
+                   VALUES ('rB','p','completed','v','source_index');
                  INSERT INTO files(id,project_id,relative_path,content_hash,byte_size) \
                    VALUES ('file-lib','p','lib.py','h',10);",
             )
@@ -308,5 +380,112 @@ mod tests {
         let n = persist_flow_findings(db.connection(), "p", "r", &[flow(3, false, None)], &BTreeMap::new())
             .unwrap();
         assert_eq!(n, 0);
+    }
+
+    fn flow_at(sink_line: i64) -> SecurityFlow {
+        let mut f = flow(RUNG_VERIFIED_DATAFLOW, false, Some("CWE-78"));
+        f.sink_line = Some(sink_line);
+        f
+    }
+
+    fn status_of(db: &crate::db::Database, fp: &str) -> (String, Option<String>) {
+        db.connection()
+            .query_row(
+                "SELECT status, resolved_at FROM findings WHERE project_id='p' AND fingerprint=?1",
+                [fp],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap()
+    }
+
+    #[test]
+    fn reconcile_resolves_only_disappeared_flow_findings() {
+        let db = setup();
+        let mut map = BTreeMap::new();
+        map.insert("lib.py".to_string(), "file-lib".to_string());
+        let a = flow_at(3);
+        let b = flow_at(9);
+        let fa = fingerprint("p", &a);
+        let fb = fingerprint("p", &b);
+        // Scan A: both vulnerabilities present → two open findings.
+        persist_flow_findings(db.connection(), "p", "rA", &[a.clone(), b.clone()], &map).unwrap();
+        assert_eq!(status_of(&db, &fa).0, "open");
+        assert_eq!(status_of(&db, &fb).0, "open");
+
+        // Scan B: only A is still reported (B was fixed). Reconcile closes B, keeps A.
+        persist_flow_findings(db.connection(), "p", "rB", std::slice::from_ref(&a), &map).unwrap();
+        let resolved =
+            reconcile_resolved_flow_findings(db.connection(), "p", "rB", std::slice::from_ref(&a)).unwrap();
+        assert_eq!(resolved, 1, "exactly the disappeared finding is resolved");
+        assert_eq!(status_of(&db, &fa).0, "open", "still-present vuln stays open");
+        let (status_b, resolved_at_b) = status_of(&db, &fb);
+        assert_eq!(status_b, "resolved", "fixed vuln is closed");
+        assert!(resolved_at_b.is_some(), "resolved_at is stamped");
+    }
+
+    #[test]
+    fn reconcile_closes_a_flow_that_became_sanitized() {
+        // A fix via an applicable sanitizer makes the flow no longer reportable;
+        // the open finding must close just as if the flow had vanished.
+        let db = setup();
+        let mut map = BTreeMap::new();
+        map.insert("lib.py".to_string(), "file-lib".to_string());
+        let vuln = flow_at(3);
+        let fp = fingerprint("p", &vuln);
+        persist_flow_findings(db.connection(), "p", "rA", std::slice::from_ref(&vuln), &map).unwrap();
+        assert_eq!(status_of(&db, &fp).0, "open");
+        let sanitized = flow(RUNG_VERIFIED_DATAFLOW, true, Some("CWE-78")); // same fingerprint, sanitized
+        let resolved =
+            reconcile_resolved_flow_findings(db.connection(), "p", "rB", std::slice::from_ref(&sanitized)).unwrap();
+        assert_eq!(resolved, 1);
+        assert_eq!(status_of(&db, &fp).0, "resolved");
+    }
+
+    #[test]
+    fn reconcile_preserves_manual_review_states() {
+        let db = setup();
+        let mut map = BTreeMap::new();
+        map.insert("lib.py".to_string(), "file-lib".to_string());
+        let vuln = flow_at(3);
+        let fp = fingerprint("p", &vuln);
+        persist_flow_findings(db.connection(), "p", "rA", &[vuln], &map).unwrap();
+        // A human triages this finding as a false positive.
+        db.connection()
+            .execute(
+                "UPDATE findings SET status='false_positive' WHERE project_id='p' AND fingerprint=?1",
+                [&fp],
+            )
+            .unwrap();
+        // The flow is now gone, but a non-open (manual) state must NOT be touched.
+        let resolved = reconcile_resolved_flow_findings(db.connection(), "p", "rB", &[]).unwrap();
+        assert_eq!(resolved, 0, "a manually-reviewed finding is never auto-resolved");
+        assert_eq!(status_of(&db, &fp).0, "false_positive", "manual state preserved");
+    }
+
+    #[test]
+    fn reconcile_preserves_historical_evidence() {
+        let db = setup();
+        let mut map = BTreeMap::new();
+        map.insert("lib.py".to_string(), "file-lib".to_string());
+        let vuln = flow_at(3);
+        persist_flow_findings(db.connection(), "p", "rA", &[vuln], &map).unwrap();
+        let before: i64 = db
+            .connection()
+            .query_row("SELECT COUNT(*) FROM finding_evidence", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(before, 2, "source + sink evidence");
+        reconcile_resolved_flow_findings(db.connection(), "p", "rB", &[]).unwrap();
+        let after: i64 = db
+            .connection()
+            .query_row("SELECT COUNT(*) FROM finding_evidence", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(after, 2, "resolving a finding never deletes its historical evidence");
+    }
+
+    #[test]
+    fn reconcile_with_no_findings_is_a_noop() {
+        let db = setup();
+        let resolved = reconcile_resolved_flow_findings(db.connection(), "p", "rB", &[]).unwrap();
+        assert_eq!(resolved, 0);
     }
 }

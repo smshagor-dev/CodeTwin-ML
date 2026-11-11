@@ -3118,6 +3118,21 @@ fn analyze_and_persist_security(
         &flows,
         &path_to_file_id,
     )?;
+    // Finding lifecycle (closure): only after a COMPLETE scan — every candidate
+    // file validated against the pinned snapshot, none skipped — resolve the
+    // security-flow findings whose flow is gone (the code was fixed), so the
+    // shared findings list stops reporting a fixed vulnerability as open. On a
+    // PARTIAL/failed scan an absent flow may be merely unanalyzed, not fixed, so
+    // closure is skipped. Manual review states and historical evidence are
+    // preserved by `reconcile_resolved_flow_findings` itself.
+    if state == crate::security_flow::RUN_COMPLETED {
+        crate::security_flow_findings::reconcile_resolved_flow_findings(
+            connection,
+            &project.id,
+            run_id,
+            &flows,
+        )?;
+    }
     Ok(())
 }
 
