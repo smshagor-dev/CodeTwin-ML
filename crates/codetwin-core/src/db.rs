@@ -187,6 +187,9 @@ impl Database {
         let path = path.as_ref();
         let existed = path.metadata().is_ok_and(|m| m.len() > 0);
         let connection = Connection::open(path)?;
+        // Use disk-backed SQLite TEMP storage for bounded-memory graph analysis.
+        // Configure before creating temporary tables or starting transactions.
+        connection.pragma_update(None, "temp_store", "FILE")?;
         connection.busy_timeout(std::time::Duration::from_secs(5))?;
         connection.set_prepared_statement_cache_capacity(STATEMENT_CACHE_CAPACITY);
         connection.pragma_update(None, "journal_mode", "WAL")?;
@@ -289,6 +292,7 @@ impl Database {
     pub(crate) fn open_native_worker(path: impl AsRef<Path>) -> Result<Self, DatabaseError> {
         let connection =
             Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        connection.pragma_update(None, "temp_store", "FILE")?;
         // Passive specialists may persist independent analyzer results at the
         // same time. On Windows, short-lived SQLite WAL write contention can
         // exceed the generic five-second timeout. Wait for the active writer
@@ -307,6 +311,7 @@ impl Database {
 
     pub fn open_in_memory() -> Result<Self, DatabaseError> {
         let connection = Connection::open_in_memory()?;
+        connection.pragma_update(None, "temp_store", "FILE")?;
         connection.set_prepared_statement_cache_capacity(STATEMENT_CACHE_CAPACITY);
         connection.pragma_update(None, "foreign_keys", "ON")?;
         let database = Self { connection };
