@@ -954,6 +954,51 @@ mod tests {
     }
 
     #[test]
+    fn incremental_streaming_preserves_import_resolution_and_removes_deleted_files() {
+        let dir = tempdir().expect("fixture");
+        fs::create_dir_all(dir.path().join("src")).expect("src");
+        fs::write(dir.path().join("src/main.ts"),
+            "import { util } from './util';\nexport const value = util();")
+            .expect("entry");
+        fs::write(dir.path().join("src/util.ts"),
+            "export function util() { return 42; }")
+            .expect("module");
+        let database = Database::open_in_memory().expect("database");
+        let service = ProjectIndexService::new(&database);
+        let cancelled = AtomicBool::new(false);
+        let first = index_streamed(&service, dir.path(), &cancelled, false, &|_| {})
+            .expect("first");
+        assert_eq!(first.delta.files_scanned, 2);
+        let resolved: i64 = database.connection().query_row(
+            "SELECT COUNT(*) FROM import_references
+             WHERE project_id=?1 AND resolution_state='resolved_local'",
+            [&first.project_id], |row| row.get(0),
+        ).expect("resolved");
+        assert!(resolved >= 1, "cross-file imports must survive paging");
+        let edges: i64 = database.connection().query_row(
+            "SELECT COUNT(*) FROM graph_edges
+             WHERE project_id=?1 AND relationship='FILE_IMPORTS_FILE' AND is_active=1",
+            [&first.project_id], |row| row.get(0),
+        ).expect("edges");
+        assert!(edges >= 1, "graph edges must remain verifiable");
+
+        let second = index_streamed(&service, dir.path(), &cancelled, false, &|_| {})
+            .expect("incremental");
+        assert_eq!(second.delta.files_unchanged, 2);
+        assert_eq!(second.delta.files_added, 0);
+
+        fs::remove_file(dir.path().join("src/util.ts")).expect("remove");
+        let third = index_streamed(&service, dir.path(), &cancelled, false, &|_| {})
+            .expect("deleted");
+        assert_eq!(third.delta.files_deleted, 1);
+        let active: i64 = database.connection().query_row(
+            "SELECT COUNT(*) FROM files WHERE project_id=?1 AND is_active=1",
+            [&third.project_id], |row| row.get(0),
+        ).expect("active");
+        assert_eq!(active, 1);
+    }
+
+    #[test]
     fn staged_hash_mismatch_reparses_instead_of_reusing_content() {
         let dir = tempdir().expect("fixture");
         fs::write(dir.path().join("source.js"), "export const a = 1;").expect("source");
