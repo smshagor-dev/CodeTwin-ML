@@ -115,6 +115,9 @@ export type DeepScanStatus = {
   security_run_id: string | null;
   secret_run_id: string | null;
   secret_coverage_complete: boolean | null;
+  quality_run_id: string | null;
+  quality_complete: boolean | null;
+  quality_note: string | null;
   message: string | null;
 };
 
