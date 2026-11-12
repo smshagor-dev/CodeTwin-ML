@@ -1,3 +1,7 @@
+// Release builds are a GUI app: do not allocate a console window on Windows.
+// (Debug builds keep the console so dev logs/stdout remain visible.)
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod adversarial_commands;
 mod autonomous_commands;
 mod benchmark_commands;
