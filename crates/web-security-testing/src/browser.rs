@@ -725,7 +725,9 @@ pub fn explore(
                                 .cloned()
                                 .collect();
                             reply = json!({"type":"response","id":value["id"],"allowed":true,"status":response.status,"headers":headers,"content_type":response.content_type,"response_sha256":hash(&response.body),"body_base64":base64(&response.body)});
-                            // Preserve exact URLs only in the in-memory contract input, never persistence.
+                            // Exact URLs remain ephemeral by default. Only a
+                            // redaction-stable, query-free anonymous GET subset
+                            // can cross an explicit owner-opted durable handoff.
                             if report.seeds.len() < 500 {
                                 report.seeds.push(SourceEndpointSeed {
                                     method: method.into(),
