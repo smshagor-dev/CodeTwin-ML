@@ -395,6 +395,55 @@ mod tests {
     }
 
     #[test]
+    fn supervised_browser_handoff_filters_post_queries_private_ids_and_foreign_origins() {
+        let db=Database::open_in_memory().unwrap();
+        codetwin_core::autonomous_store::AutonomousStore(&db)
+            .create("p22-anonymous", "http://127.0.0.1:8057", 1).unwrap();
+        let config=ScanConfig {
+            scope:ScopeConfig {
+                target_url:"http://127.0.0.1:8057/".into(),
+                allowed_hostnames:vec!["127.0.0.1".into()],
+                allowed_subdomains:vec![],allowed_paths:vec!["/".into()],
+                excluded_paths:vec![],max_crawl_depth:2,max_requests:20,
+                concurrency:1,timeout_ms:2000,response_limit_bytes:128_000,
+                redirect_limit:1,retry_limit:0,active_testing:false,
+                allow_non_idempotent_methods:false,allow_private_networks:true,
+                enable_timing_probes:false,authorization_confirmed:true,
+            },
+            checks:CheckConfig::default(),
+        };
+        let seed=|method:&str,url:&str| SourceEndpointSeed {
+            method:method.into(),url:url.into(),discovery_url:None,
+            parameter_names:vec![],parameter_locations:Default::default(),
+            content_type:Some("text/html".into()),
+            source_label:"browser_observed".into(),
+        };
+        let result=start_browser_http_handoff(
+            &db,"p22-anonymous",&config,None,&[
+                seed("GET","http://127.0.0.1:8057/catalog"),
+                seed("POST","http://127.0.0.1:8057/refund"),
+                seed("GET","http://127.0.0.1:8057/users/alice"),
+                seed("GET","http://127.0.0.1:8057/catalog?access_token=secret"),
+                seed("GET","https://foreign.test/catalog"),
+            ],false
+        ).unwrap();
+        assert_eq!(result.queued,2); // root and approved browser catalog
+        assert_eq!(result.browser_accepted,1);
+        assert_eq!(result.browser_rejected,4);
+        assert_eq!(result.omitted_links,4);
+        assert!(!result.coverage_complete());
+        let rows: String=db.connection().query_row(
+            "SELECT group_concat(url,'|') FROM web_discovery_items WHERE scan_id=?1",
+            [&result.scan_id],|row|row.get(0)
+        ).unwrap();
+        assert!(rows.contains("/catalog"));
+        assert!(!rows.contains("alice"));
+        assert!(!rows.contains("secret"));
+        assert!(!rows.contains("foreign.test"));
+        assert!(!rows.contains("refund"));
+    }
+
+    #[test]
     fn real_loopback_http_resumes_after_budget_pause_and_preserves_receipts() {
         let site=LocalSite::start();
         let temp=tempfile::tempdir().unwrap();
