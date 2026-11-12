@@ -31,6 +31,13 @@ fn strict_scope(config: &ScanConfig) -> Result<ScopePolicy,String> {
     {
         return Err("resumable discovery currently requires one exact target hostname".into());
     }
+    if policy.target().query_pairs().any(|(name,_)| matches!(
+        name.to_ascii_lowercase().as_str(),
+        "token"|"access_token"|"api_key"|"apikey"|"password"|"secret"
+            |"session"|"authorization"|"auth"
+    )) {
+        return Err("target URL contains a sensitive query parameter".into());
+    }
     if potentially_mutating_navigation(policy.target()) {
         return Err("the starting URL resembles a state-changing navigation".into());
     }
@@ -145,6 +152,10 @@ fn run_worker(database_path: &PathBuf, id: &str) -> Result<(),String> {
     loop {
         let status=job.get(id)?;
         if status.status!="running" { return Ok(()); }
+        if status.queued==0 && status.leased==0 {
+            job.finalize_if_drained(id)?;
+            return Ok(());
+        }
         if requester.budget().used()>=max_requests {
             job.pause(id,"Per-run HTTP request budget reached; remaining URLs retained for explicit resume")?;
             return Ok(());
@@ -156,8 +167,9 @@ fn run_worker(database_path: &PathBuf, id: &str) -> Result<(),String> {
                 job.finalize_if_drained(id)?;
                 return Ok(());
             }
-            // A retry may have a short backoff. Do not spin; another worker
-            // could also still be finishing an in-flight leased request.
+            // Reclaim a dead worker's expired lease without allowing its stale
+            // result to commit. Live, bounded requests keep their own lease.
+            if current.leased>0 { job.release_expired(id)?; }
             std::thread::sleep(Duration::from_millis(900));
             continue;
         };
@@ -192,6 +204,11 @@ fn run_worker(database_path: &PathBuf, id: &str) -> Result<(),String> {
                     // External origins and excluded paths are NOT queued.
                     let Ok(candidate)=policy.normalize_and_assert(candidate.as_str()) else { continue };
                     if candidate.origin()!=policy.target().origin() { continue; }
+                    if candidate.query_pairs().any(|(name,_)| matches!(
+                        name.to_ascii_lowercase().as_str(),
+                        "token"|"access_token"|"api_key"|"apikey"|"password"|"secret"
+                            |"session"|"authorization"|"auth"
+                    )) { continue; }
                     let next_depth=lease.depth.saturating_add(1);
                     approved.push(WebDiscoveryLink {
                         url:candidate.to_string(),depth:next_depth,
@@ -208,7 +225,11 @@ fn run_worker(database_path: &PathBuf, id: &str) -> Result<(),String> {
                     parameter_locations:Default::default(),
                     response_header_names:response.headers.iter().map(|(name,_)|name.to_ascii_lowercase()).collect(),
                     cookie_names:Vec::new(),content_type,
-                    status_code:Some(status_code),redirect_to:response.location.clone(),
+                    status_code:Some(status_code),
+                    redirect_to:response.location.as_ref()
+                        .and_then(|location| url.join(location).ok())
+                        .filter(|next| next.origin()==policy.target().origin())
+                        .map(|next| next.to_string()),
                 }).map_err(|e|e.to_string())?;
                 job.acknowledge(&lease,&worker,WebDiscoveryReceipt {
                     status_code:Some(status_code),response_bytes:bytes,
