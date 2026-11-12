@@ -213,11 +213,12 @@ impl<'a> WebDiscoveryQueue<'a> {
                 next_attempt_ms=?4,response_status=?5,response_bytes=?6,truncated=?7,
                 last_error=?8,updated_at=CURRENT_TIMESTAMP
              WHERE id=?1 AND scan_id=?2 AND status='leased' AND lease_owner=?9
+               AND lease_until_ms>=?10
                AND EXISTS(SELECT 1 FROM web_discovery_runs
                           WHERE scan_id=?2 AND status IN ('running','paused'))",
             params![lease.id,lease.scan_id,next_status,retry_at,receipt.status_code,
                 i64::try_from(receipt.response_bytes).unwrap_or(i64::MAX),
-                i64::from(receipt.truncated),error_message,worker]
+                i64::from(receipt.truncated),error_message,worker,now_ms()]
         ).map_err(err)?;
         if changed != 1 { return Err("lease expired, cancelled or owned by another worker".into()); }
         if next_status == "completed" {
