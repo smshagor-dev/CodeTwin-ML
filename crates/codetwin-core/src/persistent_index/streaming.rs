@@ -317,6 +317,148 @@ fn resolve_imports_paged(
     Ok(())
 }
 
+/// Resolve imported route handlers in small route pages. Only the imports
+/// referenced by each source route are loaded, never an entire project's
+/// controller/import inventory.
+fn resolve_route_handlers_paged(
+    connection: &Connection,
+    project_id: &str,
+    cancelled: &AtomicBool,
+) -> Result<(), IndexServiceError> {
+    cached_execute(connection,
+        "UPDATE source_routes SET
+            handler_file_id=CASE WHEN symbol_id IS NOT NULL THEN file_id ELSE NULL END,
+            handler_symbol_id=symbol_id,
+            parameter_names_json=declared_parameter_names_json,
+            parameter_locations_json=declared_parameter_locations_json,
+            request_content_type=declared_request_content_type,
+            updated_at=CURRENT_TIMESTAMP
+         WHERE project_id=?1 AND is_active=1",
+        [project_id],
+    )?;
+    let mut cursor: Option<String> = None;
+    loop {
+        if cancelled.load(Ordering::SeqCst) {
+            return Err(IndexServiceError::Index(source_indexer::IndexError::Cancelled));
+        }
+        let routes: Vec<(String, String, String, String, String, Option<String>)> = {
+            let mut statement = connection.prepare(
+                "SELECT id, file_id, handler_name, framework,
+                        parameter_locations_json, request_content_type
+                 FROM source_routes
+                 WHERE project_id=?1 AND is_active=1 AND handler_name IS NOT NULL
+                   AND (?2 IS NULL OR id > ?2)
+                 ORDER BY id LIMIT ?3",
+            )?;
+            let rows = statement.query_map(
+                params![project_id, cursor, to_i64(PROMOTION_PAGE_FILES)],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?,
+                    row.get(3)?, row.get(4)?, row.get(5)?)),
+            )?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        };
+        if routes.is_empty() { break; }
+        for (route_id, route_file, handler, framework, location_json, current_type) in &routes {
+            let mut bindings = Vec::<(String, String, IndexedImportBinding)>::new();
+            let mut stmt = connection.prepare(
+                "SELECT resolved_target_file_id, bindings_json
+                 FROM import_references
+                 WHERE project_id=?1 AND source_file_id=?2
+                   AND resolution_state='resolved_local'
+                   AND resolved_target_file_id IS NOT NULL",
+            )?;
+            let rows = stmt.query_map(params![project_id, route_file], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })?;
+            for row in rows {
+                let (target, raw) = row?;
+                let decoded: Vec<IndexedImportBinding> = serde_json::from_str(&raw)
+                    .unwrap_or_default();
+                for binding in decoded {
+                    bindings.push((route_file.clone(), target.clone(), binding));
+                }
+            }
+            drop(stmt);
+            let (name, member) = split_handler_reference(handler);
+            let Some((_, target_file, binding)) = bindings.iter()
+                .find(|(_, _, binding)| binding.local_name == name) else {
+                continue;
+            };
+            let target_name = if let Some(member) = member {
+                member.to_string()
+            } else if !matches!(binding.imported_name.as_str(), "default" | "*") {
+                binding.imported_name.clone()
+            } else {
+                let mut statement = connection.prepare(
+                    "SELECT handler_name FROM source_handler_inputs
+                     WHERE file_id=?1 AND is_active=1 ORDER BY start_line LIMIT 2",
+                )?;
+                let rows = statement.query_map([target_file], |row| row.get::<_, String>(0))?;
+                let names = rows.collect::<Result<Vec<_>, _>>()?;
+                if names.len() != 1 { continue; }
+                names[0].clone()
+            };
+            let handler_locations = connection.query_row(
+                "SELECT parameter_locations_json
+                 FROM source_handler_inputs
+                 WHERE file_id=?1 AND handler_name=?2 AND is_active=1
+                 ORDER BY start_line LIMIT 1",
+                params![target_file, target_name],
+                |row| row.get::<_, String>(0),
+            ).optional()?;
+            let mut statement = connection.prepare(
+                "SELECT id, signature FROM symbols
+                 WHERE file_id=?1 AND is_active=1 AND name=?2
+                 ORDER BY start_line LIMIT 2",
+            )?;
+            let symbols = statement.query_map(params![target_file, target_name], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+            })?.collect::<Result<Vec<_>, _>>()?;
+            drop(statement);
+            let (symbol_id, signature) = if symbols.len() == 1 {
+                (Some(symbols[0].0.clone()), symbols[0].1.clone())
+            } else { (None, None) };
+            let mut locations = parse_parameter_locations_json(location_json);
+            if let Some(json) = handler_locations {
+                for (field, values) in parse_parameter_locations_json(&json) {
+                    for location in values {
+                        insert_parameter_location(&mut locations, field.clone(), location);
+                    }
+                }
+            }
+            if framework == "laravel" {
+                if let Some(signature) = signature.as_deref() {
+                    merge_laravel_form_request_inputs(
+                        connection, &bindings, target_file, signature,
+                        current_type.as_deref(), &mut locations,
+                    )?;
+                }
+            }
+            let keys: Vec<String> = locations.keys().cloned().collect();
+            let content_type = if locations.values().flatten().any(|v| v == "json") {
+                Some("application/json".to_string())
+            } else if locations.values().flatten().any(|v| v == "form") {
+                Some("application/x-www-form-urlencoded".to_string())
+            } else { current_type.clone() };
+            cached_execute(connection,
+                "UPDATE source_routes SET
+                    handler_file_id=?2, handler_symbol_id=?3,
+                    parameter_names_json=?4, parameter_locations_json=?5,
+                    request_content_type=?6, updated_at=CURRENT_TIMESTAMP
+                 WHERE id=?1",
+                params![
+                    route_id, target_file, symbol_id,
+                    serde_json::to_string(&keys).unwrap_or_else(|_| "[]".into()),
+                    serde_json::to_string(&locations).unwrap_or_else(|_| "{}".into()),
+                    content_type,
+                ],
+            )?;
+        }
+        cursor = routes.last().map(|row| row.0.clone());
+    }
+    Ok(())
+}
+
 /// Build graph nodes and edges in stable bounded pages instead of assembling
 /// every file, symbol, parent id and import edge in process memory.
 fn materialize_graph_paged(
@@ -587,7 +729,7 @@ fn promote(
         percent: Some(99), current_file: None,
     });
     resolve_imports_paged(&tx, project, cancelled)?;
-    resolve_imported_route_handlers(&tx, &project.id)?;
+    resolve_route_handlers_paged(&tx, &project.id, cancelled)?;
     materialize_graph_paged(&tx, &project.id, &session.run_id, cancelled)?;
     let graph = graph_summary(&tx, &project.id)?;
     let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
