@@ -364,6 +364,9 @@ export const workspaceApi = {
   deepScanStatus(projectId: string) {
     return invoke<import("./types").DeepScanStatus | null>("deep_scan_status", { projectId });
   },
+  deepScanEvents(id: string, afterSeq = 0) {
+    return invoke<import("./types").DeepScanEvent[]>("deep_scan_events", { id, afterSeq });
+  },
   runDeepScan(id: string) {
     return invoke<import("./types").DeepScanStatus>("run_deep_scan", { id });
   },
