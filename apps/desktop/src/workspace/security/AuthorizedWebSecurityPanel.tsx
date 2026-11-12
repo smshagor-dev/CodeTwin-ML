@@ -339,6 +339,16 @@ export function AuthorizedWebSecurityPanel() {
                 {" "}{discovery.failed} failed · {discovery.skipped} skipped
               </p>
               <p>{discovery.requests_observed} acknowledged outcomes · {discovery.omitted_links} omitted links · {discovery.truncated} truncated responses</p>
+              {discovery.browser_session_id && (
+                <p>
+                  Browser source: <code>{discovery.browser_session_id}</code>
+                  {" "}· {discovery.browser_candidates} observed candidates
+                  {" "}· {discovery.browser_accepted} safe GET URLs
+                  {" "}· {discovery.browser_rejected} withheld
+                  {" "}· {discovery.browser_duplicates} duplicates
+                  {discovery.browser_incomplete && " · Browser coverage partial"}
+                </p>
+              )}
               {discovery.message && <p role="status">{discovery.message}</p>}
               <small>Target-origin GET-only queue; resumed runs may repeat an interrupted GET. No active probes, authenticated sessions or Chromium in this mode.</small>
               <div className="ws-button-row">
