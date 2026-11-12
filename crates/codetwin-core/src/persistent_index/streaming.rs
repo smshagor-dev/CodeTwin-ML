@@ -353,10 +353,12 @@ fn promote(
                    )
                  ORDER BY f.id LIMIT ?4",
             )?;
-            statement.query_map(
+            let rows = statement.query_map(
                 params![project.id, removed_cursor, session.generation, to_i64(PROMOTION_PAGE_FILES)],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-            )?.collect::<Result<Vec<_>, _>>()?
+            )?;
+            let collected = rows.collect::<Result<Vec<_>, _>>()?;
+            collected
         };
         if removed.is_empty() { break; }
         for (id, path, _) in &removed {
