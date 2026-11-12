@@ -98,6 +98,13 @@ impl<'a> WebDiscoveryQueue<'a> {
             || url.origin() != target.origin()
             || !url.username().is_empty() || url.password().is_some()
         { return Err("queued URL must be credential-free HTTP(S) on the target origin".into()); }
+        if url.query_pairs().any(|(name, _)| matches!(
+            name.to_ascii_lowercase().as_str(),
+            "token" | "access_token" | "api_key" | "apikey" | "password"
+                | "secret" | "session" | "authorization" | "auth"
+        )) {
+            return Err("sensitive query parameters cannot be persisted in a URL queue".into());
+        }
         url.set_fragment(None);
         Ok(url.to_string())
     }
@@ -162,6 +169,21 @@ impl<'a> WebDiscoveryQueue<'a> {
                 attempts:count(row.get(4)?),
             })
         }).optional().map_err(err)
+    }
+
+    /// Return expired claims to the queue while a process remains alive.
+    /// A stale worker's eventual receipt is rejected by its lease owner check.
+    pub fn release_expired(&self, scan_id: &str) -> Result<u64, String> {
+        let changed = self.db.connection().execute(
+            "UPDATE web_discovery_items SET status='queued',lease_owner=NULL,
+                    lease_until_ms=NULL,next_attempt_ms=0,
+                    updated_at=CURRENT_TIMESTAMP
+             WHERE scan_id=?1 AND status='leased' AND lease_until_ms<?2
+               AND EXISTS(SELECT 1 FROM web_discovery_runs
+                          WHERE scan_id=?1 AND status='running')",
+            params![scan_id, now_ms()]
+        ).map_err(err)?;
+        Ok(changed as u64)
     }
 
     /// A receipt, discovered children and counters are committed together.
@@ -246,7 +268,7 @@ impl<'a> WebDiscoveryQueue<'a> {
         let parent = tx.execute(
             "UPDATE web_security_scans SET status='running',phase='crawling',
                     finished_at=NULL,last_error=NULL
-             WHERE id=?1 AND status IN ('failed','running')", [scan_id]
+             WHERE id=?1 AND status IN ('queued','failed','running')", [scan_id]
         ).map_err(err)?;
         if parent != 1 { return Err("parent scan is not eligible for resume".into()); }
         tx.commit().map_err(err)?;
@@ -413,6 +435,23 @@ mod tests {
             status_code:Some(200),response_bytes:0,truncated:false,failure:None,
             links:vec![WebDiscoveryLink {
                 url:"https://example.org/escaped".into(),depth:1,skipped:false,
+            }],omitted_links:0,
+        }).is_err());
+        assert_eq!(q.get(&id).unwrap().leased,1);
+    }
+
+    #[test]
+    fn sensitive_query_credentials_cannot_enter_persistent_inventory() {
+        let db=Database::open_in_memory().unwrap();
+        let id=scan(&db);
+        let q=WebDiscoveryQueue::new(&db);
+        q.start(&id).unwrap();
+        let lease=q.claim(&id,"worker").unwrap().unwrap();
+        assert!(q.acknowledge(&lease,"worker",WebDiscoveryReceipt {
+            status_code:Some(200),response_bytes:0,truncated:false,failure:None,
+            links:vec![WebDiscoveryLink {
+                url:"http://127.0.0.1:8057/profile?access_token=private".into(),
+                depth:1,skipped:false,
             }],omitted_links:0,
         }).is_err());
         assert_eq!(q.get(&id).unwrap().leased,1);
