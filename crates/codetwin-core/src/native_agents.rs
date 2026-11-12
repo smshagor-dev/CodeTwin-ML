@@ -115,9 +115,9 @@ impl<'a> NativeAgents<'a> {
         if objective.trim().is_empty() || objective.len() > 2000 {
             return Err("Give a review objective of at most 2000 bytes".into());
         }
-        if !(1..=2000).contains(&max_files) || !(1..=3600).contains(&budget_seconds) {
-            return Err("Allowed budgets: 1–2000 files and 1–3600 seconds".into());
-        }
+        // The assessment scope treats zero as the full indexed project and
+        // zero time budget as no deadline. Native worker memory stays bounded
+        // by each analyzer; never cap the whole repository at 2,000 files.
         let project = WorkspaceService::new(self.db)
             .get_project(project_id)
             .map_err(to_error)?
@@ -408,7 +408,7 @@ impl<'a> NativeAgents<'a> {
         if cancelled {
             return Err("Cancelled at analyzer boundary".into());
         }
-        if start.elapsed().as_secs() >= budget {
+        if budget != 0 && start.elapsed().as_secs() >= budget {
             return Err("Time budget expired at analyzer boundary".into());
         }
         Ok(())
