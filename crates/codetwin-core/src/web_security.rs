@@ -1350,7 +1350,7 @@ impl<'a> AuthorizedWebSecurityStore<'a> {
             return Ok(serde_json::to_string_pretty(&json!({
                 "title": "CodeTwin Authorized Application Security Report",
                 "generated_at": generated_at,
-                "scan": scan,
+                "scan": scan.clone(),
                 "observed_scope_coverage": coverage.clone(),
                 "coverage_warning": if scan.status == "completed" && coverage.as_ref().is_some_and(|c| c.coverage_complete)
                     { None } else { Some("Partial or unmeasured coverage. Completed execution does not establish comprehensive security testing.") },
@@ -1390,7 +1390,7 @@ impl<'a> AuthorizedWebSecurityStore<'a> {
         match &coverage {
             Some(value) => {
                 report.push_str(&format!(
-                    "Coverage: **{}**  \\nExecution finished: **{}**  \\nDiscovered URLs: **{}**  \\nVisited: **{}**  \\nFailed: **{}**  \\nSkipped: **{}**  \\nPending: **{}**  \\nTruncated responses: **{}**  \\nRequest budget exhausted: **{}**\n\n",
+                    "Coverage: **{}**  \nExecution finished: **{}**  \nDiscovered URLs: **{}**  \nVisited: **{}**  \nFailed: **{}**  \nSkipped: **{}**  \nPending: **{}**  \nTruncated responses: **{}**  \nRequest budget exhausted: **{}**\n\n",
                     if value.coverage_complete && scan.status == "completed" { "Complete for observed eligible scope" } else { "Partial Coverage / interrupted" },
                     value.execution_finished,
                     value.discovered_urls,
