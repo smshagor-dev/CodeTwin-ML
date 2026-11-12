@@ -1577,7 +1577,48 @@ mod tests {
         add_endpoint, attribute_from_tag, bounded_schema_seed, discover_openapi,
         expand_openapi_server_url, extract_forms, extract_links, merge_source_seed,
     };
-    use crate::{EndpointObservation, ParameterLocations, SourceEndpointSeed};
+    use crate::{EndpointObservation, ParameterLocations, ScopeConfig, ScopePolicy, SourceEndpointSeed};
+
+    #[test]
+    fn openapi_parser_records_omitted_paths_instead_of_claiming_full_coverage() {
+        let policy = ScopePolicy::new(ScopeConfig {
+            target_url: "http://127.0.0.1:4321/openapi.json".into(),
+            allowed_hostnames: vec!["127.0.0.1".into()],
+            allowed_subdomains: vec![],
+            allowed_paths: vec!["/".into()],
+            excluded_paths: vec![],
+            max_crawl_depth: 2,
+            max_requests: 2_000,
+            concurrency: 1,
+            timeout_ms: 1_000,
+            response_limit_bytes: 200_000,
+            redirect_limit: 0,
+            retry_limit: 0,
+            active_testing: false,
+            allow_non_idempotent_methods: false,
+            allow_private_networks: true,
+            enable_timing_probes: false,
+            authorization_confirmed: true,
+        }).expect("authorized loopback scope");
+        let paths: serde_json::Map<String, serde_json::Value> = (0..501)
+            .map(|index| (format!("/resource/{index}"), serde_json::json!({ "get": {} })))
+            .collect();
+        let spec = serde_json::json!({"openapi": "3.0.0", "paths": paths});
+        let mut endpoints = Vec::new();
+        let mut keys = HashMap::new();
+        let mut seeds = HashMap::new();
+        let omitted = discover_openapi(
+            &policy,
+            &Url::parse("http://127.0.0.1:4321/openapi.json").unwrap(),
+            &serde_json::to_vec(&spec).unwrap(),
+            0,
+            &mut endpoints,
+            &mut keys,
+            &mut seeds,
+        );
+        assert_eq!(omitted, 1);
+        assert_eq!(endpoints.len(), 500);
+    }
 
     #[test]
     fn duplicate_endpoints_merge_richer_metadata_without_overwrite() {
