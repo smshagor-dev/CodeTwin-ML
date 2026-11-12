@@ -507,6 +507,17 @@ fn deep_scan_status(
 }
 
 #[tauri::command]
+fn deep_scan_events(
+    id: String,
+    after_seq: i64,
+    state: tauri::State<'_, AppState>,
+) -> Result<Vec<codetwin_core::deep_scan_queue::DeepScanEvent>, String> {
+    with_database(&state, |database| {
+        codetwin_core::deep_scan_queue::ScanQueue::new(database).events(&id, after_seq)
+    })
+}
+
+#[tauri::command]
 async fn run_deep_scan(
     id: String,
     state: tauri::State<'_, AppState>,
@@ -1432,6 +1443,7 @@ fn main() {
             project_index_checkpoint,
             plan_deep_scan,
             deep_scan_status,
+            deep_scan_events,
             run_deep_scan,
             pause_deep_scan,
             cancel_deep_scan,
