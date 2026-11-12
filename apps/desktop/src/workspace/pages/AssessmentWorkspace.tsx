@@ -8,6 +8,7 @@ import { navigate } from "../routes";
 import { GUIDED_AUTHORIZATION_STATEMENT } from "../security/guidedSecurityModel";
 import type { GuidedSecuritySessionRecord, WebsiteRecord } from "../types";
 import { Modal } from "../ui";
+import { ProjectImportProgress } from "../ProjectImportProgress";
 import { useWorkspace } from "../WorkspaceContext";
 import {
   assessmentApi, EMPTY_FILTER, formatClock, formatDuration, matches, maxSeq, mergeItems, SEVERITIES, toLogLine,
@@ -60,7 +61,7 @@ const ACTIVE = new Set(["running", "validating", "queued", "awaiting_approval", 
 export function AssessmentWorkspace() {
   const {
     projects, websites, activeProjectId, setActiveProjectId, setToast, scanNow, scanWebNow,
-    pickAndImportProject, setWebsiteComposerOpen, targetMode: source,
+    pickAndImportProject, setWebsiteComposerOpen, targetMode: source, operation,
   } = useWorkspace();
   const projectId = activeProjectId ?? projects[0]?.id ?? null;
   const project = projects.find((p) => p.id === projectId) ?? null;
@@ -319,6 +320,8 @@ export function AssessmentWorkspace() {
           <button type="button" className="aw-btn aw-icon" aria-pressed={panelOpen} aria-label={panelOpen ? "Hide context panel" : "Show context panel"} title={panelOpen ? "Hide context panel" : "Show context panel"} onClick={() => { setPanelOpen(!panelOpen); writePref(PANEL_KEY, !panelOpen); }}>{panelOpen ? "⇥" : "⇤"}</button>
         </div>
       </header>
+
+      {source === "local" && <ProjectImportProgress operation={operation}/>}
 
       {source === "local" && composing && <Composer projectId={projectId!} onCreated={(r) => { setComposing(false); void loadRuns().then(() => setRunId(r.id)); }} onError={onError}/>}
 
