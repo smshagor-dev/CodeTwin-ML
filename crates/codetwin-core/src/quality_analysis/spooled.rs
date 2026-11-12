@@ -560,6 +560,40 @@ mod tests {
     use super::*;
 
     #[test]
+    fn deep_parent_chain_crosses_symbol_page_without_loading_all_symbols() {
+        let db=Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE files(id TEXT PRIMARY KEY,is_active INTEGER NOT NULL);
+             CREATE TABLE symbols(
+               id TEXT PRIMARY KEY,project_id TEXT NOT NULL,file_id TEXT NOT NULL,
+               is_active INTEGER NOT NULL,parent_symbol_id TEXT
+             );
+             INSERT INTO files(id,is_active) VALUES('file',1);"
+        ).unwrap();
+        for i in 0..9usize {
+            let id=format!("s{i}");
+            let parent=if i==0 {None} else {Some(format!("s{}",i-1))};
+            db.execute(
+                "INSERT INTO symbols(id,project_id,file_id,is_active,parent_symbol_id)
+                 VALUES(?1,'p','file',1,?2)",
+                params![id,parent],
+            ).unwrap();
+        }
+        let leaf=ActiveSymbol{
+            id:"s8".into(),file_id:"file".into(),kind:"function".into(),
+            name:"deep".into(),qualified_name:None,
+            parent_symbol_id:Some("s7".into()),
+            start_line:1,end_line:500,relative_path:"deep.rs".into(),
+        };
+        assert_eq!(capped_decl_depth(&db,"p",&leaf).unwrap(),8);
+        let observed=deep_observation("p",&leaf,8);
+        assert_eq!(observed.rule_id,RULE_DEEP_DECLARATION);
+        assert_eq!(observed.severity,"medium");
+        db.execute("UPDATE files SET is_active=0 WHERE id='file'",[]).unwrap();
+        assert_eq!(capped_decl_depth(&db,"p",&leaf).unwrap(),0);
+    }
+
+    #[test]
     fn external_scc_stack_finds_cross_batch_cycles() {
         let conn=Connection::open_in_memory().unwrap();
         let tx=conn.unchecked_transaction().unwrap();
