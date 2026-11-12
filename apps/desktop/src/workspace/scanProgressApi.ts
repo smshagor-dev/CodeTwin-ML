@@ -80,6 +80,8 @@ export interface ScanSnapshot {
   currentLanguage: string | null;
   currentPhase: string | null;
   lastEventMs: number | null;
+  /** Highest event sequence already folded; independent of the bounded log tail. */
+  lastSeq: number;
 }
 
 /**
@@ -88,8 +90,8 @@ export interface ScanSnapshot {
  * until a terminal event. Reused (unchanged) files are tracked separately from
  * freshly indexed ones.
  */
-export function summarize(events: ScanProgressEvent[]): ScanSnapshot {
-  const snap: ScanSnapshot = {
+export function emptyScanSnapshot(): ScanSnapshot {
+  return {
     state: "idle",
     filesProcessed: 0,
     indexed: 0,
@@ -102,11 +104,23 @@ export function summarize(events: ScanProgressEvent[]): ScanSnapshot {
     currentLanguage: null,
     currentPhase: null,
     lastEventMs: null,
+    lastSeq: 0,
   };
-  for (const event of events) {
+}
+
+/**
+ * Fold just the new page into durable counters. The caller may keep only a
+ * short visual log: counts remain correct after any number of events/pages.
+ * Page replay (e.g. after a retry) cannot double count observations.
+ */
+export function foldEvents(previous: ScanSnapshot, incoming: ScanProgressEvent[]): ScanSnapshot {
+  const snap = { ...previous };
+  for (const event of incoming) {
+    if (event.seq <= snap.lastSeq) continue;
+    snap.lastSeq = event.seq;
     snap.currentPhase = event.phase;
     snap.lastEventMs = event.created_ms;
-    if (event.files_processed > snap.filesProcessed) snap.filesProcessed = event.files_processed;
+    snap.filesProcessed = Math.max(snap.filesProcessed, event.files_processed);
     if (event.relative_path) snap.currentFile = event.relative_path;
     if (event.language) snap.currentLanguage = event.language;
     switch (event.phase) {
@@ -138,6 +152,10 @@ export function summarize(events: ScanProgressEvent[]): ScanSnapshot {
     if (snap.state === "idle" && !isTerminal(event.phase)) snap.state = "scanning";
   }
   return snap;
+}
+
+export function summarize(events: ScanProgressEvent[]): ScanSnapshot {
+  return foldEvents(emptyScanSnapshot(), events);
 }
 
 /**
