@@ -527,6 +527,11 @@ export type WebDiscoveryStatus = {
   requests_observed: number;
   response_bytes: number;
   message: string | null;
+  browser_session_id: string | null;
+  browser_candidates: number;
+  browser_accepted: number;
+  browser_rejected: number;
+  browser_incomplete: boolean;
 };
 
 export type WebScanCoverageRecord = {
