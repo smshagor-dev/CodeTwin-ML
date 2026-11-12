@@ -4,7 +4,7 @@ import { GitReviewPanel } from "../GitReviewPanel";
 import { workspaceApi } from "../api";
 import { Icon } from "../Icon";
 import { navigate } from "../routes";
-import type { IndexRunRecord, ProjectOverview, ProjectProfile } from "../types";
+import type { IndexCheckpoint, IndexRunRecord, ProjectOverview, ProjectProfile } from "../types";
 import { ConfirmDialog, Disclosure, EmptyState, PageHeader, Panel, StatusBadge, displayPath, formatDate, shortPath } from "../ui";
 import { ProjectImportProgress } from "../ProjectImportProgress";
 import { useWorkspace } from "../WorkspaceContext";
@@ -33,6 +33,7 @@ export function ProjectsPage() {
   } = useWorkspace();
   const [cancelBusy, setCancelBusy] = useState(false);
   const [indexRuns, setIndexRuns] = useState<IndexRunRecord[]>([]);
+  const [checkpoint, setCheckpoint] = useState<IndexCheckpoint | null>(null);
   const [indexError, setIndexError] = useState<string | null>(null);
   const [indexLoading, setIndexLoading] = useState(false);
   const [historyRefresh, setHistoryRefresh] = useState(0);
@@ -89,7 +90,21 @@ export function ProjectsPage() {
       if (!cancelled) setIndexError(String(error));
     }).finally(() => { if (!cancelled) setIndexLoading(false); });
     return () => { cancelled = true; };
-  }, [selectedId, operation, historyRefresh]);
+  }, [selectedId, operation === null, historyRefresh]);
+
+  useEffect(() => {
+    if (!selectedId || operation !== null) {
+      setCheckpoint(null);
+      return;
+    }
+    let active = true;
+    void workspaceApi.indexCheckpoint(selectedId)
+      .then((result) => { if (active) setCheckpoint(result); })
+      .catch((error: unknown) => {
+        if (active) setToast({ tone: "error", message: "Cannot read import checkpoint: " + String(error) });
+      });
+    return () => { active = false; };
+  }, [selectedId, operation === null, setToast]);
 
   async function cancelIndex() {
     setCancelBusy(true);
@@ -189,6 +204,18 @@ export function ProjectsPage() {
                   </div>
                 </div>
 
+                {checkpoint && (
+                  <div className="ws-detail-section" role="status">
+                    <h3>Interrupted project import</h3>
+                    <p>{checkpoint.staged_files.toLocaleString()} source-file checkpoints are saved.
+                      Resume will verify source hashes, reuse matching work and finish the index.</p>
+                    <button className="ws-button ws-button-primary"
+                      disabled={operation !== null}
+                      onClick={() => void reindexProject(selected)}>
+                      <Icon name="refresh"/>Resume import
+                    </button>
+                  </div>
+                )}
                 <GitReviewPanel key={selected.id} projectId={selected.id}/>
                 <div className="ws-detail-section">
                   <h3>Incremental index evidence</h3>
