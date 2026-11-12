@@ -1,3 +1,6 @@
+CREATE INDEX IF NOT EXISTS idx_scan_file_inventory_keyset
+    ON scan_file_inventory(project_id, run_id, relative_path, file_id);
+
 -- Durable Workspace scan queue. Every indexed/inventoried file is a receipt,
 -- including unsupported/unreadable files. Limits apply to a worker batch only.
 CREATE TABLE deep_scan_runs (
