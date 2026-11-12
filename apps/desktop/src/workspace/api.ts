@@ -492,6 +492,15 @@ export const workspaceApi = {
       { projectId, relativePath },
     );
   },
+  detectAgentHardware() {
+    return invoke<string>("detect_agent_hardware");
+  },
+  downloadAgentModel(repo: string, file: string) {
+    return invoke<string>("download_agent_model", { repo, file });
+  },
+  agentModelsStatus() {
+    return invoke<string>("agent_models_status");
+  },
   flaggedFiles(projectId: string) {
     return invoke<{ relative_path: string; findings: number; top_severity: string }[]>(
       "list_flagged_files",

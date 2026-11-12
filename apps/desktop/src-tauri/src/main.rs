@@ -1307,6 +1307,122 @@ fn run_release_smoke(
     Ok(())
 }
 
+/// Detected PC hardware for the Setup Agent model picker. Windows: `nvidia-smi`
+/// for accurate NVIDIA VRAM plus CIM for RAM/CPU/GPU/os. Returns raw JSON so the
+/// UI can rank models by what the machine can run. Read-only; no console window.
+#[tauri::command]
+fn detect_agent_hardware() -> Result<String, String> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let script = concat!(
+            "$ErrorActionPreference='SilentlyContinue';",
+            "$gpu=Get-CimInstance Win32_VideoController|ForEach-Object{[pscustomobject]@{name=$_.Name;vram_mb=[int]([math]::Round(($_.AdapterRAM)/1MB))}};",
+            "$nv=@();try{$raw=& nvidia-smi --query-gpu=name,memory.total --format=csv,noheader,nounits 2>$null;foreach($l in $raw){if($l){$p=$l -split ',';$nv+=[pscustomobject]@{name=$p[0].Trim();vram_mb=[int]($p[1].Trim())}}}}catch{};",
+            "$cs=Get-CimInstance Win32_ComputerSystem;$cpu=Get-CimInstance Win32_Processor|Select-Object -First 1;",
+            "[pscustomobject]@{gpus=@($gpu);nvidia=@($nv);total_ram_mb=[int]([math]::Round($cs.TotalPhysicalMemory/1MB));cpu=$cpu.Name;logical_cores=[int]$cpu.NumberOfLogicalProcessors;os=(Get-CimInstance Win32_OperatingSystem).Caption}|ConvertTo-Json -Depth 4 -Compress"
+        );
+        let mut command = std::process::Command::new("powershell");
+        command.args(["-NoProfile", "-NonInteractive", "-Command", script]);
+        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        let output = command.output().map_err(|e| e.to_string())?;
+        let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        if text.is_empty() {
+            return Err("hardware probe returned no data".into());
+        }
+        Ok(text)
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(r#"{"gpus":[],"nvidia":[],"total_ram_mb":0,"cpu":"","logical_cores":0,"os":""}"#.to_string())
+    }
+}
+
+/// Start downloading one model file (e.g. a GGUF) from Hugging Face into the local
+/// models dir. Fire-and-forget: it streams to `<file>.part`, then renames to the
+/// final name on success; progress is read back via `agent_models_status`. The
+/// model then runs locally (offline). `repo`/`file` are strictly validated.
+#[tauri::command]
+fn download_agent_model(repo: String, file: String, app: tauri::AppHandle) -> Result<String, String> {
+    let ok = |s: &str| {
+        !s.is_empty()
+            && s.len() < 200
+            && !s.contains("..")
+            && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/'))
+    };
+    if !ok(&repo) || !ok(&file) || file.contains('/') {
+        return Err("invalid model repo or file name".into());
+    }
+    let models_dir = app
+        .path()
+        .codetwin_data_dir()
+        .map_err(|e| e.to_string())?
+        .join("models");
+    std::fs::create_dir_all(&models_dir).map_err(|e| e.to_string())?;
+    let dest = models_dir.join(&file);
+    let part = models_dir.join(format!("{file}.part"));
+    let url = format!("https://huggingface.co/{repo}/resolve/main/{file}?download=true");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let ps = format!(
+            "$ErrorActionPreference='Stop'; & curl.exe -L --fail --silent --show-error -o '{part}' '{url}'; if($LASTEXITCODE -eq 0){{ Move-Item -Force '{part}' '{dest}' }}",
+            part = part.display(),
+            url = url,
+            dest = dest.display()
+        );
+        let mut command = std::process::Command::new("powershell");
+        command.args(["-NoProfile", "-NonInteractive", "-Command", &ps]);
+        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        command
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        command
+            .spawn()
+            .map_err(|e| format!("could not start download: {e}"))?;
+    }
+    #[cfg(not(windows))]
+    {
+        let sh = format!(
+            "curl -L --fail -s -o '{part}' '{url}' && mv -f '{part}' '{dest}'",
+            part = part.display(),
+            url = url,
+            dest = dest.display()
+        );
+        std::process::Command::new("sh")
+            .arg("-c")
+            .arg(&sh)
+            .spawn()
+            .map_err(|e| format!("could not start download: {e}"))?;
+    }
+    Ok(dest.to_string_lossy().to_string())
+}
+
+/// Downloaded/partial model files with sizes (JSON) for the Setup Agent UI.
+#[tauri::command]
+fn agent_models_status(app: tauri::AppHandle) -> Result<String, String> {
+    let models_dir = app
+        .path()
+        .codetwin_data_dir()
+        .map_err(|e| e.to_string())?
+        .join("models");
+    let mut rows: Vec<serde_json::Value> = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(&models_dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
+            let downloading = name.ends_with(".part");
+            rows.push(serde_json::json!({
+                "file": name.trim_end_matches(".part"),
+                "bytes": size,
+                "downloading": downloading,
+            }));
+        }
+    }
+    serde_json::to_string(&rows).map_err(|e| e.to_string())
+}
+
 fn main() {
     match release_smoke_request() {
         Ok(Some((fixture, database_path))) => {
@@ -1507,6 +1623,9 @@ fn main() {
             read_source_file,
             list_file_findings,
             list_flagged_files,
+            detect_agent_hardware,
+            download_agent_model,
+            agent_models_status,
             list_file_symbols,
             search_symbols,
             get_symbol,

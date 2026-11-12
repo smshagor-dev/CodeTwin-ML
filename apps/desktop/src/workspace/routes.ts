@@ -13,6 +13,7 @@ export const workspaceRoutes = [
   "settings",
   "documentation",
   "support",
+  "setup-agent",
   "workflows",
   "adversarial",
   "autonomous-pentest",
