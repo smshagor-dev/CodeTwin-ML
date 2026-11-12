@@ -20,9 +20,9 @@ use tree_sitter::{Language, Parser, Query, QueryCursor, StreamingIterator};
 use walkdir::{DirEntry, WalkDir};
 
 const MAX_SOURCE_BYTES: u64 = 5 * 1024 * 1024;
-const MAX_PROJECT_SOURCE_FILES: usize = 20_000;
-const MAX_PROJECT_SOURCE_BYTES: u64 = 256 * 1024 * 1024;
-const MAX_PROJECT_INDEX_ELAPSED: Duration = Duration::from_secs(120);
+// Project-wide size and elapsed-time caps are not supported for regular imports.
+// Explicit per-run IndexLimits remain available in tests; large single files
+// retain a separate parser memory guard and are reported as skipped.
 const TYPESCRIPT_DEFINITIONS_QUERY: &str = include_str!("../queries/typescript.scm");
 pub const INDEXER_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const QUERY_VERSION: &str = "definitions-v2-imports-v3-routes-v46-handlers-v35";
@@ -37,6 +37,8 @@ pub enum IndexError {
     ResourceLimit(String),
     #[error("source index cancelled")]
     Cancelled,
+    #[error("directory traversal failed (index incomplete): {0}")]
+    Traversal(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -142,6 +144,16 @@ pub struct SkippedFile {
     pub reason: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IndexProgress {
+    pub phase: String,
+    pub files_discovered: usize,
+    pub files_processed: usize,
+    pub files_total: Option<usize>,
+    pub percent: Option<u8>,
+    pub current_file: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct IndexResult {
     pub indexed_files: Vec<IndexedFile>,
@@ -190,9 +202,9 @@ impl Default for IndexLimits {
     fn default() -> Self {
         Self {
             max_file_bytes: MAX_SOURCE_BYTES,
-            max_source_files: MAX_PROJECT_SOURCE_FILES,
-            max_total_source_bytes: MAX_PROJECT_SOURCE_BYTES,
-            max_elapsed: MAX_PROJECT_INDEX_ELAPSED,
+            max_source_files: usize::MAX,
+            max_total_source_bytes: u64::MAX,
+            max_elapsed: Duration::MAX,
         }
     }
 }
@@ -214,6 +226,21 @@ pub fn index_project_with_cancel(
         known_hashes,
         IndexLimits::default(),
         Some(cancelled),
+        None,
+    )
+}
+
+/// Discover every eligible source path first, then report real indexing counts.
+/// The total is fixed after discovery and percent never reaches 100 before the
+/// SQLite transaction is committed by ProjectIndexService.
+pub fn index_project_with_cancel_and_progress(
+    root: impl AsRef<Path>,
+    known_hashes: &BTreeMap<String, String>,
+    cancelled: &AtomicBool,
+    progress: &dyn Fn(IndexProgress),
+) -> Result<IndexResult, IndexError> {
+    index_project_with_limits_and_cancel(
+        root.as_ref(), known_hashes, IndexLimits::default(), Some(cancelled), Some(progress),
     )
 }
 
@@ -222,7 +249,7 @@ fn index_project_with_limits(
     known_hashes: &BTreeMap<String, String>,
     limits: IndexLimits,
 ) -> Result<IndexResult, IndexError> {
-    index_project_with_limits_and_cancel(root, known_hashes, limits, None)
+    index_project_with_limits_and_cancel(root, known_hashes, limits, None, None)
 }
 
 fn index_project_with_limits_and_cancel(
@@ -230,6 +257,7 @@ fn index_project_with_limits_and_cancel(
     known_hashes: &BTreeMap<String, String>,
     limits: IndexLimits,
     cancelled: Option<&AtomicBool>,
+    progress: Option<&dyn Fn(IndexProgress)>,
 ) -> Result<IndexResult, IndexError> {
     if !root.exists() {
         return Err(IndexError::MissingRoot(root.display().to_string()));
@@ -242,12 +270,50 @@ fn index_project_with_limits_and_cancel(
     let mut source_files_seen = 0usize;
     let mut source_bytes_seen = 0u64;
     let started = Instant::now();
+    let mut source_total = 0usize;
+    // A preflight pass establishes an honest denominator without loading a
+    // project-sized list of pathnames into memory.
+    if let Some(notify) = progress {
+        notify(IndexProgress {
+            phase: "discovering".into(), files_discovered: 0, files_processed: 0,
+            files_total: None, percent: None, current_file: None,
+        });
+        let entries = WalkDir::new(root)
+            .follow_links(false)
+            .into_iter()
+            .filter_entry(|entry| !should_prune(entry));
+        for entry in entries {
+            if cancelled.is_some_and(|flag| flag.load(Ordering::SeqCst)) {
+                return Err(IndexError::Cancelled);
+            }
+            if started.elapsed() > limits.max_elapsed {
+                return Err(IndexError::ResourceLimit("elapsed_time_ms exceeded".into()));
+            }
+            let entry = entry.map_err(|error| IndexError::Traversal(error.to_string()))?;
+            if entry.file_type().is_file() && language_spec(entry.path()).is_some() {
+                source_total = source_total.saturating_add(1);
+                if source_total % 256 == 0 {
+                    notify(IndexProgress {
+                        phase: "discovering".into(), files_discovered: source_total,
+                        files_processed: 0, files_total: None, percent: None,
+                        current_file: None,
+                    });
+                }
+            }
+        }
+        notify(IndexProgress {
+            phase: "indexing".into(), files_discovered: source_total,
+            files_processed: 0, files_total: Some(source_total), percent: Some(0),
+            current_file: None,
+        });
+    }
     let walker = WalkDir::new(root)
         .follow_links(false)
         .into_iter()
         .filter_entry(|entry| !should_prune(entry));
 
-    for entry in walker.filter_map(Result::ok) {
+    for entry in walker {
+        let entry = entry.map_err(|error| IndexError::Traversal(error.to_string()))?;
         if cancelled.is_some_and(|flag| flag.load(Ordering::SeqCst)) {
             return Err(IndexError::Cancelled);
         }
@@ -265,6 +331,18 @@ fn index_project_with_limits_and_cancel(
             continue;
         };
         source_files_seen = source_files_seen.saturating_add(1);
+        if let Some(notify) = progress {
+            if source_files_seen == 1 || source_files_seen % 32 == 0 {
+                let processed = source_files_seen - 1;
+                let percent = (processed.saturating_mul(99) / source_total.max(1)).min(99) as u8;
+                notify(IndexProgress {
+                    phase: "indexing".into(), files_discovered: source_total,
+                    files_processed: processed, files_total: Some(source_total),
+                    percent: Some(percent),
+                    current_file: Some(normalized_relative_path(root, path)),
+                });
+            }
+        }
         if source_files_seen > limits.max_source_files {
             return Err(IndexError::ResourceLimit(format!(
                 "source_file_count>{}; last_path={}",
@@ -340,6 +418,14 @@ fn index_project_with_limits_and_cancel(
                 reason,
             }),
         }
+    }
+
+    if let Some(notify) = progress {
+        notify(IndexProgress {
+            phase: "indexing".into(), files_discovered: source_total,
+            files_processed: source_files_seen, files_total: Some(source_total),
+            percent: Some(99), current_file: None,
+        });
     }
 
     result
