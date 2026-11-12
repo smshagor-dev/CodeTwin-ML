@@ -89,10 +89,14 @@ def main() -> None:
             return
         raise AssertionError(f"invalid SQL row incorrectly accepted: {statement}")
 
+    db.execute("""
+        INSERT INTO web_discovery_items(scan_id,url,depth)
+        VALUES('scan','http://127.0.0.1/method-check',0)
+    """)
     reject("""
         INSERT INTO web_discovery_browser_sources(
           scan_id,url,browser_session_id,method)
-        VALUES('scan','http://127.0.0.1/catalog','p22-test','POST')
+        VALUES('scan','http://127.0.0.1/method-check','p22-test','POST')
     """)
     reject("""
         INSERT INTO web_discovery_browser_sources(scan_id,url,browser_session_id)
