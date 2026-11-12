@@ -59,6 +59,10 @@ export function phaseLabel(phase: string): string {
     coverage_validated: "Coverage validated",
     run_completed: "Completed",
     run_failed: "Failed",
+    stream_discovering: "Discovering source files",
+    stream_indexing: "Indexing source files",
+    stream_persisting: "Saving verified index",
+    stream_interrupted: "Import interrupted (resumable)",
   };
   return map[phase] ?? phase;
 }
@@ -82,6 +86,9 @@ export interface ScanSnapshot {
   lastEventMs: number | null;
   /** Highest event sequence already folded; independent of the bounded log tail. */
   lastSeq: number;
+  /** Percent of SOURCE INDEXING, never a security audit or agent review. */
+  indexPercent: number | null;
+  indexFilesTotal: number | null;
 }
 
 /**
@@ -105,6 +112,8 @@ export function emptyScanSnapshot(): ScanSnapshot {
     currentPhase: null,
     lastEventMs: null,
     lastSeq: 0,
+    indexPercent: null,
+    indexFilesTotal: null,
   };
 }
 
@@ -121,6 +130,34 @@ export function foldEvents(previous: ScanSnapshot, incoming: ScanProgressEvent[]
     snap.currentPhase = event.phase;
     snap.lastEventMs = event.created_ms;
     snap.filesProcessed = Math.max(snap.filesProcessed, event.files_processed);
+    if (event.phase.startsWith("stream_") || event.phase === "run_completed") {
+      // Streaming ingestion persists the exact discovery denominator in its
+      // structured progress metadata. Never infer an audit percentage from this.
+      try {
+        const details: unknown = event.detail ? JSON.parse(event.detail) : null;
+        if (details && typeof details === "object") {
+          const info = details as Record<string, unknown>;
+          if (typeof info.files_total === "number" && Number.isSafeInteger(info.files_total)
+              && info.files_total >= 0) {
+            snap.indexFilesTotal = info.files_total;
+          }
+          if (typeof info.current_file === "string" && info.current_file) {
+            snap.currentFile = info.current_file;
+          }
+          if (typeof info.percent === "number" && Number.isInteger(info.percent)
+              && info.percent >= 0 && info.percent <= 100) {
+            snap.indexPercent = event.phase === "run_completed"
+              ? 100 : Math.min(99, info.percent);
+          }
+        }
+      } catch {
+        // Old/simpler scan event detail is human-readable, not JSON.
+      }
+    }
+    if (event.phase === "stream_interrupted") {
+      snap.state = "failed";
+      snap.indexPercent = null;
+    }
     if (event.relative_path) snap.currentFile = event.relative_path;
     if (event.language) snap.currentLanguage = event.language;
     switch (event.phase) {
