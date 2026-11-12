@@ -98,7 +98,7 @@ export function ScanProgressPanel({ projectId }: { projectId: string }) {
   if (!runId) {
     return (
       <Panel title="Live source indexing">
-        <EmptyState title="No scan yet" description="Index this project to see live scanning progress." />
+        <EmptyState title="No indexing run yet" description="Import this project to see indexed file progress and coverage gaps." />
       </Panel>
     );
   }
@@ -106,8 +106,8 @@ export function ScanProgressPanel({ projectId }: { projectId: string }) {
   const snap = snapshot;
   const tail = events.slice(Math.max(0, events.length - RENDER_TAIL));
   const stateLabel =
-    snap.state === "failed" || status === "failed"
-      ? "Failed"
+    snap.state === "failed" || status === "failed" || status === "interrupted"
+      ? status === "interrupted" ? "Interrupted (resume available)" : "Failed"
       : snap.state === "completed" || status === "completed"
         ? snap.skipped > 0 || snap.unparsed > 0 || snap.enumerationErrors > 0
           ? "Indexed with coverage gaps (audit not verified)"
@@ -124,8 +124,9 @@ export function ScanProgressPanel({ projectId }: { projectId: string }) {
         <div><dt>Phase</dt><dd>{snap.currentPhase ? phaseLabel(snap.currentPhase) : "—"}</dd></div>
         <div><dt>Current file</dt><dd className="mono">{snap.currentFile ?? "—"}</dd></div>
         <div><dt>Language</dt><dd>{snap.currentLanguage ?? "—"}</dd></div>
-        {/* Count, never a percentage — the total file count is unknown mid-walk. */}
-        <div><dt>Files processed</dt><dd>{snap.filesProcessed}</dd></div>
+        {/* A source-index percentage is available only after the discovery denominator is known. */}
+        <div><dt>Files processed</dt><dd>{snap.filesProcessed}{snap.indexFilesTotal !== null ? ` / ${snap.indexFilesTotal}` : ""}</dd></div>
+        <div><dt>Source index progress</dt><dd>{snap.indexPercent === null ? "Discovering…" : `${snap.indexPercent}%`}</dd></div>
         <div><dt>Parsed</dt><dd>{snap.indexed}</dd></div>
         <div><dt>Unchanged (reused)</dt><dd>{snap.unchanged}</dd></div>
         <div><dt>No native parser</dt><dd>{snap.unparsed}</dd></div>
