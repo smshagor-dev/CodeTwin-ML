@@ -94,22 +94,13 @@ fn should_skip(path: &Path) -> bool {
 }
 
 fn detect_language(path: &Path, languages: &mut BTreeSet<String>) {
-    let Some(ext) = path.extension().and_then(|v| v.to_str()) else {
-        return;
-    };
-    let language = match ext.to_ascii_lowercase().as_str() {
-        "ts" | "tsx" => "TypeScript",
-        "js" | "jsx" | "mjs" | "cjs" => "JavaScript",
-        "py" => "Python",
-        "rs" => "Rust",
-        "go" => "Go",
-        "c" | "h" => "C",
-        "cc" | "cpp" | "cxx" | "hpp" | "hh" => "C++",
-        "php" => "PHP",
-        "java" => "Java",
-        _ => return,
-    };
-    languages.insert(language.to_string());
+    // Universal registry: recognizes 60+ languages (by extension and well-known
+    // file name) and records unrecognized files explicitly as "Unknown" instead
+    // of silently dropping them. The old nine-language limit is gone; the richer
+    // shebang/content-signature detection runs during indexing.
+    let path_str = path.to_string_lossy();
+    let detection = codetwin_lang::registry::detect_by_path(&path_str);
+    languages.insert(detection.language);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -250,5 +241,31 @@ mod tests {
         assert!(profile.test_frameworks.contains(&"Vitest".into()));
         assert!(profile.databases.contains(&"Prisma".into()));
         assert!(profile.ci_providers.contains(&"GitHub Actions".into()));
+    }
+
+    #[test]
+    fn detects_many_languages_and_records_unknown() {
+        let dir = tempdir().expect("tempdir");
+        fs::write(dir.path().join("model.rb"), "class A; end").expect("rb");
+        fs::write(dir.path().join("Token.sol"), "contract T {}").expect("sol");
+        fs::write(dir.path().join("main.go"), "package main").expect("go");
+        fs::write(dir.path().join("kernel.asm"), "mov eax, 1").expect("asm");
+        fs::write(dir.path().join("mystery.qqq"), "???").expect("unknown");
+
+        let profile = discover_project(dir.path()).expect("discover");
+        // Languages far beyond the old nine are now recognized...
+        for language in ["Ruby", "Solidity", "Go", "Assembly"] {
+            assert!(
+                profile.languages.contains(&language.to_string()),
+                "expected {language} in {:?}",
+                profile.languages
+            );
+        }
+        // ...and unrecognized files are recorded, not silently dropped.
+        assert!(
+            profile.languages.contains(&"Unknown".to_string()),
+            "unknown-language files must be visible: {:?}",
+            profile.languages
+        );
     }
 }
