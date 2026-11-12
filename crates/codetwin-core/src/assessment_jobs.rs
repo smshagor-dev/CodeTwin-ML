@@ -533,16 +533,7 @@ impl<'a> AssessmentJobs<'a> {
             if !metadata.is_file() || metadata.len() != file.2 {
                 return Err("indexed source size changed; reindex before assessment".into());
             }
-            let mut file_hash = Sha256::new();
-            let mut seen = 0u64;
-            let mut buffer = [0u8; 64 * 1024];
-            loop {
-                let n = handle.read(&mut buffer).map_err(err)?;
-                if n == 0 { break; }
-                seen = seen.saturating_add(n as u64);
-                file_hash.update(&buffer[..n]);
-            }
-            let actual = format!("{:x}", file_hash.finalize());
+            let (seen, actual) = stream_source_digest(&mut handle)?;
             if seen != file.2 || actual != file.1 {
                 return Err("indexed source is stale; reindex before planning or running".into());
             }
@@ -580,6 +571,21 @@ impl<'a> AssessmentJobs<'a> {
         ))
     }
 }
+/// A source snapshot hash uses fixed memory even when the file is tens of
+/// gigabytes. This helper is intentionally independent of any AST parser guard.
+fn stream_source_digest(file: &mut fs::File) -> Result<(u64, String), String> {
+    let mut digest = Sha256::new();
+    let mut bytes = 0u64;
+    let mut buffer = [0u8; 64 * 1024];
+    loop {
+        let count = file.read(&mut buffer).map_err(err)?;
+        if count == 0 { break; }
+        bytes = bytes.saturating_add(count as u64);
+        digest.update(&buffer[..count]);
+    }
+    Ok((bytes, format!("{:x}", digest.finalize())))
+}
+
 fn err(error: impl std::fmt::Display) -> String {
     error.to_string()
 }
@@ -587,6 +593,35 @@ fn err(error: impl std::fmt::Display) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn streaming_snapshot_hash_handles_more_than_previous_32mib_cap() {
+        let directory = tempfile::tempdir().expect("temporary dir");
+        let path = directory.path().join("large_source.txt");
+        let file = fs::File::create(&path).expect("create file");
+        file.set_len(33 * 1024 * 1024).expect("sparse large file");
+        let mut handle = fs::File::open(&path).expect("open source");
+        let (length, digest) = stream_source_digest(&mut handle).expect("streaming digest");
+        assert_eq!(length, 33 * 1024 * 1024);
+        assert_eq!(digest.len(), 64);
+    }
+
+    #[test]
+    fn unlimited_scope_and_deadline_zero_are_supported_explicitly() {
+        let root = tempfile::tempdir().expect("project");
+        fs::write(root.path().join("one.js"), "export const value = 1;").unwrap();
+        let database = Database::open_in_memory().unwrap();
+        let project_id = crate::ProjectIndexService::new(&database)
+            .index_project(root.path()).unwrap().project_id;
+        let jobs = AssessmentJobs::new(&database);
+        let planned = jobs.create_plan(AssessmentPlanRequest {
+            project_id, tools: vec!["code.sast".into()],
+            max_files: 0, budget_seconds: 0,
+        }).expect("no project-wide file/time cap");
+        assert_eq!(planned.file_count, 1);
+        jobs.boundary(&planned, Instant::now() - std::time::Duration::from_secs(7200))
+            .expect("zero deadline must not expire");
+    }
+
     #[test]
     fn cancellation_wins_completion_and_budget_is_checked_at_boundaries() {
         let root = tempfile::tempdir().unwrap();
