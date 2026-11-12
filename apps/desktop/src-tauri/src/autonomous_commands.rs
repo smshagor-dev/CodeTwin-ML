@@ -336,7 +336,8 @@ pub fn p22_start(
                     &web_security_testing::ScanConfig { scope, checks: Default::default() },
                     request.project_id.as_deref(),
                     &report.seeds,
-                    report.status != "completed" || !report.cleaned_up,
+                    report.status != "completed" || !report.cleaned_up
+                        || report.seeds.len() >= 500,
                 )?;
                 event(&db,&app,&id,"browser_http_handoff",&json!({
                     "scan_id":handoff.scan_id,
