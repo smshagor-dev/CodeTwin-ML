@@ -226,7 +226,7 @@ fn page(
 ) -> Result<Vec<StagedFile>, IndexServiceError> {
     let mut statement = connection.prepare(
         "SELECT relative_path_identity, relative_path, content_hash,
-                result_kind, payload_json
+                result_kind, payload_json, reason
          FROM source_index_stream_files
          WHERE project_id=?1 AND generation=?2
            AND (?3 IS NULL OR relative_path_identity > ?3)

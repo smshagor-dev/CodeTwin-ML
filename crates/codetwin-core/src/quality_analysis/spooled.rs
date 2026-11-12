@@ -3,6 +3,7 @@
 //! evidence edges are loaded at a time. Cross-file SCCs are computed using
 //! temp SQLite tables and an on-disk DFS stack, not a truncated adjacency map.
 use super::*;
+use rusqlite::OptionalExtension;
 use sha2::{Digest, Sha256};
 
 const SYMBOL_PAGE: i64 = 256;
