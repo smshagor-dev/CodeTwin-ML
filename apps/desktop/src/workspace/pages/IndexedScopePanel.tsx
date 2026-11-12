@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 
 import { workspaceApi } from "../api";
 import type { FilePage, FilePageCursor } from "../types";
@@ -38,7 +38,7 @@ export function IndexedScopePanel({ projectId, indexedFiles }: {
     setHistory((current) => current.slice(0, -1));
   }
 
-  function applySearch(event: React.FormEvent<HTMLFormElement>) {
+  function applySearch(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setHistory([]);
     setCursor(null);
