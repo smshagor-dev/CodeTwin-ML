@@ -53,6 +53,9 @@ pub enum StreamDisposition {
 #[derive(Debug)]
 pub enum StreamEntry {
     Indexed(IndexedFile),
+    /// Existing regular file without a registered native parser. Record its
+    /// presence and coverage gap instead of silently dropping it.
+    Unparsed(SkippedFile),
     Unchanged { relative_path: String, content_hash: String },
     ReuseStaged { relative_path: String, content_hash: String },
     Skipped(SkippedFile),
@@ -638,7 +641,7 @@ pub fn index_project_to_sink(
         .into_iter().filter_entry(|entry| !should_prune(entry)) {
         if cancelled.load(Ordering::SeqCst) { return Err(IndexError::Cancelled); }
         let entry = entry.map_err(|e| IndexError::Traversal(e.to_string()))?;
-        if entry.file_type().is_file() && language_spec(entry.path()).is_some() {
+        if entry.file_type().is_file() {
             total = total.saturating_add(1);
             if total % 256 == 0 {
                 progress(IndexProgress {
@@ -661,9 +664,9 @@ pub fn index_project_to_sink(
         let entry = entry.map_err(|e| IndexError::Traversal(e.to_string()))?;
         if !entry.file_type().is_file() { continue; }
         let path = entry.path();
-        let Some(spec) = language_spec(path) else { continue };
         let relative_path = normalized_relative_path(root, path);
-        let indexed = match entry.metadata() {
+        let spec = language_spec(path);
+        let indexed = if let Some(spec) = spec { match entry.metadata() {
             Err(e) => StreamEntry::Skipped(SkippedFile {
                 relative_path: relative_path.clone(), reason: format!("metadata_error:{e}"),
             }),
@@ -704,6 +707,11 @@ pub fn index_project_to_sink(
                     }
                 }
             },
+        }} else {
+            StreamEntry::Unparsed(SkippedFile {
+                relative_path: relative_path.clone(),
+                reason: "no_registered_native_parser".into(),
+            })
         };
         sink(indexed).map_err(IndexError::Staging)?;
         processed += 1;
