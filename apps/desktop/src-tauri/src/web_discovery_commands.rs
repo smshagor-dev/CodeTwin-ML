@@ -206,6 +206,7 @@ fn run_worker(database_path: &PathBuf, id: &str) -> Result<(),String> {
                 links.sort_by(|a,b|a.as_str().cmp(b.as_str()));
                 links.dedup_by(|a,b|a.as_str()==b.as_str());
                 let mut approved=Vec::new();
+                let mut withheld_sensitive=0usize;
                 for candidate in links {
                     // External origins and excluded paths are NOT queued.
                     let Ok(candidate)=policy.normalize_and_assert(candidate.as_str()) else { continue };
@@ -214,7 +215,12 @@ fn run_worker(database_path: &PathBuf, id: &str) -> Result<(),String> {
                         name.to_ascii_lowercase().as_str(),
                         "token"|"access_token"|"api_key"|"apikey"|"password"|"secret"
                             |"session"|"authorization"|"auth"
-                    )) { continue; }
+                    )) {
+                        // Never persist secret-bearing query URLs, but report
+                        // them as unexamined rather than claiming full coverage.
+                        withheld_sensitive+=1;
+                        continue;
+                    }
                     let next_depth=lease.depth.saturating_add(1);
                     approved.push(WebDiscoveryLink {
                         url:candidate.to_string(),depth:next_depth,
@@ -222,7 +228,7 @@ fn run_worker(database_path: &PathBuf, id: &str) -> Result<(),String> {
                             || potentially_mutating_navigation(&candidate),
                     });
                 }
-                let omitted=approved.len().saturating_sub(2048);
+                let omitted=approved.len().saturating_sub(2048)+withheld_sensitive;
                 approved.truncate(2048);
                 store.record_endpoint(id,&WebEndpointInput {
                     url:url.to_string(),route_template:None,method:"GET".into(),
@@ -234,7 +240,12 @@ fn run_worker(database_path: &PathBuf, id: &str) -> Result<(),String> {
                     status_code:Some(status_code),
                     redirect_to:response.location.as_ref()
                         .and_then(|location| url.join(location).ok())
-                        .filter(|next| next.origin()==policy.target().origin())
+                        .filter(|next| next.origin()==policy.target().origin()
+                            && !next.query_pairs().any(|(name,_)| matches!(
+                                name.to_ascii_lowercase().as_str(),
+                                "token"|"access_token"|"api_key"|"apikey"|"password"
+                                    |"secret"|"session"|"authorization"|"auth"
+                            )))
                         .map(|next| next.to_string()),
                 }).map_err(|e|e.to_string())?;
                 job.acknowledge(&lease,&worker,WebDiscoveryReceipt {
