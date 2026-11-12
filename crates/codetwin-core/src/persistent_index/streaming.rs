@@ -296,6 +296,16 @@ fn promote(
                 "skipped" => { delta.skipped_files += 1; }
                 "unchanged" => {
                     ensure_source_unchanged(&root, row)?;
+                    let matching_live: bool = tx.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM files
+                         WHERE project_id=?1 AND relative_path_identity=?2
+                           AND content_hash=?3 AND analysis_fingerprint=?4 AND is_active=1)",
+                        params![project.id, row.identity, row.content_hash, fingerprint],
+                        |record| record.get(0),
+                    )?;
+                    if !matching_live {
+                        return Err(IndexServiceError::SourceChanged(row.relative_path.clone()));
+                    }
                     delta.files_unchanged += 1;
                 }
                 "indexed" => {
