@@ -426,6 +426,50 @@ mod tests {
     }
 
     #[test]
+    fn twenty_thousand_synthetic_urls_use_durable_counts_without_running_http() {
+        let db=Database::open_in_memory().unwrap();
+        let id=scan(&db);
+        let q=WebDiscoveryQueue::new(&db);
+        q.start(&id).unwrap();
+        for batch in 0..10 {
+            let lease=q.claim(&id,"inventory-worker").unwrap().unwrap();
+            let links=(0..2000)
+                .map(|i| WebDiscoveryLink {
+                    url:format!("http://127.0.0.1:8057/items/{}",batch*2000+i),
+                    depth:1,skipped:false,
+                }).collect();
+            q.acknowledge(&lease,"inventory-worker",WebDiscoveryReceipt {
+                status_code:Some(200),response_bytes:50,truncated:false,
+                failure:None,omitted_links:0,links,
+            }).unwrap();
+        }
+        let s=q.get(&id).unwrap();
+        assert_eq!(s.known_urls(),20_001);
+        assert_eq!(s.completed,10);
+        assert_eq!(s.queued,19_991);
+        assert_eq!(s.leased,0);
+        assert!(q.finalize_if_drained(&id).unwrap().is_none());
+        q.pause(&id,"controlled inventory checkpoint").unwrap();
+        assert_eq!(q.get(&id).unwrap().status,"paused");
+        q.resume(&id,true).unwrap();
+        assert_eq!(q.get(&id).unwrap().known_urls(),20_001);
+        // No fabricated completion or full website vulnerability claim.
+        assert!(!q.get(&id).unwrap().coverage_complete());
+    }
+
+    #[test]
+    fn cancellation_disallows_future_claims_and_resume() {
+        let db=Database::open_in_memory().unwrap();
+        let id=scan(&db);
+        let q=WebDiscoveryQueue::new(&db);
+        q.start(&id).unwrap();
+        q.cancel(&id).unwrap();
+        assert!(q.claim(&id,"worker").unwrap().is_none());
+        assert!(q.resume(&id,true).is_err());
+        assert!(q.finalize_if_drained(&id).unwrap().is_none());
+    }
+
+    #[test]
     fn rejected_external_children_do_not_consume_valid_lease() {
         let db=Database::open_in_memory().unwrap();
         let id=scan(&db);
