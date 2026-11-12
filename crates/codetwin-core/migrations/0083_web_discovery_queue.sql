@@ -27,6 +27,7 @@ CREATE TABLE web_discovery_items (
         CHECK(status IN ('queued','leased','completed','failed','skipped')),
     lease_owner TEXT,
     lease_until_ms INTEGER,
+    next_attempt_ms INTEGER NOT NULL DEFAULT 0,
     attempts INTEGER NOT NULL DEFAULT 0 CHECK(attempts >= 0),
     response_status INTEGER,
     response_bytes INTEGER NOT NULL DEFAULT 0 CHECK(response_bytes >= 0),
