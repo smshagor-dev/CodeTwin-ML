@@ -7,7 +7,7 @@
 //!
 //! No project-wide file count/time quota. Worker size and per-file parsing
 //! memory remain bounded, and unsupported/stale inputs are explicit gaps.
-use crate::{deterministic_id, CodeSecurityService, Database, SecretScanningService};
+use crate::{deterministic_id, CodeQualityService, CodeSecurityService, Database, SecretScanningService};
 use rusqlite::{params, OptionalExtension};
 use security_analyzer::{analyze_source, SecurityAnalyzerError};
 use serde::Serialize;
@@ -42,6 +42,9 @@ pub struct ScanQueueStatus {
     pub security_run_id: Option<String>,
     pub secret_run_id: Option<String>,
     pub secret_coverage_complete: Option<bool>,
+    pub quality_run_id: Option<String>,
+    pub quality_complete: Option<bool>,
+    pub quality_note: Option<String>,
     pub message: Option<String>,
 }
 
@@ -241,7 +244,8 @@ impl<'a> ScanQueue<'a> {
             "SELECT id,project_id,index_run_id,status,total_files,total_chunks,
                     security_run_id,message,processed_files,analyzed_files,
                     unsupported_files,oversized_files,stale_files,error_files,
-                    completed_chunks,leased_chunks,secret_run_id,secret_coverage_complete
+                    completed_chunks,leased_chunks,secret_run_id,secret_coverage_complete,
+                    quality_run_id,quality_complete,quality_note
              FROM deep_scan_runs WHERE id=?1",
             [run_id],
             |row| Ok(ScanQueueStatus {
@@ -260,6 +264,9 @@ impl<'a> ScanQueue<'a> {
                 leased_chunks: as_u64(row.get(15)?),
                 secret_run_id: row.get(16)?,
                 secret_coverage_complete: row.get(17)?,
+                quality_run_id: row.get(18)?,
+                quality_complete: row.get(19)?,
+                quality_note: row.get(20)?,
             }),
         ).optional().map_err(sql_error)?.ok_or_else(|| "scan run not found".into())
     }
@@ -600,23 +607,54 @@ impl<'a> ScanQueue<'a> {
         } else {
             "Secret scan has unsupported/skipped/unreadable inputs"
         }))?;
+        self.event(id, "quality_scan_started", Some(
+            "Analyzing indexed source symbols, dependency fan-out and cross-file cycles"
+        ))?;
+        // This stage is independent: a clean native SAST scan does not
+        // certify architecture quality or symbol-graph correlation.
+        let quality = CodeQualityService::new(self.database)
+            .analyze_project(&state.project_id);
+        let (quality_run_id, quality_complete, quality_note) = match quality {
+            Ok(result) => {
+                self.event(id, "quality_scan_completed", Some(
+                    "Code quality analysis and cross-file graph correlation committed"
+                ))?;
+                (Some(result.run_id), true, None)
+            }
+            Err(error) => {
+                let note: String = error.to_string().chars().take(1_000).collect();
+                self.event(id, "quality_scan_failed", Some(&note))?;
+                // Never treat a failed specialist as complete; preserve
+                // source/secret results and accurately report a partial scan.
+                (None, false, Some(note))
+            }
+        };
+        let latest_index: Option<String> = conn.query_row(
+            "SELECT id FROM analysis_runs WHERE project_id=?1 AND run_kind='source_index'
+             ORDER BY rowid DESC LIMIT 1",
+            [&state.project_id], |row| row.get(0),
+        ).optional().map_err(sql_error)?;
         let verified = sast.coverage_complete
             && state.analyzed_files == state.total_files
-            && secrets.coverage_complete;
+            && secrets.coverage_complete
+            && quality_complete
+            && latest_index.as_deref() == Some(&state.index_run_id);
         let outcome = if verified { "verified" } else { "partial" };
         let message = if verified {
-            "Native SAST and working-tree secrets completed with verified eligible-scope coverage"
+            "Native SAST, eligible-tree secrets and indexed graph-quality stages completed"
         } else {
-            "Partial audit: native SAST or secret scan has unsupported, stale or unreadable input"
+            "Partial scan: incomplete SAST, secrets, quality analysis or updated source scope"
         };
         conn.execute(
             "UPDATE deep_scan_runs SET status=?2,security_run_id=?3,secret_run_id=?4,
-                secret_coverage_complete=?5,message=?6,
+                secret_coverage_complete=?5,quality_run_id=?6,quality_complete=?7,
+                quality_note=?8,message=?9,
                 updated_at=CURRENT_TIMESTAMP,finished_at=CURRENT_TIMESTAMP
              WHERE id=?1 AND status='finalizing'",
             params![
                 id,outcome,sast.run_id,secrets.run_id,
-                i64::from(secrets.coverage_complete),message
+                i64::from(secrets.coverage_complete),quality_run_id,
+                i64::from(quality_complete),quality_note,message
             ],
         ).map_err(sql_error)?;
         let _ = self.event(id, outcome, Some(message));
