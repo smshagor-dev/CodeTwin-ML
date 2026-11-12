@@ -152,7 +152,7 @@ use supply_chain_commands::{
     run_dependency_audit, run_secret_history_scan, run_secret_scan, secret_history_runs,
     secret_scan_history,
 };
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 use web_security_commands::{
     cancel_web_security_scan, export_web_security_report, generate_web_security_report,
     get_web_security_scan, list_source_routes, list_web_security_endpoints,
@@ -432,6 +432,7 @@ async fn index_project(
     path: String,
     full_rebuild: Option<bool>,
     state: tauri::State<'_, AppState>,
+    app: tauri::AppHandle,
 ) -> Result<IndexSummary, String> {
     if state.index_running.swap(true, Ordering::SeqCst) {
         return Err("project indexing is already running".to_string());
@@ -443,10 +444,14 @@ async fn index_project(
     let result = tauri::async_runtime::spawn_blocking(move || {
         let database = Database::open(database_path).map_err(|error| error.to_string())?;
         let service = ProjectIndexService::new(&database);
+        let report = |progress: codetwin_core::persistent_index::IndexProgress| {
+            // Index events only describe work actually performed, never a timer.
+            let _ = app.emit("project-index://progress", progress);
+        };
         let result = if full_rebuild.unwrap_or(false) {
-            service.rebuild_project_with_cancel(path, cancelled.as_ref())
+            service.rebuild_project_with_progress(path, cancelled.as_ref(), &report)
         } else {
-            service.index_project_with_cancel(path, cancelled.as_ref())
+            service.index_project_with_progress(path, cancelled.as_ref(), &report)
         };
         result.map_err(|error| error.to_string())
     })
