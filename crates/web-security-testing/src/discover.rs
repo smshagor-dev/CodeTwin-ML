@@ -20,6 +20,8 @@ pub(crate) struct DiscoveryResult {
     pub responses: HashMap<String, ObservedResponse>,
     pub request_seeds: HashMap<String, RequestSeedContext>,
     pub coverage: ScanCoverage,
+    /// OpenAPI document paths omitted by the current bounded parser.
+    pub openapi_paths_omitted: usize,
 }
 
 pub fn crawl_with_seeds(
@@ -44,6 +46,7 @@ pub fn crawl_with_seeds(
     let mut coverage = ScanCoverage::default();
     let mut over_depth = HashSet::<String>::new();
     let mut exhausted_url: Option<String> = None;
+    let mut openapi_paths_omitted = 0usize;
 
     for seed in source_seeds.iter().take(1_000) {
         let Ok(template_url) = policy.normalize_and_assert(&seed.url) else {
@@ -403,7 +406,7 @@ pub fn crawl_with_seeds(
                     }
                     script_calls.insert(normalized.clone(), calls);
                 } else if content_type.contains("application/json") {
-                    discover_openapi(
+                    openapi_paths_omitted += discover_openapi(
                         policy,
                         &url,
                         &response.body,
@@ -443,6 +446,7 @@ pub fn crawl_with_seeds(
         responses,
         request_seeds,
         coverage,
+        openapi_paths_omitted,
     })
 }
 
@@ -1135,16 +1139,17 @@ fn discover_openapi(
     endpoints: &mut Vec<EndpointObservation>,
     keys: &mut HashMap<String, usize>,
     request_seeds: &mut HashMap<String, RequestSeedContext>,
-) {
+) -> usize {
     let Ok(document) = serde_json::from_slice::<serde_json::Value>(body) else {
-        return;
+        return 0;
     };
     if document.get("openapi").is_none() && document.get("swagger").is_none() {
-        return;
+        return 0;
     }
     let Some(paths) = document.get("paths").and_then(|value| value.as_object()) else {
-        return;
+        return 0;
     };
+    let omitted = paths.len().saturating_sub(500);
 
     for (path, raw_path_item) in paths.iter().take(500) {
         let Some(path_item) = resolve_local_openapi_ref(&document, raw_path_item, 0) else {
@@ -1220,6 +1225,7 @@ fn discover_openapi(
             add_endpoint(endpoints, keys, endpoint);
         }
     }
+    omitted
 }
 
 fn resolve_local_openapi_ref<'a>(
