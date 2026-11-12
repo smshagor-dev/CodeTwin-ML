@@ -1844,6 +1844,22 @@ mod tests {
     }
 
     #[test]
+    fn sqlite_temporary_graph_storage_is_disk_backed_for_all_connection_modes() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("temp-store.sqlite3");
+        let owner = Database::open(&path).unwrap();
+        let worker = Database::open_native_worker(&path).unwrap();
+        let memory = Database::open_in_memory().unwrap();
+        for db in [&owner, &worker, &memory] {
+            let temp_store: i64 = db
+                .connection()
+                .query_row("PRAGMA temp_store", [], |row| row.get(0))
+                .unwrap();
+            assert_eq!(temp_store, 1, "SQLite TEMP storage must use files");
+        }
+    }
+
+    #[test]
     fn native_worker_waits_for_concurrent_sqlite_writer() {
         use std::sync::mpsc;
         use std::time::Duration;
