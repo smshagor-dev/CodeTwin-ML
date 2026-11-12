@@ -273,7 +273,7 @@ export function AuthorizedWebSecurityPanel() {
               <p>Coverage unmeasured (running, interrupted, or legacy scan). A completed status alone is not a security certification.</p>
             ) : (
               <>
-                <strong>{coverage.coverage_complete ? "Observed scope completed" : "Partial Coverage"}</strong>
+                <strong>{coverage.coverage_complete && scan.status === "completed" ? "Observed scope completed" : "Partial Coverage / interrupted"}</strong>
                 <p>
                   {coverage.discovered_urls} known URLs · {coverage.visited_urls} visited ·
                   {" "}{coverage.failed_urls} failed · {coverage.skipped_urls} skipped ·
