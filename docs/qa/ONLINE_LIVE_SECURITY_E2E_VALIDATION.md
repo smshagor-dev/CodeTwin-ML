@@ -92,3 +92,34 @@ npm run build
 ```
 
 Do not mark Milestone 3 release-ready or merge until the Rust/desktop tests and packaged-binary validation are executed.
+
+---
+
+## Milestone 4 validation record (2026-11-13)
+
+| Check | Status | Evidence |
+|---|---|---|
+| Equivalent SQLite v85 DDL | **PASS** | Python SQLite 3.46.1 in-memory test of trigger-maintained finding/evidence counters, duplicate suppression, rollback, CHECK constraints and reversible ALTER TABLE DROP COLUMN |
+| Shipped v83–v85 SQL in CI | **Test authored, NOT executed here** | `python scripts/check_web_discovery_migrations.py`, invoked from existing Python CI job |
+| Real HTTP passive security findings | **Rust integration test extended, NOT executed** | `real_loopback_http_resumes_after_budget_pause_and_preserves_receipts`; checks findings across pause/resume, final scan totals and redacted evidence |
+| Atomic receipt rollback | **Rust test authored, NOT executed** | `passive_findings_evidence_endpoint_and_queue_receipt_are_one_transaction` rejects malformed JSON evidence without leaving orphan endpoint, finding or child |
+| Legacy passive coverage gaps | **Rust test authored, NOT executed** | `legacy_unchecked_pages_remain_explicit_partial_coverage_after_upgrade` |
+| Missing analysis cannot be acknowledged | **Rust test authored, NOT executed** | `required_passive_analysis_cannot_be_skipped_or_backdated` |
+| Rust `cargo fmt`, `clippy`, `test` | **BLOCKED** | Cargo/Rust compiler not installed in this execution environment |
+| TypeScript typecheck, real packaged Windows app and Chromium | **NOT EXECUTED** | Local desktop runtime and dependencies unavailable |
+| GitHub CI | **NOT GREEN** | Prior runs failed before job steps; separate from source-code test evidence |
+
+Recommended acceptance commands in a correctly provisioned development runner:
+
+```bash
+python scripts/check_web_discovery_migrations.py
+cargo fmt --all -- --check
+cargo test -p codetwin-core web_discovery_queue -- --nocapture
+cargo test -p codetwin-desktop real_loopback_http_resumes_after_budget_pause_and_preserves_receipts -- --nocapture
+cargo clippy -p codetwin-core -p web-security-testing -p codetwin-desktop --all-targets -- -D warnings
+npm run typecheck
+npm run test
+npm run build
+```
+
+No source-level or Windows E2E test is marked passed before it actually runs. Review remains blocked on PR #400/#402/#403 validation.
