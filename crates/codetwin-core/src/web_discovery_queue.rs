@@ -491,6 +491,31 @@ mod tests {
     }
 
     #[test]
+    fn expired_lease_is_requeued_and_old_receipt_is_rejected() {
+        let db=Database::open_in_memory().unwrap();
+        let id=scan(&db);
+        let q=WebDiscoveryQueue::new(&db);
+        q.start(&id).unwrap();
+        let stale=q.claim(&id,"first").unwrap().unwrap();
+        db.connection().execute(
+            "UPDATE web_discovery_items SET lease_until_ms=0 WHERE id=?1",
+            [stale.id]
+        ).unwrap();
+        assert_eq!(q.release_expired(&id).unwrap(),1);
+        let current=q.claim(&id,"second").unwrap().unwrap();
+        assert_eq!(current.id,stale.id);
+        assert!(q.acknowledge(&stale,"first",WebDiscoveryReceipt {
+            status_code:Some(200),response_bytes:0,truncated:false,
+            failure:None,links:vec![],omitted_links:0,
+        }).is_err());
+        q.acknowledge(&current,"second",WebDiscoveryReceipt {
+            status_code:Some(200),response_bytes:0,truncated:false,
+            failure:None,links:vec![],omitted_links:0,
+        }).unwrap();
+        assert_eq!(q.get(&id).unwrap().completed,1);
+    }
+
+    #[test]
     fn sensitive_query_credentials_cannot_enter_persistent_inventory() {
         let db=Database::open_in_memory().unwrap();
         let id=scan(&db);
