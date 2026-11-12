@@ -649,6 +649,13 @@ fn promote(
                     let file: IndexedFile = serde_json::from_str(raw).map_err(|error| {
                         IndexServiceError::Io(std::io::Error::other(error.to_string()))
                     })?;
+                    if row.content_hash.as_deref() != Some(file.content_hash.as_str())
+                        || normalize_relative_path(
+                            &file.relative_path, is_windows_path_identity(&project.path_identity)
+                        ).as_deref() != Some(row.identity.as_str())
+                    {
+                        return Err(IndexServiceError::SourceChanged(row.relative_path.clone()));
+                    }
                     if file.parse_state == source_indexer::ParseState::ParsedWithErrors {
                         delta.parse_errors += 1;
                     }
