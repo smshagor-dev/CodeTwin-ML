@@ -242,10 +242,16 @@ fn ensure_source_unchanged(
         IndexServiceError::Io(std::io::Error::other("missing staged content digest"))
     })?;
     let candidate = root.join(&entry.relative_path);
-    if !fs::symlink_metadata(&candidate)?.file_type().is_file() {
+    // Refuse source-path escapes introduced by symlinked parents since discovery.
+    // The indexed project root was canonicalized when the session was created.
+    let canonical = fs::canonicalize(&candidate)
+        .map_err(|_| IndexServiceError::SourceChanged(entry.relative_path.clone()))?;
+    if !canonical.starts_with(root)
+        || !fs::symlink_metadata(&candidate)?.file_type().is_file()
+    {
         return Err(IndexServiceError::SourceChanged(entry.relative_path.clone()));
     }
-    let file = fs::File::open(&candidate)?;
+    let file = fs::File::open(&canonical)?;
     let mut reader = BufReader::new(file);
     let mut digest = Sha256::new();
     let mut bytes = [0u8; 64 * 1024];
