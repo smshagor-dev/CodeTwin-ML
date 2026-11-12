@@ -299,12 +299,14 @@ fn resolve_imports_paged(
         for (id, path, language, specifier) in &current {
             let resolved = crate::import_resolver::resolve_import_with_lookup(
                 path, language, specifier, insensitive, &php_roots,
-                |identity| connection.query_row(
-                    "SELECT id FROM files
-                     WHERE project_id=?1 AND relative_path_identity=?2 AND is_active=1",
-                    params![project.id, identity],
-                    |row| row.get::<_, String>(0),
-                ).optional(),
+                |identity| {
+                    let mut statement = connection.prepare_cached(
+                        "SELECT id FROM files
+                         WHERE project_id=?1 AND relative_path_identity=?2 AND is_active=1"
+                    )?;
+                    statement.query_row(params![project.id, identity],
+                        |row| row.get::<_, String>(0)).optional()
+                },
             )?;
             cached_execute(connection,
                 "UPDATE import_references SET resolution_state=?2,
@@ -544,11 +546,12 @@ fn materialize_graph_paged(
             upsert_graph_edge(connection, project_id, &file_node,
                 &symbol_node, "FILE_DEFINES_SYMBOL", run_id)?;
             if let Some(parent_id) = parent {
-                let valid_parent: bool = connection.query_row(
+                let mut statement = connection.prepare_cached(
                     "SELECT EXISTS(SELECT 1 FROM symbols
-                     WHERE id=?1 AND project_id=?2 AND is_active=1)",
-                    params![parent_id, project_id],
-                    |row| row.get(0),
+                     WHERE id=?1 AND project_id=?2 AND is_active=1)"
+                )?;
+                let valid_parent: bool = statement.query_row(
+                    params![parent_id, project_id], |row| row.get(0),
                 )?;
                 if valid_parent {
                     let parent_node = graph_node_id(project_id, "SYMBOL", parent_id);
