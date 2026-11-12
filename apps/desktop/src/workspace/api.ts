@@ -448,6 +448,9 @@ export const workspaceApi = {
   cancelIndex() {
     return invoke<boolean>("cancel_project_index");
   },
+  indexCheckpoint(projectId: string) {
+    return invoke<import("./types").IndexCheckpoint | null>("project_index_checkpoint", { projectId });
+  },
   indexHistory(projectId: string, limit = 20) {
     return invoke<import("./types").IndexRunRecord[]>("index_history", { projectId, limit });
   },
