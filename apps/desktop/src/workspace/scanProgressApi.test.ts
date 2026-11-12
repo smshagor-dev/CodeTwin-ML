@@ -98,6 +98,36 @@ describe("scan progress helpers", () => {
     expect(snapshot.state).toBe("completed");
   });
 
+  it("renders only source-index percentages from a persisted real denominator", () => {
+    const progress = (seq: number, phase: string, percent: number | null, total: number | null) =>
+      ev(seq, phase, { detail: JSON.stringify({ percent, files_total: total, current_file: "src/app.ts" }) });
+    const beforeDiscovery = summarize([progress(1, "stream_discovering", null, null)]);
+    expect(beforeDiscovery.indexPercent).toBeNull();
+    expect(beforeDiscovery.indexFilesTotal).toBeNull();
+    const indexed = summarize([
+      progress(1, "stream_discovering", null, null),
+      progress(2, "stream_indexing", 80, 20_001),
+      progress(3, "stream_persisting", 99, 20_001),
+    ]);
+    expect(indexed.indexPercent).toBe(99);
+    expect(indexed.indexFilesTotal).toBe(20_001);
+    expect(indexed.currentFile).toBe("src/app.ts");
+    const uncommitted = foldEvents(indexed, [progress(4, "stream_persisting", 100, 20_001)]);
+    expect(uncommitted.indexPercent).toBe(99);
+    const complete = foldEvents(uncommitted, [progress(5, "run_completed", 100, 20_001)]);
+    expect(complete.indexPercent).toBe(100);
+    expect(complete.state).toBe("completed");
+  });
+
+  it("never interprets failed or malformed source-index progress as successful audit", () => {
+    const skipped = summarize([ev(1, "stream_indexing", { detail: "{bad JSON", files_processed: 120 })]);
+    expect(skipped.filesProcessed).toBe(120);
+    expect(skipped.indexPercent).toBeNull();
+    const stopped = foldEvents(skipped, [ev(2, "stream_interrupted", { detail: "cancelled" })]);
+    expect(stopped.state).toBe("failed");
+    expect(stopped.indexPercent).toBeNull();
+  });
+
   it("knows terminal phases and labels phases for humans", () => {
     expect(isTerminal("run_completed")).toBe(true);
     expect(isTerminal("run_failed")).toBe(true);
