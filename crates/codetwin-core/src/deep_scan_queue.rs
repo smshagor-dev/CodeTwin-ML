@@ -7,7 +7,7 @@
 //!
 //! No project-wide file count/time quota. Worker size and per-file parsing
 //! memory remain bounded, and unsupported/stale inputs are explicit gaps.
-use crate::{deterministic_id, CodeSecurityService, Database};
+use crate::{deterministic_id, CodeSecurityService, Database, SecretScanningService};
 use rusqlite::{params, OptionalExtension};
 use security_analyzer::{analyze_source, SecurityAnalyzerError};
 use serde::Serialize;
@@ -40,6 +40,8 @@ pub struct ScanQueueStatus {
     pub completed_chunks: u64,
     pub leased_chunks: u64,
     pub security_run_id: Option<String>,
+    pub secret_run_id: Option<String>,
+    pub secret_coverage_complete: Option<bool>,
     pub message: Option<String>,
 }
 
@@ -239,7 +241,7 @@ impl<'a> ScanQueue<'a> {
             "SELECT id,project_id,index_run_id,status,total_files,total_chunks,
                     security_run_id,message,processed_files,analyzed_files,
                     unsupported_files,oversized_files,stale_files,error_files,
-                    completed_chunks,leased_chunks
+                    completed_chunks,leased_chunks,secret_run_id,secret_coverage_complete
              FROM deep_scan_runs WHERE id=?1",
             [run_id],
             |row| Ok(ScanQueueStatus {
@@ -256,6 +258,8 @@ impl<'a> ScanQueue<'a> {
                 error_files: as_u64(row.get(13)?),
                 completed_chunks: as_u64(row.get(14)?),
                 leased_chunks: as_u64(row.get(15)?),
+                secret_run_id: row.get(16)?,
+                secret_coverage_complete: row.get(17)?,
             }),
         ).optional().map_err(sql_error)?.ok_or_else(|| "scan run not found".into())
     }
@@ -582,18 +586,38 @@ impl<'a> ScanQueue<'a> {
         let sast = CodeSecurityService::new(self.database)
             .analyze_project(&state.project_id)
             .map_err(sql_error)?;
-        let verified = sast.coverage_complete && state.analyzed_files == state.total_files;
+        self.event(id, "secret_scan_started", Some(
+            "Scanning the full eligible source tree for secrets (redacted evidence only)"
+        ))?;
+        // Independent scanner: native SAST parser support does not substitute
+        // for secret detection. Its own skipped/oversized lines block a fully
+        // verified combined result.
+        let secrets = SecretScanningService::new(self.database)
+            .scan_project(&state.project_id)
+            .map_err(sql_error)?;
+        self.event(id, "secret_scan_completed", Some(if secrets.coverage_complete {
+            "Secret scan covered the eligible working tree"
+        } else {
+            "Secret scan has unsupported/skipped/unreadable inputs"
+        }))?;
+        let verified = sast.coverage_complete
+            && state.analyzed_files == state.total_files
+            && secrets.coverage_complete;
         let outcome = if verified { "verified" } else { "partial" };
         let message = if verified {
-            "Native SAST finished and source coverage was verified"
+            "Native SAST and working-tree secrets completed with verified eligible-scope coverage"
         } else {
-            "Incomplete native SAST coverage: unsupported, stale, oversized or unreadable source"
+            "Partial audit: native SAST or secret scan has unsupported, stale or unreadable input"
         };
         conn.execute(
-            "UPDATE deep_scan_runs SET status=?2,security_run_id=?3,message=?4,
+            "UPDATE deep_scan_runs SET status=?2,security_run_id=?3,secret_run_id=?4,
+                secret_coverage_complete=?5,message=?6,
                 updated_at=CURRENT_TIMESTAMP,finished_at=CURRENT_TIMESTAMP
              WHERE id=?1 AND status='finalizing'",
-            params![id,outcome,sast.run_id,message],
+            params![
+                id,outcome,sast.run_id,secrets.run_id,
+                i64::from(secrets.coverage_complete),message
+            ],
         ).map_err(sql_error)?;
         let _ = self.event(id, outcome, Some(message));
         self.get(id)
@@ -755,6 +779,23 @@ mod tests {
         assert_eq!(outcome.processed_files,1);
         assert_eq!(outcome.analyzed_files,1);
         assert!(outcome.security_run_id.is_some());
+        assert!(outcome.secret_run_id.is_some());
+        assert_eq!(outcome.secret_coverage_complete, Some(true));
+    }
+
+    #[test]
+    fn full_native_sast_with_oversized_secret_input_remains_partial() {
+        let (folder,db,project) = test_project();
+        let file = fs::File::create(folder.path().join("large.log")).unwrap();
+        file.set_len(1_048_577).unwrap();
+        let queue = ScanQueue::new(&db);
+        // The native source index covers its own scope, but the secret
+        // working-tree scanner sees a new oversized eligible path.
+        let planned = queue.plan(&project).unwrap();
+        let result = queue.run_until_stopped(&planned.id).unwrap();
+        assert_eq!(result.status, "partial");
+        assert_eq!(result.secret_coverage_complete, Some(false));
+        assert!(result.secret_run_id.is_some());
     }
 
     #[test]
