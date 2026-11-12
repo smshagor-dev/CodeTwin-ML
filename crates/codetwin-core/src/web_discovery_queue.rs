@@ -236,7 +236,8 @@ impl<'a> WebDiscoveryQueue<'a> {
             ).map_err(err)?;
         }
         let candidate_count = raw_urls.len().saturating_add(rejected_before);
-        let total_rejected = rejected.saturating_add(raw_urls.len().saturating_sub(valid.len()));
+        // Duplicate safe observations are intentionally not coverage failures.
+        let total_rejected = rejected;
         let incomplete = browser_incomplete || accepted == 0;
         tx.execute(
             "UPDATE web_discovery_runs SET browser_session_id=?2,
