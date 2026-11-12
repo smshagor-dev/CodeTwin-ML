@@ -128,6 +128,10 @@ export type SourceFileRecord = {
   is_active: boolean;
 };
 
+/** Cursor pages bound memory, never the project's total file count. */
+export type FilePageCursor = { relative_path: string; id: string };
+export type FilePage = { files: SourceFileRecord[]; next_cursor: FilePageCursor | null };
+
 export type SymbolRecord = {
   id: string;
   project_id: string;
