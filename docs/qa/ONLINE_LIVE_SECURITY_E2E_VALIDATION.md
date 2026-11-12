@@ -36,13 +36,13 @@ No end-to-end success, large-site throughput or physical Windows behavior is cla
 |---|---|---|
 | SQLite v83 counters / lease / dedupe / FK / rollback | **PASS, equivalent SQL only** | Python SQLite 3.46.1 in-memory reproduction of the v83 DDL with a stub `web_security_scans`; checked `UPDATE ... RETURNING`, queued→leased→completed counts, skipped insert, uniqueness, FK cascade and DROP |
 | 20,001 URL inventory and receipt accounting | **TEST AUTHORED, NOT EXECUTED** | Rust `web_discovery_queue.rs`: 10 x 2,000 synthetic child URL batches without network requests |
-| Interrupted lease, recovery and explicit resume | **TEST AUTHORED, NOT EXECUTED** | Same Rust unit module; stale owner receipt rejection |
+| Interrupted/expired lease, recovery and explicit resume | **TEST AUTHORED, NOT EXECUTED** | Same Rust unit module; stale owner receipt rejection and lease reclamation |
 | Queue cancellation and credential-bearing URL rejection | **TEST AUTHORED, NOT EXECUTED** | Same Rust unit module |
 | POST form action must not become GET discovery | **TEST AUTHORED, NOT EXECUTED** | Rust `discover.rs` HTML parser regression |
 | Rust compilation / fmt / clippy | **BLOCKED** | The local execution environment has no Cargo/Rust compiler |
 | Frontend typecheck, tests and build | **NOT EXECUTED** | No installed project dependency checkout |
 | GitHub Actions | **UNAVAILABLE, NOT GREEN** | Required jobs are failing before runner steps (see issue #47); logs are unavailable |
-| Real HTTP GET queue run | **NOT EXECUTED** | No local compiled CodeTwin binary |
+| Real loopback HTTP crawl/pause/resume integration | **TEST AUTHORED, NOT EXECUTED** | `web_discovery_commands.rs`: local TCP server, real `ScopedRequester` GETs, budget=1 pause, reauthorization, second URL fetch, SQLite receipts and final coverage |
 | Windows desktop + browser runtime | **BLOCKED** | No physical Windows desktop access |
 | 200k/2M URL performance | **NOT EXECUTED** | No real measurements or estimates presented as evidence |
 
@@ -50,6 +50,7 @@ No end-to-end success, large-site throughput or physical Windows behavior is cla
 ```bash
 cargo fmt --all -- --check
 cargo test -p codetwin-core web_discovery_queue -- --nocapture
+cargo test -p codetwin-desktop real_loopback_http_resumes_after_budget_pause_and_preserves_receipts -- --nocapture
 cargo test -p web-security-testing resumable_get_queue_never_treats_post_form_action_as_navigation
 cargo test -p web-security-testing --test local_lab exhausted_budget_is_partial_and_accounts_for_unvisited_links
 cargo test -p codetwin-core partial_coverage_survives_persistence_and_both_report_formats
