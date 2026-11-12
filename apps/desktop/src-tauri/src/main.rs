@@ -466,6 +466,18 @@ async fn index_project(
 }
 
 #[tauri::command]
+fn project_index_checkpoint(
+    project_id: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<Option<codetwin_core::persistent_index::IndexCheckpoint>, String> {
+    with_database(&state, |database| {
+        ProjectIndexService::new(database)
+            .checkpoint(&project_id)
+            .map_err(|error| error.to_string())
+    })
+}
+
+#[tauri::command]
 fn cancel_project_index(state: tauri::State<'_, AppState>) -> bool {
     let running = state.index_running.load(Ordering::SeqCst)
         && !state.assessment_running.load(Ordering::SeqCst);
@@ -1238,6 +1250,7 @@ fn main() {
             discover_project,
             index_project,
             cancel_project_index,
+            project_index_checkpoint,
             list_project_files,
             list_indexed_file_page,
             get_file,
