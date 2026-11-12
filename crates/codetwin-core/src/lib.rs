@@ -98,6 +98,7 @@ pub mod semantic_resolution;
 pub mod semantic_service;
 pub mod symbol_reference;
 pub mod web_security;
+pub mod web_discovery_queue;
 pub mod workspace;
 
 pub use database_analysis::{
