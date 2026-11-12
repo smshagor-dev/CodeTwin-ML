@@ -320,14 +320,13 @@ export function AssessmentWorkspace() {
         </div>
       </header>
 
-      {source === "local" && project && <IndexedScopePanel key={project.id} projectId={project.id} indexedFiles={project.file_count}/>}
-
       {source === "local" && composing && <Composer projectId={projectId!} onCreated={(r) => { setComposing(false); void loadRuns().then(() => setRunId(r.id)); }} onError={onError}/>}
 
       {summary && <SummaryBar summary={summary} filter={filter} setFilter={setFilter}/>}
 
       <div className="aw-body">
         <section className="aw-stream-col" aria-label="Live execution stream">
+          {source === "local" && project && <IndexedScopePanel key={project.id} projectId={project.id} indexedFiles={project.file_count}/>}
           {meta ? (
             <LiveStream items={items} filter={filter} setFilter={setFilter} meta={meta} projectId={source === "local" ? (projectId ?? "") : (webSession?.project_id ?? "")} target={target}
               onChanged={() => { if (source === "local" && runId) { cursor.current = 0; void refresh(runId); } else if (webSessionId) void refreshWeb(webSessionId); }} onError={onError}/>
