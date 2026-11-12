@@ -881,9 +881,32 @@ mod tests {
 
     use super::{
         index_project, index_project_with_cancel, index_project_with_cancel_and_progress,
-        index_project_with_limits, language_spec, parse_source, sha256_hex, IndexError,
-        IndexLimits, IndexedFile, ParseState,
+        index_project_to_sink, index_project_with_limits, language_spec, parse_source,
+        sha256_hex, IndexError, IndexLimits, IndexedFile, ParseState, StreamDisposition,
+        StreamEntry,
     };
+
+    #[test]
+    fn streaming_indexer_processes_more_than_two_thousand_files_without_aggregate_result() {
+        let dir = tempdir().expect("directory");
+        for i in 0..2_017 {
+            fs::write(dir.path().join(format!("file_{i:05}.js")),
+                "export const item = 1;").expect("fixture");
+        }
+        let mut emitted = 0usize;
+        let cancelled = AtomicBool::new(false);
+        let processed = index_project_to_sink(
+            dir.path(), &cancelled, &|_| {},
+            &|_, _| Ok(StreamDisposition::Parse),
+            &mut |entry| {
+                assert!(matches!(entry, StreamEntry::Indexed(_)));
+                emitted += 1;
+                Ok(())
+            },
+        ).expect("stream");
+        assert_eq!(processed, 2_017);
+        assert_eq!(emitted, 2_017);
+    }
 
     #[test]
     fn default_index_limits_do_not_reject_projects_by_total_file_count_or_elapsed_time() {
