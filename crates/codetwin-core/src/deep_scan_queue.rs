@@ -450,7 +450,11 @@ impl<'a> ScanQueue<'a> {
             "SELECT root_path FROM deep_scan_runs WHERE id=?1",
             [id], |row| row.get(0),
         ).map_err(sql_error)?;
-        let root = fs::canonicalize(root).map_err(sql_error)?;
+        let canonical_root = fs::canonicalize(&root).map_err(sql_error)?;
+        if canonical_root != Path::new(&root) {
+            return Err("project root identity changed since the scan was planned".into());
+        }
+        let root = canonical_root;
         let files: Vec<WorkFile> = {
             let mut stmt = conn.prepare(
                 "SELECT file_id,relative_path,content_hash,byte_size,language,
