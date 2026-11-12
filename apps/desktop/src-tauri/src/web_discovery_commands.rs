@@ -46,10 +46,16 @@ fn strict_scope(config: &ScanConfig) -> Result<ScopePolicy,String> {
 
 fn launch(database_path: PathBuf, id: String) {
     tauri::async_runtime::spawn_blocking(move || {
-        if let Err(error) = run_worker(&database_path, &id) {
-            if let Ok(db) = Database::open(&database_path) {
-                let _ = WebDiscoveryQueue::new(&db).pause(&id, &format!("Worker stopped: {error}"));
-            }
+        let outcome=std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+            || run_worker(&database_path, &id)
+        ));
+        let failure=match outcome {
+            Ok(Ok(())) => return,
+            Ok(Err(reason)) => reason,
+            Err(_) => "Discovery worker panicked; pending work preserved".into(),
+        };
+        if let Ok(db) = Database::open(&database_path) {
+            let _ = WebDiscoveryQueue::new(&db).pause(&id, &format!("Worker stopped: {failure}"));
         }
     });
 }
