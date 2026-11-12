@@ -20,6 +20,7 @@ export function CodeAnalysisPage() {
   const [nextCursor, setNextCursor] = useState<FilePageCursor | null>(null);
   const [history, setHistory] = useState<(FilePageCursor | null)[]>([]);
   const [loading, setLoading] = useState(false);
+  const [refreshKey, setRefreshKey] = useState(0);
   const [symbolLoading, setSymbolLoading] = useState(false);
 
   useEffect(() => {
@@ -60,7 +61,7 @@ export function CodeAnalysisPage() {
       })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
-  }, [activeProjectId, cursor, setToast]);
+  }, [activeProjectId, cursor, refreshKey, setToast]);
 
   useEffect(() => {
     let active = true;
@@ -118,7 +119,7 @@ export function CodeAnalysisPage() {
         eyebrow="PERSISTED SOURCE INDEX"
         title="Code Analysis"
         description="Browse the complete project index in fixed-memory pages. Counts on this screen do not imply security scan coverage."
-        actions={<div className="ws-header-tools"><ProjectSelect projects={projects} value={activeProjectId} onChange={setActiveProjectId}/>{activeProject && <button className="ws-button ws-button-secondary" disabled={operation !== null} onClick={() => void reindexProject(activeProject).then(() => { setHistory([]); setCursor(null); })}><Icon name="refresh"/>Re-index</button>}</div>}
+        actions={<div className="ws-header-tools"><ProjectSelect projects={projects} value={activeProjectId} onChange={setActiveProjectId}/>{activeProject && <button className="ws-button ws-button-secondary" disabled={operation !== null} onClick={() => void reindexProject(activeProject).then(() => { setHistory([]); setCursor(null); setRefreshKey((value) => value + 1); })}><Icon name="refresh"/>Re-index</button>}</div>}
       />
 
       <section className="ws-analysis-metrics">
