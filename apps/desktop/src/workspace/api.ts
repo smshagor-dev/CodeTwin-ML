@@ -358,6 +358,24 @@ export const workspaceApi = {
   interpretNativeAgentReview(id: string, consent: boolean) {
     return invoke<{ run_id: string; content: string; created_at: string }>("interpret_native_agent_review", { id, consent });
   },
+  planDeepScan(projectId: string) {
+    return invoke<import("./types").DeepScanStatus>("plan_deep_scan", { projectId });
+  },
+  deepScanStatus(projectId: string) {
+    return invoke<import("./types").DeepScanStatus | null>("deep_scan_status", { projectId });
+  },
+  deepScanEvents(id: string, afterSeq = 0) {
+    return invoke<import("./types").DeepScanEvent[]>("deep_scan_events", { id, afterSeq });
+  },
+  runDeepScan(id: string) {
+    return invoke<import("./types").DeepScanStatus>("run_deep_scan", { id });
+  },
+  pauseDeepScan(id: string) {
+    return invoke<import("./types").DeepScanStatus>("pause_deep_scan", { id });
+  },
+  cancelDeepScan(id: string) {
+    return invoke<import("./types").DeepScanStatus>("cancel_deep_scan", { id });
+  },
   assessmentJobs(projectId: string) {
     return invoke<import("./types").AssessmentJob[]>("list_assessment_jobs", { projectId });
   },

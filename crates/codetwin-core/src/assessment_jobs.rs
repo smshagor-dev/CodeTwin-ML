@@ -10,8 +10,8 @@ use std::{
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
 
-const MAX_FILE_BYTES: u64 = 5 * 1024 * 1024;
-const MAX_TOTAL_BYTES: u64 = 32 * 1024 * 1024;
+// Source snapshots hash one file at a time in a fixed-size I/O buffer.
+// A zero max_files or budget_seconds means no project-wide quota.
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AssessmentPlanRequest {
@@ -63,10 +63,8 @@ impl<'a> AssessmentJobs<'a> {
 
     /// A new saved plan creates a scope revision and supersedes older unstarted plans.
     pub fn create_plan(&self, request: AssessmentPlanRequest) -> Result<AssessmentJob, String> {
-        if !(1..=2000).contains(&request.max_files) || !(1..=3600).contains(&request.budget_seconds)
-        {
-            return Err("file budget must be 1–2000; time budget must be 1–3600 seconds".into());
-        }
+        // 0 means an unrestricted project-wide scope or time budget. Every
+        // file is hashed incrementally, rather than loaded into RAM at once.
         if request.tools.is_empty()
             || request.tools.len() > 2
             || request
@@ -391,7 +389,7 @@ impl<'a> AssessmentJobs<'a> {
         if cancelled {
             return Err("cancellation requested; stopped at analyzer boundary".into());
         }
-        if started.elapsed().as_secs() >= job.budget_seconds {
+        if job.budget_seconds != 0 && started.elapsed().as_secs() >= job.budget_seconds {
             return Err("time budget exceeded at analyzer boundary".into());
         }
         Ok(())
@@ -485,29 +483,30 @@ impl<'a> AssessmentJobs<'a> {
         if !root.is_dir() {
             return Err("project root is not a directory".into());
         }
-        let mut statement = self.database.connection().prepare("SELECT relative_path,content_hash,byte_size,COALESCE(language,''),COALESCE(parse_state,''),COALESCE(last_index_run_id,'') FROM files WHERE project_id=?1 AND is_active=1 ORDER BY relative_path,id LIMIT ?2").map_err(err)?;
-        let files = statement
-            .query_map(params![project_id, max_files + 1], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, u64>(2)?,
-                    r.get::<_, String>(3)?,
-                    r.get::<_, String>(4)?,
-                    r.get::<_, String>(5)?,
-                ))
-            })
-            .map_err(err)?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(err)?;
-        if files.is_empty() || files.len() > max_files {
-            return Err("indexed file count is empty or exceeds plan budget; index the project or raise the file limit".into());
-        }
+        let mut statement = self.database.connection().prepare(
+            "SELECT relative_path,content_hash,byte_size,
+                    COALESCE(language,''),COALESCE(parse_state,''),
+                    COALESCE(last_index_run_id,'')
+             FROM files WHERE project_id=?1 AND is_active=1
+             ORDER BY relative_path,id"
+        ).map_err(err)?;
+        let files = statement.query_map([project_id], |r| {
+            Ok((
+                r.get::<_, String>(0)?, r.get::<_, String>(1)?,
+                r.get::<_, u64>(2)?, r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?, r.get::<_, String>(5)?
+            ))
+        }).map_err(err)?;
         let mut digest = Sha256::new();
-        digest.update(b"assessment-v1:appsec-v1:code-quality-v1");
+        digest.update(b"assessment-v2:streamed-source-scope");
         digest.update(serde_json::to_vec(&(stored, root.to_string_lossy())).map_err(err)?);
-        let mut total = 0u64;
-        for file in &files {
+        let mut count = 0usize;
+        for file in files {
+            let file = file.map_err(err)?;
+            count = count.saturating_add(1);
+            if max_files != 0 && count > max_files {
+                return Err("indexed file count exceeds explicitly configured review budget".into());
+            }
             let relative = Path::new(&file.0);
             if relative
                 .components()
@@ -526,39 +525,37 @@ impl<'a> AssessmentJobs<'a> {
                     return Err("assessment input symlinks are not supported".into());
                 }
             }
-            // Reject FIFOs/devices/directories before opening, so static special files cannot block planning.
             if !fs::symlink_metadata(&path).map_err(err)?.is_file() {
                 return Err("assessment inputs must be regular files".into());
             }
             let mut handle = fs::File::open(&path).map_err(err)?;
             let metadata = handle.metadata().map_err(err)?;
-            total = total.saturating_add(metadata.len());
-            if !metadata.is_file() || metadata.len() > MAX_FILE_BYTES || total > MAX_TOTAL_BYTES {
-                return Err(
-                    "assessment input exceeds regular-file/5 MiB per-file/32 MiB total bounds"
-                        .into(),
-                );
+            if !metadata.is_file() || metadata.len() != file.2 {
+                return Err("indexed source size changed; reindex before assessment".into());
             }
-            let mut bytes = Vec::new();
-            handle
-                .by_ref()
-                .take(MAX_FILE_BYTES + 1)
-                .read_to_end(&mut bytes)
-                .map_err(err)?;
-            let actual = format!("{:x}", Sha256::digest(&bytes));
-            if bytes.len() as u64 != file.2 || actual != file.1 {
+            let (seen, actual) = stream_source_digest(&mut handle)?;
+            if seen != file.2 || actual != file.1 {
                 return Err("indexed source is stale; reindex before planning or running".into());
             }
-            digest.update(serde_json::to_vec(file).map_err(err)?);
+            digest.update(serde_json::to_vec(&file).map_err(err)?);
+        }
+        if count == 0 {
+            return Err("no active indexed files available for assessment".into());
         }
         // Bind the actual quality inputs, including graph edits outside the index/LSP worker.
-        for (sql, limit) in [
-            ("SELECT json_array(s.id,s.file_id,s.kind,s.name,s.qualified_name,s.parent_symbol_id,s.start_line,s.end_line) FROM symbols s JOIN files f ON f.id=s.file_id WHERE s.project_id=?1 AND s.is_active=1 AND f.is_active=1 ORDER BY s.id LIMIT 200001", 200_000),
-            ("SELECT json_array(i.id,i.source_file_id,i.resolved_target_file_id,i.raw_specifier,i.start_line,i.end_line) FROM import_references i JOIN files source ON source.id=i.source_file_id JOIN files target ON target.id=i.resolved_target_file_id WHERE i.project_id=?1 AND i.resolution_state='resolved_local' AND source.is_active=1 AND target.is_active=1 ORDER BY i.id LIMIT 50001", 50_000),
+        for sql in [
+            "SELECT json_array(s.id,s.file_id,s.kind,s.name,s.qualified_name,s.parent_symbol_id,s.start_line,s.end_line)
+             FROM symbols s JOIN files f ON f.id=s.file_id WHERE s.project_id=?1
+             AND s.is_active=1 AND f.is_active=1 ORDER BY s.id",
+            "SELECT json_array(i.id,i.source_file_id,i.resolved_target_file_id,
+                    i.raw_specifier,i.start_line,i.end_line)
+             FROM import_references i JOIN files source ON source.id=i.source_file_id
+             JOIN files target ON target.id=i.resolved_target_file_id
+             WHERE i.project_id=?1 AND i.resolution_state='resolved_local'
+             AND source.is_active=1 AND target.is_active=1 ORDER BY i.id",
         ] {
             let mut statement = self.database.connection().prepare(sql).map_err(err)?;
-            for (count, row) in statement.query_map([project_id], |r| r.get::<_,String>(0)).map_err(err)?.enumerate() {
-                if count >= limit { return Err("assessment quality graph exceeds bounded analyzer inputs".into()); }
+            for row in statement.query_map([project_id], |r| r.get::<_,String>(0)).map_err(err)? {
                 let value = row.map_err(err)?;
                 digest.update((value.len() as u64).to_le_bytes());
                 digest.update(value.as_bytes());
@@ -570,10 +567,25 @@ impl<'a> AssessmentJobs<'a> {
         Ok((
             root.to_string_lossy().into_owned(),
             format!("{:x}", digest.finalize()),
-            files.len(),
+            count,
         ))
     }
 }
+/// A source snapshot hash uses fixed memory even when the file is tens of
+/// gigabytes. This helper is intentionally independent of any AST parser guard.
+fn stream_source_digest(file: &mut fs::File) -> Result<(u64, String), String> {
+    let mut digest = Sha256::new();
+    let mut bytes = 0u64;
+    let mut buffer = [0u8; 64 * 1024];
+    loop {
+        let count = file.read(&mut buffer).map_err(err)?;
+        if count == 0 { break; }
+        bytes = bytes.saturating_add(count as u64);
+        digest.update(&buffer[..count]);
+    }
+    Ok((bytes, format!("{:x}", digest.finalize())))
+}
+
 fn err(error: impl std::fmt::Display) -> String {
     error.to_string()
 }
@@ -581,6 +593,35 @@ fn err(error: impl std::fmt::Display) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn streaming_snapshot_hash_handles_more_than_previous_32mib_cap() {
+        let directory = tempfile::tempdir().expect("temporary dir");
+        let path = directory.path().join("large_source.txt");
+        let file = fs::File::create(&path).expect("create file");
+        file.set_len(33 * 1024 * 1024).expect("sparse large file");
+        let mut handle = fs::File::open(&path).expect("open source");
+        let (length, digest) = stream_source_digest(&mut handle).expect("streaming digest");
+        assert_eq!(length, 33 * 1024 * 1024);
+        assert_eq!(digest.len(), 64);
+    }
+
+    #[test]
+    fn unlimited_scope_and_deadline_zero_are_supported_explicitly() {
+        let root = tempfile::tempdir().expect("project");
+        fs::write(root.path().join("one.js"), "export const value = 1;").unwrap();
+        let database = Database::open_in_memory().unwrap();
+        let project_id = crate::ProjectIndexService::new(&database)
+            .index_project(root.path()).unwrap().project_id;
+        let jobs = AssessmentJobs::new(&database);
+        let planned = jobs.create_plan(AssessmentPlanRequest {
+            project_id, tools: vec!["code.sast".into()],
+            max_files: 0, budget_seconds: 0,
+        }).expect("no project-wide file/time cap");
+        assert_eq!(planned.file_count, 1);
+        jobs.boundary(&planned, Instant::now() - std::time::Duration::from_secs(7200))
+            .expect("zero deadline must not expire");
+    }
+
     #[test]
     fn cancellation_wins_completion_and_budget_is_checked_at_boundaries() {
         let root = tempfile::tempdir().unwrap();

@@ -481,6 +481,76 @@ async fn index_project(
     result.map_err(|error| error.to_string())?
 }
 
+/// Plan every file from the last completed source inventory. No 2k/20k
+/// project-wide scope limit; each native worker receives bounded chunks.
+#[tauri::command]
+fn plan_deep_scan(
+    project_id: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<codetwin_core::deep_scan_queue::ScanQueueStatus, String> {
+    let _reservation = reserve_assessment(&state)?;
+    with_database(&state, |database| {
+        codetwin_core::deep_scan_queue::ScanQueue::new(database).plan(&project_id)
+    })
+}
+
+/// Immutable persisted counters are read through a separate SQLite connection
+/// while a background worker is processing, never an in-memory timer.
+#[tauri::command]
+fn deep_scan_status(
+    project_id: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<Option<codetwin_core::deep_scan_queue::ScanQueueStatus>, String> {
+    with_database(&state, |database| {
+        codetwin_core::deep_scan_queue::ScanQueue::new(database).latest(&project_id)
+    })
+}
+
+#[tauri::command]
+fn deep_scan_events(
+    id: String,
+    after_seq: i64,
+    state: tauri::State<'_, AppState>,
+) -> Result<Vec<codetwin_core::deep_scan_queue::DeepScanEvent>, String> {
+    with_database(&state, |database| {
+        codetwin_core::deep_scan_queue::ScanQueue::new(database).events(&id, after_seq)
+    })
+}
+
+#[tauri::command]
+async fn run_deep_scan(
+    id: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<codetwin_core::deep_scan_queue::ScanQueueStatus, String> {
+    let reservation = reserve_assessment(&state)?;
+    let database_path = state.database_path.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let _reservation = reservation;
+        let database = Database::open(database_path).map_err(|e| e.to_string())?;
+        codetwin_core::deep_scan_queue::ScanQueue::new(&database).run_until_stopped(&id)
+    }).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn pause_deep_scan(
+    id: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<codetwin_core::deep_scan_queue::ScanQueueStatus, String> {
+    with_database(&state, |database| {
+        codetwin_core::deep_scan_queue::ScanQueue::new(database).pause(&id)
+    })
+}
+
+#[tauri::command]
+fn cancel_deep_scan(
+    id: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<codetwin_core::deep_scan_queue::ScanQueueStatus, String> {
+    with_database(&state, |database| {
+        codetwin_core::deep_scan_queue::ScanQueue::new(database).cancel(&id)
+    })
+}
+
 #[tauri::command]
 fn project_index_checkpoint(
     project_id: String,
@@ -1206,6 +1276,11 @@ fn main() {
                 web_security_testing::adversarial::now_ms(),
             )
             .map_err(std::io::Error::other)?;
+            // Durable passive scan chunks keep completed per-file receipts.
+            // An interrupted worker becomes paused; it is never auto-certified.
+            codetwin_core::deep_scan_queue::ScanQueue::new(&database)
+                .recover_interrupted()
+                .map_err(std::io::Error::other)?;
             let repair_backup_root = app_data_dir.join("repair-backups");
             RepairApplicationService::new(&database)
                 .recover_interrupted_applications(&repair_backup_root)
@@ -1366,6 +1441,12 @@ fn main() {
             security_graph,
             security_graph_runs,
             project_index_checkpoint,
+            plan_deep_scan,
+            deep_scan_status,
+            deep_scan_events,
+            run_deep_scan,
+            pause_deep_scan,
+            cancel_deep_scan,
             list_project_files,
             list_indexed_file_page,
             get_file,

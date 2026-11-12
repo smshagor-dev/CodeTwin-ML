@@ -90,6 +90,32 @@ export type ProjectIndexProgress = {
   current_file: string | null;
 };
 
+export type DeepScanEvent = {
+  seq: number;
+  kind: string;
+  message: string | null;
+  created_at: string;
+};
+
+export type DeepScanStatus = {
+  id: string;
+  project_id: string;
+  index_run_id: string;
+  status: "planned" | "running" | "paused" | "finalizing" | "cancelled" | "partial" | "verified" | "failed";
+  total_files: number;
+  processed_files: number;
+  analyzed_files: number;
+  unsupported_files: number;
+  oversized_files: number;
+  stale_files: number;
+  error_files: number;
+  total_chunks: number;
+  completed_chunks: number;
+  leased_chunks: number;
+  security_run_id: string | null;
+  message: string | null;
+};
+
 export type IndexCheckpoint = {
   project_id: string;
   run_id: string;
