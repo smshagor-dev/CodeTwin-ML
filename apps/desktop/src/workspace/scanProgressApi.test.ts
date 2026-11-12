@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 
 import {
   appendEvents,
+  emptyScanSnapshot,
+  foldEvents,
   isTerminal,
   phaseLabel,
   summarize,
@@ -73,6 +75,27 @@ describe("scan progress helpers", () => {
     // Cap bounds memory.
     const many = Array.from({ length: 10 }, (_, i) => ev(i + 1, "file_indexed"));
     expect(appendEvents([], many, 4).map((e) => e.seq)).toEqual([7, 8, 9, 10]);
+  });
+
+  it("retains exact counters past 20,000 events while the visible log stays capped", () => {
+    let snapshot = emptyScanSnapshot();
+    let recent: ScanProgressEvent[] = [];
+    for (let page = 0; page < 42; page += 1) {
+      const batch = Array.from({ length: 500 }, (_, i) =>
+        ev(page * 500 + i + 1, "file_indexed", { routes: 1 }));
+      snapshot = foldEvents(snapshot, batch);
+      recent = appendEvents(recent, batch, 200);
+    }
+    expect(snapshot.indexed).toBe(21_000);
+    expect(snapshot.routes).toBe(21_000);
+    expect(snapshot.filesProcessed).toBe(21_000);
+    expect(snapshot.lastSeq).toBe(21_000);
+    expect(recent).toHaveLength(200);
+    // Replaying a page after a transient network failure cannot double count.
+    snapshot = foldEvents(snapshot, [ev(20_999, "file_indexed"), ev(21_000, "file_indexed")]);
+    expect(snapshot.indexed).toBe(21_000);
+    snapshot = foldEvents(snapshot, [ev(21_001, "run_completed")]);
+    expect(snapshot.state).toBe("completed");
   });
 
   it("knows terminal phases and labels phases for humans", () => {
