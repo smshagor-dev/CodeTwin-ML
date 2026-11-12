@@ -11,6 +11,14 @@ CREATE TABLE deep_scan_runs (
     status TEXT NOT NULL CHECK(status IN ('planned','running','paused','finalizing','cancelled','partial','verified','failed')),
     total_files INTEGER NOT NULL DEFAULT 0 CHECK(total_files >= 0),
     total_chunks INTEGER NOT NULL DEFAULT 0 CHECK(total_chunks >= 0),
+    processed_files INTEGER NOT NULL DEFAULT 0 CHECK(processed_files >= 0),
+    analyzed_files INTEGER NOT NULL DEFAULT 0 CHECK(analyzed_files >= 0),
+    unsupported_files INTEGER NOT NULL DEFAULT 0 CHECK(unsupported_files >= 0),
+    oversized_files INTEGER NOT NULL DEFAULT 0 CHECK(oversized_files >= 0),
+    stale_files INTEGER NOT NULL DEFAULT 0 CHECK(stale_files >= 0),
+    error_files INTEGER NOT NULL DEFAULT 0 CHECK(error_files >= 0),
+    completed_chunks INTEGER NOT NULL DEFAULT 0 CHECK(completed_chunks >= 0),
+    leased_chunks INTEGER NOT NULL DEFAULT 0 CHECK(leased_chunks >= 0),
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     finished_at TEXT,
@@ -63,3 +71,41 @@ CREATE TABLE deep_scan_events (
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY(run_id, seq)
 );
+
+-- File receipt + counters update in the same SQLite statement. If the process
+-- crashes after a receipt is recorded, live totals remain correct on restart.
+-- State replays do not double count and the UI uses O(1) status reads.
+CREATE TRIGGER trg_deep_scan_file_counters
+AFTER UPDATE OF status ON deep_scan_files
+WHEN NEW.status != OLD.status
+BEGIN
+    UPDATE deep_scan_runs SET
+        processed_files = processed_files
+            + (NEW.status != 'pending') - (OLD.status != 'pending'),
+        analyzed_files = analyzed_files
+            + (NEW.status = 'analyzed') - (OLD.status = 'analyzed'),
+        unsupported_files = unsupported_files
+            + (NEW.status = 'unsupported') - (OLD.status = 'unsupported'),
+        oversized_files = oversized_files
+            + (NEW.status = 'oversized') - (OLD.status = 'oversized'),
+        stale_files = stale_files
+            + (NEW.status = 'stale') - (OLD.status = 'stale'),
+        error_files = error_files
+            + (NEW.status IN ('read_error','parse_error'))
+            - (OLD.status IN ('read_error','parse_error')),
+        updated_at = CURRENT_TIMESTAMP
+    WHERE id = (SELECT run_id FROM deep_scan_chunks WHERE id = NEW.chunk_id);
+END;
+
+CREATE TRIGGER trg_deep_scan_chunk_counters
+AFTER UPDATE OF status ON deep_scan_chunks
+WHEN NEW.status != OLD.status
+BEGIN
+    UPDATE deep_scan_runs SET
+        completed_chunks = completed_chunks
+            + (NEW.status = 'completed') - (OLD.status = 'completed'),
+        leased_chunks = leased_chunks
+            + (NEW.status = 'leased') - (OLD.status = 'leased'),
+        updated_at = CURRENT_TIMESTAMP
+    WHERE id = NEW.run_id;
+END;
