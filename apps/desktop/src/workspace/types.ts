@@ -90,6 +90,14 @@ export type ProjectIndexProgress = {
   current_file: string | null;
 };
 
+export type IndexCheckpoint = {
+  project_id: string;
+  run_id: string;
+  staged_files: number;
+  updated_at: string;
+  status: string;
+};
+
 export type IndexSummary = {
   project_id: string;
   run_id: string;
