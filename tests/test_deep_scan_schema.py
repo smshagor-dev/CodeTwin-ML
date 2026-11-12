@@ -126,6 +126,58 @@ class DeepScanSchemaTests(unittest.TestCase):
             [row[1] for row in self.db.execute("PRAGMA table_info(deep_scan_runs)")]
         )
 
+    def test_quality_stage_migration_preserves_prior_stage_results(self):
+        self.apply("0078_stream_unparsed_receipts.sql")
+        self.apply("0079_deep_scan_queue.sql")
+        self.apply("0080_deep_scan_secret_stage.sql")
+        self.db.execute(
+            "INSERT INTO deep_scan_runs(id,project_id,index_run_id,root_path,status,"
+            "total_files,total_chunks,secret_coverage_complete)"
+            " VALUES('job','p','index','/safe','partial',3,1,1)"
+        )
+        self.apply("0081_deep_scan_quality_stage.sql")
+        self.db.execute(
+            "INSERT INTO analysis_runs(id) VALUES('quality-run')"
+        )
+        self.db.execute(
+            "UPDATE deep_scan_runs SET quality_run_id='quality-run',"
+            "quality_complete=1,quality_note=NULL WHERE id='job'"
+        )
+        result = self.db.execute(
+            "SELECT status,total_files,secret_coverage_complete,"
+            "quality_run_id,quality_complete FROM deep_scan_runs WHERE id='job'"
+        ).fetchone()
+        self.assertEqual(result, ("partial", 3, 1, "quality-run", 1))
+        self.apply("0081_deep_scan_quality_stage.down.sql")
+        preserved = self.db.execute(
+            "SELECT status,total_files,secret_coverage_complete FROM deep_scan_runs"
+        ).fetchone()
+        self.assertEqual(preserved, ("partial", 3, 1))
+
+    def test_quality_stage_failure_does_not_become_verified(self):
+        self.apply("0078_stream_unparsed_receipts.sql")
+        self.apply("0079_deep_scan_queue.sql")
+        self.apply("0080_deep_scan_secret_stage.sql")
+        self.apply("0081_deep_scan_quality_stage.sql")
+        self.db.execute(
+            "INSERT INTO deep_scan_runs(id,project_id,index_run_id,root_path,status,"
+            "total_files,total_chunks) VALUES('job','p','index','/safe','partial',2,1)"
+        )
+        self.db.execute(
+            "UPDATE deep_scan_runs SET quality_complete=0,"
+            "quality_note='unsupported graph stage' WHERE id='job'"
+        )
+        self.assertEqual(
+            self.db.execute(
+                "SELECT status,quality_complete FROM deep_scan_runs"
+            ).fetchone(),
+            ("partial", 0),
+        )
+        with self.assertRaises(sqlite3.IntegrityError):
+            self.db.execute(
+                "UPDATE deep_scan_runs SET quality_complete=2 WHERE id='job'"
+            )
+
     def test_one_active_run_per_project_and_safe_rollback(self):
         self.apply("0078_stream_unparsed_receipts.sql")
         self.apply("0079_deep_scan_queue.sql")
