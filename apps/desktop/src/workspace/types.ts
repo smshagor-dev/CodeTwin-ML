@@ -514,6 +514,21 @@ export type WebScanRecord = {
   cancelled_at: string | null;
 };
 
+export type WebDiscoveryStatus = {
+  scan_id: string;
+  status: "running" | "paused" | "cancelled" | "completed";
+  queued: number;
+  leased: number;
+  completed: number;
+  failed: number;
+  skipped: number;
+  omitted_links: number;
+  truncated: number;
+  requests_observed: number;
+  response_bytes: number;
+  message: string | null;
+};
+
 export type WebScanCoverageRecord = {
   scan_id: string;
   execution_finished: boolean;
