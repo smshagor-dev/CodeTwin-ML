@@ -9,6 +9,7 @@ use std::{
 use rusqlite::{params, Connection, OptionalExtension, Params};
 use serde_json::{json, Value};
 use source_indexer::{IndexResult, IndexedFile, IndexedImportBinding, IndexedSymbol, ParseState};
+pub use source_indexer::IndexProgress;
 use thiserror::Error;
 
 use crate::{
@@ -17,6 +18,8 @@ use crate::{
     symbol_fingerprint, AnalysisStatus, Database, GraphSummary, IndexDelta, IndexSummary,
     PhpPsr4Root, ProjectRecord,
 };
+
+mod streaming;
 
 const DEFAULT_CONFIG_JSON: &str = "{}";
 const MAX_COMPOSER_JSON_BYTES: u64 = 1024 * 1024;
@@ -103,6 +106,17 @@ pub enum IndexServiceError {
     Index(#[from] source_indexer::IndexError),
     #[error("unsafe relative path: {0}")]
     UnsafeRelativePath(String),
+    #[error("source file changed after staging: {0}")]
+    SourceChanged(String),
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct IndexCheckpoint {
+    pub project_id: String,
+    pub run_id: String,
+    pub staged_files: usize,
+    pub updated_at: String,
+    pub status: String,
 }
 
 pub struct ProjectIndexService<'a> {
@@ -114,12 +128,32 @@ impl<'a> ProjectIndexService<'a> {
         Self { database }
     }
 
+    /// A persisted incomplete source import can resume with the same project path.
+    pub fn checkpoint(&self, project_id: &str) -> Result<Option<IndexCheckpoint>, IndexServiceError> {
+        self.database.connection().query_row(
+            "SELECT r.project_id, r.run_id, COUNT(f.relative_path_identity),
+                    r.updated_at, r.status
+             FROM source_index_stream_runs r
+             LEFT JOIN source_index_stream_files f ON f.project_id = r.project_id
+             WHERE r.project_id = ?1
+             GROUP BY r.project_id, r.run_id, r.updated_at, r.status",
+            [project_id],
+            |row| Ok(IndexCheckpoint {
+                project_id: row.get(0)?,
+                run_id: row.get(1)?,
+                staged_files: to_usize(row.get::<_, i64>(2)?),
+                updated_at: row.get(3)?,
+                status: row.get(4)?,
+            }),
+        ).optional().map_err(Into::into)
+    }
+
     pub fn open_project(&self, root: impl AsRef<Path>) -> Result<ProjectRecord, IndexServiceError> {
         open_project(self.database.connection(), root.as_ref())
     }
 
     pub fn index_project(&self, root: impl AsRef<Path>) -> Result<IndexSummary, IndexServiceError> {
-        self.index_project_internal(root.as_ref(), None, false)
+        self.index_project_internal(root.as_ref(), None, false, None)
     }
 
     pub fn index_project_with_cancel(
@@ -127,14 +161,14 @@ impl<'a> ProjectIndexService<'a> {
         root: impl AsRef<Path>,
         cancelled: &AtomicBool,
     ) -> Result<IndexSummary, IndexServiceError> {
-        self.index_project_internal(root.as_ref(), Some(cancelled), false)
+        self.index_project_internal(root.as_ref(), Some(cancelled), false, None)
     }
 
     pub fn rebuild_project(
         &self,
         root: impl AsRef<Path>,
     ) -> Result<IndexSummary, IndexServiceError> {
-        self.index_project_internal(root.as_ref(), None, true)
+        self.index_project_internal(root.as_ref(), None, true, None)
     }
 
     pub fn rebuild_project_with_cancel(
@@ -142,7 +176,25 @@ impl<'a> ProjectIndexService<'a> {
         root: impl AsRef<Path>,
         cancelled: &AtomicBool,
     ) -> Result<IndexSummary, IndexServiceError> {
-        self.index_project_internal(root.as_ref(), Some(cancelled), true)
+        self.index_project_internal(root.as_ref(), Some(cancelled), true, None)
+    }
+
+    pub fn index_project_with_progress(
+        &self,
+        root: impl AsRef<Path>,
+        cancelled: &AtomicBool,
+        progress: &dyn Fn(IndexProgress),
+    ) -> Result<IndexSummary, IndexServiceError> {
+        self.index_project_internal(root.as_ref(), Some(cancelled), false, Some(progress))
+    }
+
+    pub fn rebuild_project_with_progress(
+        &self,
+        root: impl AsRef<Path>,
+        cancelled: &AtomicBool,
+        progress: &dyn Fn(IndexProgress),
+    ) -> Result<IndexSummary, IndexServiceError> {
+        self.index_project_internal(root.as_ref(), Some(cancelled), true, Some(progress))
     }
 
     fn index_project_internal(
@@ -150,7 +202,11 @@ impl<'a> ProjectIndexService<'a> {
         root: &Path,
         cancelled: Option<&AtomicBool>,
         full_rebuild: bool,
+        progress: Option<&dyn Fn(IndexProgress)>,
     ) -> Result<IndexSummary, IndexServiceError> {
+        if let (Some(cancelled), Some(notify)) = (cancelled, progress) {
+            return streaming::index_streamed(self, root, cancelled, full_rebuild, notify);
+        }
         let started = Instant::now();
         let project = self.open_project(root)?;
         let root = PathBuf::from(&project.root_path);
@@ -193,11 +249,16 @@ impl<'a> ProjectIndexService<'a> {
             ],
         )?;
 
-        let index_result = match cancelled {
-            Some(cancelled) => {
+        let index_result = match (cancelled, progress) {
+            (Some(cancelled), Some(notify)) => {
+                source_indexer::index_project_with_cancel_and_progress(
+                    &root, &known_hashes, cancelled, notify,
+                )
+            }
+            (Some(cancelled), None) => {
                 source_indexer::index_project_with_cancel(&root, &known_hashes, cancelled)
             }
-            None => source_indexer::index_project(&root, &known_hashes),
+            (None, _) => source_indexer::index_project(&root, &known_hashes),
         };
         let result = match index_result {
             Ok(result) => result,
@@ -211,6 +272,15 @@ impl<'a> ProjectIndexService<'a> {
             }
         };
 
+        if let Some(notify) = progress {
+            let count = result.indexed_files.len()
+                + result.unchanged_files.len() + result.skipped_files.len();
+            notify(IndexProgress {
+                phase: "persisting".into(), files_discovered: count,
+                files_processed: count, files_total: Some(count),
+                percent: Some(99), current_file: None,
+            });
+        }
         match persist_index_result(
             self.database.connection(),
             &project,
@@ -219,7 +289,18 @@ impl<'a> ProjectIndexService<'a> {
             &result,
             started,
         ) {
-            Ok(summary) => Ok(summary),
+            Ok(summary) => {
+                if let Some(notify) = progress {
+                    notify(IndexProgress {
+                        phase: "completed".into(),
+                        files_discovered: summary.delta.files_scanned,
+                        files_processed: summary.delta.files_scanned,
+                        files_total: Some(summary.delta.files_scanned),
+                        percent: Some(100), current_file: None,
+                    });
+                }
+                Ok(summary)
+            },
             Err(error) => {
                 let _ = mark_run_failed(
                     self.database.connection(),
@@ -2423,6 +2504,30 @@ class UserController
             .is_some_and(|values| values.iter().any(|value| value == "header")));
         assert_eq!(content_type.as_deref(), Some("application/json"));
     }
+    #[test]
+    fn import_progress_reaches_100_only_after_sqlite_commit() {
+        let repository = tempdir().expect("repository");
+        fs::write(repository.path().join("sample.js"), "export const ready = true;")
+            .expect("source");
+        let database = Database::open_in_memory().expect("database");
+        let cancelled = std::sync::atomic::AtomicBool::new(false);
+        let events = std::sync::Mutex::new(Vec::new());
+        let index = ProjectIndexService::new(&database)
+            .index_project_with_progress(repository.path(), &cancelled, &|event| {
+                events.lock().expect("events").push(event);
+            })
+            .expect("successful import");
+        assert_eq!(index.delta.files_scanned, 1);
+        let events = events.lock().expect("events");
+        assert!(events.len() >= 4);
+        assert_eq!(events.last().unwrap().phase, "completed");
+        assert_eq!(events.last().unwrap().percent, Some(100));
+        assert_eq!(
+            events.iter().filter(|event| event.percent == Some(100)).count(), 1,
+            "only the persisted completion event may claim 100 percent"
+        );
+    }
+
     #[test]
     fn parse_errors_are_persisted_in_run_metrics() {
         let repository = tempdir().expect("repository");

@@ -152,7 +152,7 @@ use supply_chain_commands::{
     run_dependency_audit, run_secret_history_scan, run_secret_scan, secret_history_runs,
     secret_scan_history,
 };
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 use web_security_commands::{
     cancel_web_security_scan, export_web_security_report, generate_web_security_report,
     get_web_security_scan, list_source_routes, list_web_security_endpoints,
@@ -423,8 +423,13 @@ fn list_security_tools(
 }
 
 #[tauri::command]
-fn discover_project(path: String) -> Result<ProjectProfile, String> {
-    project_discovery::discover_project(path).map_err(|error| error.to_string())
+async fn discover_project(path: String) -> Result<ProjectProfile, String> {
+    // A large source tree must never block Tauri's UI event loop during import.
+    tauri::async_runtime::spawn_blocking(move || {
+        project_discovery::discover_project(path).map_err(|error| error.to_string())
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
@@ -432,6 +437,7 @@ async fn index_project(
     path: String,
     full_rebuild: Option<bool>,
     state: tauri::State<'_, AppState>,
+    app: tauri::AppHandle,
 ) -> Result<IndexSummary, String> {
     if state.index_running.swap(true, Ordering::SeqCst) {
         return Err("project indexing is already running".to_string());
@@ -443,16 +449,32 @@ async fn index_project(
     let result = tauri::async_runtime::spawn_blocking(move || {
         let database = Database::open(database_path).map_err(|error| error.to_string())?;
         let service = ProjectIndexService::new(&database);
+        let report = |progress: codetwin_core::persistent_index::IndexProgress| {
+            // Index events only describe work actually performed, never a timer.
+            let _ = app.emit("project-index://progress", progress);
+        };
         let result = if full_rebuild.unwrap_or(false) {
-            service.rebuild_project_with_cancel(path, cancelled.as_ref())
+            service.rebuild_project_with_progress(path, cancelled.as_ref(), &report)
         } else {
-            service.index_project_with_cancel(path, cancelled.as_ref())
+            service.index_project_with_progress(path, cancelled.as_ref(), &report)
         };
         result.map_err(|error| error.to_string())
     })
     .await;
     running.store(false, Ordering::SeqCst);
     result.map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+fn project_index_checkpoint(
+    project_id: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<Option<codetwin_core::persistent_index::IndexCheckpoint>, String> {
+    with_database(&state, |database| {
+        ProjectIndexService::new(database)
+            .checkpoint(&project_id)
+            .map_err(|error| error.to_string())
+    })
 }
 
 #[tauri::command]
@@ -500,6 +522,22 @@ fn list_file_symbols(
     with_database(&state, |database| {
         ProjectQueryService::new(database)
             .list_file_symbols(&file_id, limit)
+            .map_err(|error| error.to_string())
+    })
+}
+
+/// Fixed-size keyset pages, with no ceiling on total indexed project files.
+#[tauri::command]
+fn list_indexed_file_page(
+    project_id: String,
+    search: Option<String>,
+    cursor: Option<codetwin_core::query_service::FilePageCursor>,
+    page_size: usize,
+    state: tauri::State<'_, AppState>,
+) -> Result<codetwin_core::query_service::FilePage, String> {
+    with_database(&state, |database| {
+        ProjectQueryService::new(database)
+            .list_files_page(&project_id, search.as_deref(), cursor.as_ref(), page_size)
             .map_err(|error| error.to_string())
     })
 }
@@ -1212,7 +1250,9 @@ fn main() {
             discover_project,
             index_project,
             cancel_project_index,
+            project_index_checkpoint,
             list_project_files,
+            list_indexed_file_page,
             get_file,
             list_file_symbols,
             search_symbols,

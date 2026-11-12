@@ -20,9 +20,9 @@ use tree_sitter::{Language, Parser, Query, QueryCursor, StreamingIterator};
 use walkdir::{DirEntry, WalkDir};
 
 const MAX_SOURCE_BYTES: u64 = 5 * 1024 * 1024;
-const MAX_PROJECT_SOURCE_FILES: usize = 20_000;
-const MAX_PROJECT_SOURCE_BYTES: u64 = 256 * 1024 * 1024;
-const MAX_PROJECT_INDEX_ELAPSED: Duration = Duration::from_secs(120);
+// Project-wide size and elapsed-time caps are not supported for regular imports.
+// Explicit per-run IndexLimits remain available in tests; large single files
+// retain a separate parser memory guard and are reported as skipped.
 const TYPESCRIPT_DEFINITIONS_QUERY: &str = include_str!("../queries/typescript.scm");
 pub const INDEXER_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const QUERY_VERSION: &str = "definitions-v2-imports-v3-routes-v46-handlers-v35";
@@ -37,6 +37,28 @@ pub enum IndexError {
     ResourceLimit(String),
     #[error("source index cancelled")]
     Cancelled,
+    #[error("directory traversal failed (index incomplete): {0}")]
+    Traversal(String),
+    #[error("durable index staging failed: {0}")]
+    Staging(String),
+}
+
+/// Result of comparing a verified file hash with completed or interrupted state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StreamDisposition {
+    Parse,
+    Unchanged,
+    ReuseStaged,
+}
+
+/// A single file's index result; the consumer is responsible for durable
+/// batches instead of holding every AST-derived observation in RAM.
+#[derive(Debug)]
+pub enum StreamEntry {
+    Indexed(IndexedFile),
+    Unchanged { relative_path: String, content_hash: String },
+    ReuseStaged { relative_path: String, content_hash: String },
+    Skipped(SkippedFile),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -142,6 +164,16 @@ pub struct SkippedFile {
     pub reason: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IndexProgress {
+    pub phase: String,
+    pub files_discovered: usize,
+    pub files_processed: usize,
+    pub files_total: Option<usize>,
+    pub percent: Option<u8>,
+    pub current_file: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct IndexResult {
     pub indexed_files: Vec<IndexedFile>,
@@ -190,9 +222,9 @@ impl Default for IndexLimits {
     fn default() -> Self {
         Self {
             max_file_bytes: MAX_SOURCE_BYTES,
-            max_source_files: MAX_PROJECT_SOURCE_FILES,
-            max_total_source_bytes: MAX_PROJECT_SOURCE_BYTES,
-            max_elapsed: MAX_PROJECT_INDEX_ELAPSED,
+            max_source_files: usize::MAX,
+            max_total_source_bytes: u64::MAX,
+            max_elapsed: Duration::MAX,
         }
     }
 }
@@ -214,6 +246,21 @@ pub fn index_project_with_cancel(
         known_hashes,
         IndexLimits::default(),
         Some(cancelled),
+        None,
+    )
+}
+
+/// Discover every eligible source path first, then report real indexing counts.
+/// The total is fixed after discovery and percent never reaches 100 before the
+/// SQLite transaction is committed by ProjectIndexService.
+pub fn index_project_with_cancel_and_progress(
+    root: impl AsRef<Path>,
+    known_hashes: &BTreeMap<String, String>,
+    cancelled: &AtomicBool,
+    progress: &dyn Fn(IndexProgress),
+) -> Result<IndexResult, IndexError> {
+    index_project_with_limits_and_cancel(
+        root.as_ref(), known_hashes, IndexLimits::default(), Some(cancelled), Some(progress),
     )
 }
 
@@ -222,7 +269,7 @@ fn index_project_with_limits(
     known_hashes: &BTreeMap<String, String>,
     limits: IndexLimits,
 ) -> Result<IndexResult, IndexError> {
-    index_project_with_limits_and_cancel(root, known_hashes, limits, None)
+    index_project_with_limits_and_cancel(root, known_hashes, limits, None, None)
 }
 
 fn index_project_with_limits_and_cancel(
@@ -230,6 +277,7 @@ fn index_project_with_limits_and_cancel(
     known_hashes: &BTreeMap<String, String>,
     limits: IndexLimits,
     cancelled: Option<&AtomicBool>,
+    progress: Option<&dyn Fn(IndexProgress)>,
 ) -> Result<IndexResult, IndexError> {
     if !root.exists() {
         return Err(IndexError::MissingRoot(root.display().to_string()));
@@ -242,12 +290,50 @@ fn index_project_with_limits_and_cancel(
     let mut source_files_seen = 0usize;
     let mut source_bytes_seen = 0u64;
     let started = Instant::now();
+    let mut source_total = 0usize;
+    // A preflight pass establishes an honest denominator without loading a
+    // project-sized list of pathnames into memory.
+    if let Some(notify) = progress {
+        notify(IndexProgress {
+            phase: "discovering".into(), files_discovered: 0, files_processed: 0,
+            files_total: None, percent: None, current_file: None,
+        });
+        let entries = WalkDir::new(root)
+            .follow_links(false)
+            .into_iter()
+            .filter_entry(|entry| !should_prune(entry));
+        for entry in entries {
+            if cancelled.is_some_and(|flag| flag.load(Ordering::SeqCst)) {
+                return Err(IndexError::Cancelled);
+            }
+            if started.elapsed() > limits.max_elapsed {
+                return Err(IndexError::ResourceLimit("elapsed_time_ms exceeded".into()));
+            }
+            let entry = entry.map_err(|error| IndexError::Traversal(error.to_string()))?;
+            if entry.file_type().is_file() && language_spec(entry.path()).is_some() {
+                source_total = source_total.saturating_add(1);
+                if source_total % 256 == 0 {
+                    notify(IndexProgress {
+                        phase: "discovering".into(), files_discovered: source_total,
+                        files_processed: 0, files_total: None, percent: None,
+                        current_file: None,
+                    });
+                }
+            }
+        }
+        notify(IndexProgress {
+            phase: "indexing".into(), files_discovered: source_total,
+            files_processed: 0, files_total: Some(source_total), percent: Some(0),
+            current_file: None,
+        });
+    }
     let walker = WalkDir::new(root)
         .follow_links(false)
         .into_iter()
         .filter_entry(|entry| !should_prune(entry));
 
-    for entry in walker.filter_map(Result::ok) {
+    for entry in walker {
+        let entry = entry.map_err(|error| IndexError::Traversal(error.to_string()))?;
         if cancelled.is_some_and(|flag| flag.load(Ordering::SeqCst)) {
             return Err(IndexError::Cancelled);
         }
@@ -265,6 +351,18 @@ fn index_project_with_limits_and_cancel(
             continue;
         };
         source_files_seen = source_files_seen.saturating_add(1);
+        if let Some(notify) = progress {
+            if source_files_seen == 1 || source_files_seen % 32 == 0 {
+                let processed = source_files_seen - 1;
+                let percent = (processed.saturating_mul(99) / source_total.max(1)).min(99) as u8;
+                notify(IndexProgress {
+                    phase: "indexing".into(), files_discovered: source_total,
+                    files_processed: processed, files_total: Some(source_total),
+                    percent: Some(percent),
+                    current_file: Some(normalized_relative_path(root, path)),
+                });
+            }
+        }
         if source_files_seen > limits.max_source_files {
             return Err(IndexError::ResourceLimit(format!(
                 "source_file_count>{}; last_path={}",
@@ -342,6 +440,14 @@ fn index_project_with_limits_and_cancel(
         }
     }
 
+    if let Some(notify) = progress {
+        notify(IndexProgress {
+            phase: "indexing".into(), files_discovered: source_total,
+            files_processed: source_files_seen, files_total: Some(source_total),
+            percent: Some(99), current_file: None,
+        });
+    }
+
     result
         .indexed_files
         .sort_by(|left, right| left.relative_path.cmp(&right.relative_path));
@@ -350,6 +456,127 @@ fn index_project_with_limits_and_cancel(
         .skipped_files
         .sort_by(|left, right| left.relative_path.cmp(&right.relative_path));
     Ok(result)
+}
+
+
+const STREAM_PROGRESS_EVERY: usize = 32;
+
+/// Stream source indexing into a durable consumer one file at a time.
+/// The consumer must commit bounded batches and support idempotent overwrite.
+/// Current-hash lookup determines whether a previously staged receipt can be
+/// safely reused; stale content is always parsed again.
+pub fn index_project_to_sink(
+    root: impl AsRef<Path>,
+    cancelled: &AtomicBool,
+    progress: &dyn Fn(IndexProgress),
+    disposition: &dyn Fn(&str, &str) -> Result<StreamDisposition, String>,
+    sink: &mut dyn FnMut(StreamEntry) -> Result<(), String>,
+) -> Result<usize, IndexError> {
+    let root = root.as_ref();
+    if !root.is_dir() {
+        return if root.exists() {
+            Err(IndexError::NotDirectory(root.display().to_string()))
+        } else {
+            Err(IndexError::MissingRoot(root.display().to_string()))
+        };
+    }
+    let mut total = 0usize;
+    progress(IndexProgress {
+        phase: "discovering".into(), files_discovered: 0, files_processed: 0,
+        files_total: None, percent: None, current_file: None,
+    });
+    for entry in WalkDir::new(root).follow_links(false)
+        .into_iter().filter_entry(|entry| !should_prune(entry)) {
+        if cancelled.load(Ordering::SeqCst) { return Err(IndexError::Cancelled); }
+        let entry = entry.map_err(|e| IndexError::Traversal(e.to_string()))?;
+        if entry.file_type().is_file() && language_spec(entry.path()).is_some() {
+            total = total.saturating_add(1);
+            if total % 256 == 0 {
+                progress(IndexProgress {
+                    phase: "discovering".into(), files_discovered: total,
+                    files_processed: 0, files_total: None,
+                    percent: None, current_file: None,
+                });
+            }
+        }
+    }
+    progress(IndexProgress {
+        phase: "indexing".into(), files_discovered: total, files_processed: 0,
+        files_total: Some(total), percent: Some(0), current_file: None,
+    });
+
+    let mut processed = 0usize;
+    for entry in WalkDir::new(root).follow_links(false)
+        .into_iter().filter_entry(|entry| !should_prune(entry)) {
+        if cancelled.load(Ordering::SeqCst) { return Err(IndexError::Cancelled); }
+        let entry = entry.map_err(|e| IndexError::Traversal(e.to_string()))?;
+        if !entry.file_type().is_file() { continue; }
+        let path = entry.path();
+        let Some(spec) = language_spec(path) else { continue };
+        let relative_path = normalized_relative_path(root, path);
+        let indexed = match entry.metadata() {
+            Err(e) => StreamEntry::Skipped(SkippedFile {
+                relative_path: relative_path.clone(), reason: format!("metadata_error:{e}"),
+            }),
+            Ok(metadata) if metadata.len() > MAX_SOURCE_BYTES => {
+                StreamEntry::Skipped(SkippedFile {
+                    relative_path: relative_path.clone(),
+                    reason: format!("source_too_large:{}", metadata.len()),
+                })
+            }
+            Ok(metadata) => match fs::read(path) {
+                Err(e) => StreamEntry::Skipped(SkippedFile {
+                    relative_path: relative_path.clone(), reason: format!("read_error:{e}"),
+                }),
+                Ok(bytes) => {
+                    let content_hash = sha256_hex(&bytes);
+                    match disposition(&relative_path, &content_hash)
+                        .map_err(IndexError::Staging)? {
+                        StreamDisposition::ReuseStaged => StreamEntry::ReuseStaged {
+                            relative_path: relative_path.clone(), content_hash,
+                        },
+                        StreamDisposition::Unchanged => StreamEntry::Unchanged {
+                            relative_path: relative_path.clone(), content_hash,
+                        },
+                        StreamDisposition::Parse => match String::from_utf8(bytes) {
+                            Err(_) => StreamEntry::Skipped(SkippedFile {
+                                relative_path: relative_path.clone(),
+                                reason: "invalid_utf8".into(),
+                            }),
+                            Ok(source) => match parse_source(
+                                relative_path.clone(), &source, spec, content_hash, metadata.len(),
+                            ) {
+                                Ok(file) => StreamEntry::Indexed(file),
+                                Err(reason) => StreamEntry::Skipped(SkippedFile {
+                                    relative_path: relative_path.clone(), reason,
+                                }),
+                            },
+                        },
+                    }
+                }
+            },
+        };
+        sink(indexed).map_err(IndexError::Staging)?;
+        processed += 1;
+        if processed % STREAM_PROGRESS_EVERY == 0 || processed == total {
+            progress(IndexProgress {
+                phase: "indexing".into(), files_discovered: total,
+                files_processed: processed, files_total: Some(total),
+                percent: Some((processed.saturating_mul(80) / total.max(1)).min(80) as u8),
+                current_file: Some(relative_path),
+            });
+        }
+    }
+    if processed != total {
+        return Err(IndexError::Traversal(format!(
+            "source inventory changed during index: {processed}/{total}"
+        )));
+    }
+    progress(IndexProgress {
+        phase: "indexing".into(), files_discovered: total, files_processed: processed,
+        files_total: Some(total), percent: Some(80), current_file: None,
+    });
+    Ok(processed)
 }
 
 fn parse_source(
@@ -653,9 +880,67 @@ mod tests {
     use tempfile::tempdir;
 
     use super::{
-        index_project, index_project_with_cancel, index_project_with_limits, language_spec,
-        parse_source, sha256_hex, IndexError, IndexLimits, IndexedFile, ParseState,
+        index_project, index_project_with_cancel, index_project_with_cancel_and_progress,
+        index_project_to_sink, index_project_with_limits, language_spec, parse_source,
+        sha256_hex, IndexError, IndexLimits, IndexedFile, ParseState, StreamDisposition,
+        StreamEntry,
     };
+
+    #[test]
+    fn streaming_indexer_processes_more_than_two_thousand_files_without_aggregate_result() {
+        let dir = tempdir().expect("directory");
+        for i in 0..2_017 {
+            fs::write(dir.path().join(format!("file_{i:05}.js")),
+                "export const item = 1;").expect("fixture");
+        }
+        let mut emitted = 0usize;
+        let cancelled = AtomicBool::new(false);
+        let processed = index_project_to_sink(
+            dir.path(), &cancelled, &|_| {},
+            &|_, _| Ok(StreamDisposition::Parse),
+            &mut |entry| {
+                assert!(matches!(entry, StreamEntry::Indexed(_)));
+                emitted += 1;
+                Ok(())
+            },
+        ).expect("stream");
+        assert_eq!(processed, 2_017);
+        assert_eq!(emitted, 2_017);
+    }
+
+    #[test]
+    fn default_index_limits_do_not_reject_projects_by_total_file_count_or_elapsed_time() {
+        let limits = IndexLimits::default();
+        assert_eq!(limits.max_source_files, usize::MAX);
+        assert_eq!(limits.max_total_source_bytes, u64::MAX);
+        assert_eq!(limits.max_elapsed, Duration::MAX);
+    }
+
+    #[test]
+    fn progress_counts_real_source_files_and_never_claims_persistence_complete() {
+        let dir = tempdir().expect("tempdir");
+        for i in 0..517 {
+            fs::write(dir.path().join(format!("file_{i:04}.js")), "function ok() { return true; }")
+                .expect("source");
+        }
+        let cancelled = AtomicBool::new(false);
+        let events = std::sync::Mutex::new(Vec::new());
+        let result = index_project_with_cancel_and_progress(
+            dir.path(), &BTreeMap::new(), &cancelled,
+            &|p| events.lock().expect("events").push(p),
+        ).expect("source indexing");
+        assert_eq!(result.indexed_files.len(), 517);
+        let events = events.lock().expect("events");
+        let first = events.first().expect("at least one event");
+        assert_eq!(first.phase, "discovering");
+        assert_eq!(first.files_total, None);
+        let done = events.last().expect("last event");
+        assert_eq!(done.phase, "indexing");
+        assert_eq!(done.files_total, Some(517));
+        assert_eq!(done.files_processed, 517);
+        assert_eq!(done.percent, Some(99));
+        assert!(events.iter().all(|event| event.percent.unwrap_or(0) < 100));
+    }
 
     fn parse_fixture(path: &str, source: &str) -> IndexedFile {
         let spec = language_spec(Path::new(path)).expect("language spec");

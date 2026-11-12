@@ -81,6 +81,23 @@ export type SystemStatusEntry = {
   detail: string;
 };
 
+export type ProjectIndexProgress = {
+  phase: "discovering" | "indexing" | "persisting" | "completed";
+  files_discovered: number;
+  files_processed: number;
+  files_total: number | null;
+  percent: number | null;
+  current_file: string | null;
+};
+
+export type IndexCheckpoint = {
+  project_id: string;
+  run_id: string;
+  staged_files: number;
+  updated_at: string;
+  status: string;
+};
+
 export type IndexSummary = {
   project_id: string;
   run_id: string;
@@ -127,6 +144,10 @@ export type SourceFileRecord = {
   parse_state: string | null;
   is_active: boolean;
 };
+
+/** Cursor pages bound memory, never the project's total file count. */
+export type FilePageCursor = { relative_path: string; id: string };
+export type FilePage = { files: SourceFileRecord[]; next_cursor: FilePageCursor | null };
 
 export type SymbolRecord = {
   id: string;

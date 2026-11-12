@@ -2,11 +2,13 @@ import { listen } from "@tauri-apps/api/event";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { workspaceApi } from "../api";
+import { IndexedScopePanel } from "./IndexedScopePanel";
 import { Icon, type IconName } from "../Icon";
 import { navigate } from "../routes";
 import { GUIDED_AUTHORIZATION_STATEMENT } from "../security/guidedSecurityModel";
 import type { GuidedSecuritySessionRecord, WebsiteRecord } from "../types";
 import { Modal } from "../ui";
+import { ProjectImportProgress } from "../ProjectImportProgress";
 import { useWorkspace } from "../WorkspaceContext";
 import {
   assessmentApi, EMPTY_FILTER, formatClock, formatDuration, matches, maxSeq, mergeItems, SEVERITIES, toLogLine,
@@ -59,7 +61,7 @@ const ACTIVE = new Set(["running", "validating", "queued", "awaiting_approval", 
 export function AssessmentWorkspace() {
   const {
     projects, websites, activeProjectId, setActiveProjectId, setToast, scanNow, scanWebNow,
-    pickAndImportProject, setWebsiteComposerOpen, targetMode: source,
+    pickAndImportProject, setWebsiteComposerOpen, targetMode: source, operation,
   } = useWorkspace();
   const projectId = activeProjectId ?? projects[0]?.id ?? null;
   const project = projects.find((p) => p.id === projectId) ?? null;
@@ -302,7 +304,7 @@ export function AssessmentWorkspace() {
         </div>
         <div className="aw-run-controls">
           {source === "local" && <>
-            <button type="button" className="aw-btn aw-btn-primary" disabled={scanning || !projectId} onClick={() => void runScanNow()}>{scanning ? "Starting…" : "Scan now"}</button>
+            <button type="button" className="aw-btn aw-btn-primary" disabled={scanning || !projectId} onClick={() => void runScanNow()}>{scanning ? "Starting…" : "Review indexed evidence"}</button>
             {run?.state === "queued" && <button type="button" className="aw-btn" onClick={() => void control(() => workflowApi.start(run.id))}>Start</button>}
             {(run?.state === "running" || run?.state === "queued") && <button type="button" className="aw-btn" onClick={() => void control(() => workflowApi.pause(run.id))}>Pause</button>}
             {(run?.state === "paused" || run?.state === "blocked") && <button type="button" className="aw-btn" onClick={() => void control(() => workflowApi.resume(run.id))}>Resume</button>}
@@ -317,6 +319,11 @@ export function AssessmentWorkspace() {
           </>}
           <button type="button" className="aw-btn aw-icon" aria-pressed={panelOpen} aria-label={panelOpen ? "Hide context panel" : "Show context panel"} title={panelOpen ? "Hide context panel" : "Show context panel"} onClick={() => { setPanelOpen(!panelOpen); writePref(PANEL_KEY, !panelOpen); }}>{panelOpen ? "⇥" : "⇤"}</button>
         </div>
+        {source === "local" && operation?.kind === "project-import" && (
+          <div style={{ flexBasis: "100%", minWidth: 0 }}>
+            <ProjectImportProgress operation={operation}/>
+          </div>
+        )}
       </header>
 
       {source === "local" && composing && <Composer projectId={projectId!} onCreated={(r) => { setComposing(false); void loadRuns().then(() => setRunId(r.id)); }} onError={onError}/>}
@@ -325,11 +332,12 @@ export function AssessmentWorkspace() {
 
       <div className="aw-body">
         <section className="aw-stream-col" aria-label="Live execution stream">
+          {source === "local" && project && <IndexedScopePanel key={project.id} projectId={project.id} indexedFiles={project.file_count}/>}
           {meta ? (
             <LiveStream items={items} filter={filter} setFilter={setFilter} meta={meta} projectId={source === "local" ? (projectId ?? "") : (webSession?.project_id ?? "")} target={target}
               onChanged={() => { if (source === "local" && runId) { cursor.current = 0; void refresh(runId); } else if (webSessionId) void refreshWeb(webSessionId); }} onError={onError}/>
           ) : (
-            <div className="aw-placeholder">{source === "local" ? <>No assessment selected. Press <strong>Scan now</strong> to start the full read-only scan.</> : <>No web scan selected. Pick a target and press <strong>Scan now</strong>, or <strong>+ Add website</strong> first.</>}</div>
+            <div className="aw-placeholder">{source === "local" ? <>No assessment selected. Press <strong>Review indexed evidence</strong> to assign passive review agents. This workflow does not rescan every source line.</> : <>No web scan selected. Pick a target and press <strong>Scan now</strong>, or <strong>+ Add website</strong> first.</>}</div>
           )}
         </section>
         {source === "local" && panelOpen && detail && (
