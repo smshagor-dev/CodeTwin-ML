@@ -61,6 +61,7 @@ const MIGRATION_0054: &str = include_str!("../migrations/0054_temporal_memory.sq
 const MIGRATION_0055: &str = include_str!("../migrations/0055_semantic_memory.sql");
 const MIGRATION_0056: &str = include_str!("../migrations/0056_citation_verification.sql");
 const MIGRATION_0057: &str = include_str!("../migrations/0057_signed_workflow_reports.sql");
+const MIGRATION_0064: &str = include_str!("../migrations/0064_streaming_source_index.sql");
 
 /// Reverse migrations, newest last. `rollback_to` refuses to cross a
 /// version that has none.
@@ -101,10 +102,11 @@ const DOWN_MIGRATIONS: &[(i64, &str)] = &[
         63,
         include_str!("../migrations/0063_adversarial_access.down.sql"),
     ),
+    (64, include_str!("../migrations/0064_streaming_source_index.down.sql")),
 ];
 
 /// Highest schema version this build applies.
-pub const LATEST_SCHEMA_VERSION: i64 = 63;
+pub const LATEST_SCHEMA_VERSION: i64 = 64;
 /// Pre-migration backups retained next to the database file.
 const MIGRATION_BACKUPS_KEPT: usize = 3;
 
@@ -342,6 +344,7 @@ impl Database {
             63,
             include_str!("../migrations/0063_adversarial_access.sql"),
         )?;
+        self.apply_migration(64, MIGRATION_0064)?;
         Ok(())
     }
 
