@@ -11,6 +11,7 @@ mod evidence;
 mod javascript;
 mod operator;
 mod passive;
+pub use passive::analyze_response as analyze_passive_response;
 mod payload_policy;
 mod request;
 mod retest;
