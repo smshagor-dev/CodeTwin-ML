@@ -376,7 +376,7 @@ fn truncated_plan_is_retried_with_a_larger_budget_then_validated() {
             .as_array()
             .unwrap()
             .len(),
-        4,
+        codetwin_core::model_planner::PLANNABLE_ROLES.len(),
         "only plannable roles are offered"
     );
 

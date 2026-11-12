@@ -113,6 +113,7 @@ export function webSessionSummary(findings: WebFindingRecord[]): AssessmentSumma
     critical: 0, high: 0, medium: 0, low: 0, info: 0,
     potential: 0, validating: 0, confirmed: 0, false_positive: 0, resolved: 0,
     passed: 0, checks_completed: 0, checks_total: 0,
+    failed: 0, blocked: 0, skipped: 0, not_tested: 0,
   };
   for (const f of findings) {
     summary[SEVERITY_MAP[f.severity] ?? "info"] += 1;

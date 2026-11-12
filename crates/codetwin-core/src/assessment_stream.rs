@@ -132,6 +132,40 @@ pub struct AssessmentSummary {
     pub passed: usize,
     pub checks_completed: usize,
     pub checks_total: usize,
+    /// Coverage ledger (truthful accounting of what did and did not run).
+    /// Checks whose task ended in the failed state.
+    pub failed: usize,
+    /// Checks blocked or still awaiting approval (could not run yet).
+    pub blocked: usize,
+    /// Checks explicitly cancelled (did not run).
+    pub skipped: usize,
+    /// Distinct capabilities a policy denied, so the check could not run
+    /// (covers unsupported-in-this-scope and policy-denied capabilities).
+    pub not_tested: usize,
+}
+
+/// Map a task state to its coverage-ledger bucket. In-flight states
+/// (draft/planned/queued/running/validating/retry_wait) are not yet terminal
+/// and count toward no bucket. Kept pure so it is unit-tested without a DB.
+fn coverage_bucket(state: TaskState) -> &'static str {
+    match state {
+        TaskState::Completed => "completed",
+        TaskState::Failed => "failed",
+        TaskState::Blocked | TaskState::AwaitingApproval => "blocked",
+        TaskState::Cancelled => "skipped",
+        _ => "in_flight",
+    }
+}
+
+/// Run-level header facts for a report (not findings).
+#[derive(Debug, Clone, Serialize)]
+pub struct RunHeader {
+    pub run_id: String,
+    /// Project / target display name.
+    pub project: String,
+    pub goal: String,
+    pub run_state: String,
+    pub outcome: Option<String>,
 }
 
 pub fn normalize_severity(raw: &str) -> &'static str {
@@ -328,6 +362,30 @@ impl<'a> AssessmentStream<'a> {
                 {
                     if let Some(id) = f.get("id").and_then(Value::as_str) {
                         ids.push((id.to_owned(), "dependency".to_owned()));
+                    }
+                }
+            }
+            "database_reviewer" => {
+                for f in data
+                    .get("database")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                {
+                    if let Some(id) = f.get("id").and_then(Value::as_str) {
+                        ids.push((id.to_owned(), "database".to_owned()));
+                    }
+                }
+            }
+            "runtime_reviewer" => {
+                for f in data
+                    .get("runtime")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                {
+                    if let Some(id) = f.get("id").and_then(Value::as_str) {
+                        ids.push((id.to_owned(), "runtime".to_owned()));
                     }
                 }
             }
@@ -552,6 +610,96 @@ impl<'a> AssessmentStream<'a> {
                 cards.push(card);
             }
         }
+        if ids.iter().any(|(_, s)| s == "database") {
+            let svc = crate::database_analysis::DatabaseAnalysisService::new(self.db);
+            for f in svc
+                .list_findings(&ctx.project_id, None, 1_000)
+                .map_err(|e| e.to_string())?
+            {
+                if !wanted.contains(f.id.as_str()) {
+                    continue;
+                }
+                let evidence: Vec<EvidenceItem> = svc
+                    .finding_evidence(&f.id, 10)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|e| EvidenceItem {
+                        kind: e.evidence_type,
+                        location: e.uri.clone().map(|u| match e.line_start {
+                            Some(l) => format!("{u}:{l}"),
+                            None => u,
+                        }),
+                        summary: e.summary.chars().take(500).collect(),
+                    })
+                    .collect();
+                let location = evidence.iter().find_map(|e| e.location.clone());
+                let mut card = base(&f.id, "database");
+                card.verification = verification(&f.status, None).into();
+                card.title = f.title;
+                card.severity = normalize_severity(&f.severity).into();
+                card.rule_id = f.rule_id;
+                card.description = f.description;
+                card.location = location;
+                card.first_seen = f.first_seen;
+                card.confidence = f.confidence;
+                card.evidence = evidence;
+                card.impact = "Potential impact (general): insecure database schema/datasource configuration; review the flagged artifact.".into();
+                card.remediation = vec![
+                    "Review the flagged schema/datasource against least-privilege and secret-management guidance.".into(),
+                    "Move any literal credentials to environment configuration or a secret manager and rotate them.".into(),
+                ];
+                card.remediation_basis = "Database analyzer ruleset (general guidance)".into();
+                card.limitations = vec![
+                    "Static analysis of schema/datasource artifacts; no database connection was opened and no live data was accessed.".into(),
+                ];
+                cards.push(card);
+            }
+        }
+        if ids.iter().any(|(_, s)| s == "runtime") {
+            let svc = crate::runtime_analysis::RuntimeReliabilityService::new(self.db);
+            for f in svc
+                .list_findings(&ctx.project_id, None, 1_000)
+                .map_err(|e| e.to_string())?
+            {
+                if !wanted.contains(f.id.as_str()) {
+                    continue;
+                }
+                let evidence: Vec<EvidenceItem> = svc
+                    .finding_evidence(&f.id, 10)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|e| EvidenceItem {
+                        kind: e.evidence_type,
+                        location: e.uri.clone().map(|u| match e.line_start {
+                            Some(l) => format!("{u}:{l}"),
+                            None => u,
+                        }),
+                        summary: e.summary.chars().take(500).collect(),
+                    })
+                    .collect();
+                let location = evidence.iter().find_map(|e| e.location.clone());
+                let mut card = base(&f.id, "runtime");
+                card.verification = verification(&f.status, None).into();
+                card.title = f.title;
+                card.severity = normalize_severity(&f.severity).into();
+                card.rule_id = f.rule_id;
+                card.description = f.description;
+                card.location = location;
+                card.first_seen = f.first_seen;
+                card.confidence = f.confidence;
+                card.evidence = evidence;
+                card.impact = "Potential impact (general): insecure runtime/container configuration; review the flagged Dockerfile/compose/runtime artifact.".into();
+                card.remediation = vec![
+                    "Harden the flagged runtime/container configuration (pin images, enable healthchecks, restrict restart/privilege as applicable).".into(),
+                    "Re-run the runtime analysis to confirm the issue is resolved.".into(),
+                ];
+                card.remediation_basis = "Runtime analyzer ruleset (general guidance)".into();
+                card.limitations = vec![
+                    "Static analysis of runtime/container config artifacts; no container was started and no process was executed.".into(),
+                ];
+                cards.push(card);
+            }
+        }
         // Stable order: severity, then title.
         let rank = |s: &str| {
             ["critical", "high", "medium", "low", "info"]
@@ -706,6 +854,12 @@ impl<'a> AssessmentStream<'a> {
         let mut seen = BTreeSet::new();
         for task in ctx.tasks.values().filter(|t| !t.is_superseded()) {
             summary.checks_total += 1;
+            match coverage_bucket(task.state) {
+                "failed" => summary.failed += 1,
+                "blocked" => summary.blocked += 1,
+                "skipped" => summary.skipped += 1,
+                _ => {}
+            }
             if task.state != TaskState::Completed {
                 continue;
             }
@@ -713,7 +867,10 @@ impl<'a> AssessmentStream<'a> {
             let ids = Self::finding_ids(task);
             let producing = matches!(
                 task.role.as_str(),
-                "security_reviewer" | "dependency_analyst"
+                "security_reviewer"
+                    | "dependency_analyst"
+                    | "database_reviewer"
+                    | "runtime_reviewer"
             );
             if (producing && ids.is_empty())
                 || (task.role == "evidence_verifier"
@@ -745,7 +902,55 @@ impl<'a> AssessmentStream<'a> {
                 }
             }
         }
+        // Distinct capabilities a policy denied (recorded as tool invocations
+        // with status "denied"): checks that genuinely could not run.
+        let store = Store::new(self.db.connection());
+        let denied: BTreeSet<String> = store
+            .tool_invocations(run_id)
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .filter(|t| t.status == "denied")
+            .map(|t| t.capability)
+            .collect();
+        summary.not_tested = denied.len();
         Ok(summary)
+    }
+
+    /// Run-level header facts (goal, target, state, outcome) for a report.
+    pub fn run_header(&self, run_id: &str) -> Result<RunHeader, String> {
+        let (run, ctx) = self.context(run_id)?;
+        Ok(RunHeader {
+            run_id: run.id,
+            project: ctx.target,
+            goal: run.goal,
+            run_state: run.state.as_str().into(),
+            outcome: run.outcome.map(|o| o.as_str().into()),
+        })
+    }
+
+    /// All deduplicated finding cards for the whole run (not a single page),
+    /// ordered deterministically by task id then finding id. Reuses the same
+    /// card builder as the live stream, so a report shows exactly what the
+    /// terminal shows — nothing is synthesised.
+    pub fn findings(&self, run_id: &str) -> Result<Vec<FindingCard>, String> {
+        let (_, ctx) = self.context(run_id)?;
+        let mut out = Vec::new();
+        let mut seen = BTreeSet::new();
+        for task in ctx.tasks.values().filter(|t| !t.is_superseded()) {
+            if task.state != TaskState::Completed {
+                continue;
+            }
+            let ids = Self::finding_ids(task);
+            if ids.is_empty() {
+                continue;
+            }
+            for card in self.cards(&ctx, task, 0, 0, &ids)? {
+                if seen.insert(card.finding_id.clone()) {
+                    out.push(card);
+                }
+            }
+        }
+        Ok(out)
     }
 }
 
@@ -793,5 +998,18 @@ mod tests {
         assert!(!steps.is_empty());
         let (fallback, _) = cwe_guidance(None);
         assert!(fallback.contains("depends"));
+    }
+
+    #[test]
+    fn coverage_buckets_classify_terminal_states_truthfully() {
+        assert_eq!(coverage_bucket(TaskState::Completed), "completed");
+        assert_eq!(coverage_bucket(TaskState::Failed), "failed");
+        assert_eq!(coverage_bucket(TaskState::Blocked), "blocked");
+        assert_eq!(coverage_bucket(TaskState::AwaitingApproval), "blocked");
+        assert_eq!(coverage_bucket(TaskState::Cancelled), "skipped");
+        // In-flight states are not yet terminal and belong to no bucket.
+        assert_eq!(coverage_bucket(TaskState::Running), "in_flight");
+        assert_eq!(coverage_bucket(TaskState::Queued), "in_flight");
+        assert_eq!(coverage_bucket(TaskState::RetryWait), "in_flight");
     }
 }

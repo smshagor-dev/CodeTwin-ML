@@ -162,7 +162,8 @@ pub(crate) fn platform(app: &tauri::AppHandle) -> Result<WorkflowPlatform, Strin
     Ok(
         WorkflowPlatform::new(db_path(app)?, instance_id().into(), limits(), cloud)
             .with_models(local_provider(app)?, role_models)
-            .with_search(search_access(app)?),
+            .with_search(search_access(app)?)
+            .with_datasets_root(crate::benchmark_commands::default_datasets_root()),
     )
 }
 
@@ -693,6 +694,29 @@ pub fn assessment_summary(
     app: tauri::AppHandle,
 ) -> Result<AssessmentSummary, String> {
     AssessmentStream::new(&db(&app)?).summary(&run_id)
+}
+
+/// Export a finished (or partial) assessment as SARIF 2.1.0, self-contained
+/// HTML, or the raw JSON report. Built from the same persisted findings the
+/// terminal shows — nothing is synthesised.
+#[tauri::command]
+pub fn export_assessment_report(
+    run_id: String,
+    format: String,
+    app: tauri::AppHandle,
+) -> Result<String, String> {
+    use codetwin_core::assessment_report::{self, AssessmentReport};
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0);
+    let report = AssessmentReport::build(&db(&app)?, &run_id, now_ms)?;
+    match format.as_str() {
+        "sarif" => Ok(assessment_report::render_sarif(&report)),
+        "html" => Ok(assessment_report::render_html(&report)),
+        "json" => serde_json::to_string_pretty(&report).map_err(|e| e.to_string()),
+        other => Err(format!("unknown report format: {other} (expected sarif, html or json)")),
+    }
 }
 
 /// Operator verification of an AppSec finding. The run id and file hash the

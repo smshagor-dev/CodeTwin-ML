@@ -174,6 +174,34 @@ mod tests {
     }
 
     #[test]
+    fn rejects_path_traversal_and_absolute_paths() {
+        // Stage 10 hardening: the relative-path guard contains the scan to the
+        // project root — no traversal, no absolute/drive paths escape.
+        for escape in [
+            "../outside.ts",
+            "../../etc/passwd",
+            "a/b/../../../secret",
+            "/etc/shadow",
+            r"\\server\share\x",
+            "C:/Windows/System32/x",
+            r"C:\Windows\x",
+            "..",
+            "./..",
+            "",
+        ] {
+            assert!(
+                normalize_relative_path(escape, false).is_none(),
+                "unsafe path must be rejected: {escape:?}"
+            );
+        }
+        // An in-tree `..` that stays within the root is normalized, not rejected.
+        assert_eq!(
+            normalize_relative_path("src/a/../b/main.rs", false).as_deref(),
+            Some("src/b/main.rs")
+        );
+    }
+
+    #[test]
     fn symbol_fingerprint_does_not_depend_on_line_numbers() {
         let first = symbol_fingerprint("p", "f", "function", "Service.run", Some("Service"));
         let moved = symbol_fingerprint("p", "f", "function", "Service.run", Some("Service"));

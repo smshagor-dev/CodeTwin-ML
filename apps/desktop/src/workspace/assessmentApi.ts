@@ -80,9 +80,53 @@ export interface AssessmentSummary {
   passed: number;
   checks_completed: number;
   checks_total: number;
+  failed: number;
+  blocked: number;
+  skipped: number;
+  not_tested: number;
 }
 
 export type ReviewVerdict = "confirmed" | "false_positive" | "needs_review";
+
+/**
+ * One of the seven coverage dimensions, in its honest state. `ratio` has a
+ * trustworthy denominator; `count_only` has a numerator but no knowable total;
+ * `unmeasured` is a dimension that is not tracked/executed — never a fabricated
+ * 0% or 100%. Mirrors the Rust `CoverageValue` serde tagging.
+ */
+export type CoverageValue =
+  | { state: "ratio"; numerator: number; denominator: number; percentage: number }
+  | { state: "count_only"; numerator: number }
+  | { state: "unmeasured"; reason: string };
+
+export interface CoverageMetric {
+  id: string;
+  name: string;
+  value: CoverageValue;
+  scope: string;
+  method: string;
+  unresolved: number;
+  notes: string;
+  details: Record<string, unknown>;
+}
+
+export interface CoverageMetrics {
+  project_id: string;
+  run_id: string;
+  metrics: CoverageMetric[];
+}
+
+/** A persisted, immutable coverage snapshot plus the identities it was built from. */
+export interface StoredCoverageSnapshot {
+  id: string;
+  project_id: string;
+  index_run_id: string;
+  assessment_job_id: string | null;
+  source_snapshot_hash: string;
+  finding_run_ids: string[];
+  metrics: CoverageMetrics;
+  created_at: string;
+}
 
 export const assessmentApi = {
   page: (runId: string, cursor: number, limit = 250) => invoke<StreamPage>("assessment_stream_page", { runId, cursor, limit }),
@@ -92,7 +136,25 @@ export const assessmentApi = {
       projectId, findingId: card.finding_id, scanRunId: card.scan_run_id, fileSha256: card.file_sha256, verdict, note,
     }),
   retestAppSec: (projectId: string) => invoke("run_security_analysis", { projectId }),
+  /** Render the run's findings as a downloadable report ("sarif" | "html" | "json"). */
+  exportReport: (runId: string, format: "sarif" | "html" | "json") =>
+    invoke<string>("export_assessment_report", { runId, format }),
+  /** The immutable, run-scoped coverage snapshot for an assessment job (or null). */
+  coverageSnapshot: (jobId: string) =>
+    invoke<StoredCoverageSnapshot | null>("assessment_coverage_snapshot", { jobId }),
 };
+
+/** Human-readable rendering of a coverage value in its honest state. */
+export function formatCoverageValue(value: CoverageValue): string {
+  switch (value.state) {
+    case "ratio":
+      return `${value.numerator}/${value.denominator} (${value.percentage.toFixed(1)}%)`;
+    case "count_only":
+      return `${value.numerator} (count; denominator unknown)`;
+    case "unmeasured":
+      return `Unmeasured — ${value.reason}`;
+  }
+}
 
 export const SEVERITIES: Severity[] = ["critical", "high", "medium", "low", "info"];
 

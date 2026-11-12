@@ -36,6 +36,8 @@ pub struct CoreToolRuntime {
     /// consented local fallback).
     models: Option<ModelAccess>,
     search: Option<SearchAccess>,
+    /// Local root of installed security datasets; enables `dataset.examples`.
+    datasets_root: Option<PathBuf>,
 }
 
 /// Sentence of `text` that mentions `term`, for a citation quote.
@@ -118,12 +120,19 @@ impl CoreToolRuntime {
             research,
             models,
             search: None,
+            datasets_root: None,
         }
     }
 
     /// Enable `research.search` (effective only when research is enabled).
     pub fn with_search(mut self, search: Option<SearchAccess>) -> Self {
         self.search = search;
+        self
+    }
+
+    /// Point `dataset.examples` at the local installed-datasets root.
+    pub fn with_datasets_root(mut self, datasets_root: Option<PathBuf>) -> Self {
+        self.datasets_root = datasets_root;
         self
     }
 
@@ -266,6 +275,101 @@ impl CoreToolRuntime {
                     "last_indexed_at": p.last_indexed_at, "graph_nodes": graph.node_count, "graph_edges": graph.edge_count,
                 }))
             }
+            "coverage.summary" => {
+                let Some(run_id) =
+                    crate::line_ledger::latest_run_id(db.connection(), project_id)
+                        .map_err(|e| e.to_string())?
+                else {
+                    return Ok(json!({
+                        "available": false,
+                        "reason": "no coverage ledger yet; index the project first",
+                    }));
+                };
+                let coverage =
+                    crate::line_ledger::coverage_for_run(db.connection(), project_id, &run_id)
+                        .map_err(|e| e.to_string())?;
+                let languages =
+                    crate::line_ledger::language_coverage(db.connection(), project_id, &run_id)
+                        .map_err(|e| e.to_string())?;
+                Ok(json!({
+                    "available": true,
+                    "run_id": run_id,
+                    "files": coverage.files,
+                    "total_lines": coverage.total_lines,
+                    "analyzed_lines": coverage.analyzed_lines,
+                    "blank_lines": coverage.blank_lines,
+                    "comment_lines": coverage.comment_lines,
+                    "not_applicable_lines": coverage.not_applicable_lines,
+                    "blocked_lines": coverage.blocked_lines,
+                    "fully_accounted": coverage.is_fully_accounted(),
+                    "languages": languages.iter().map(|l| json!({
+                        "language": l.language, "analysis_tier": l.analysis_tier,
+                        "files": l.files, "total_lines": l.total_lines,
+                        "analyzed_lines": l.analyzed_lines, "blocked_lines": l.blocked_lines,
+                    })).collect::<Vec<_>>(),
+                    "limitations": "Tiers below native/structural are lexical or unresolved; lexical findings are potential leads, not confirmed vulnerabilities.",
+                }))
+            }
+            "coverage.metrics" => {
+                // Prefer the latest persisted, immutable coverage snapshot (an
+                // assessment's exact run-scoped metrics) over recomputing from
+                // mutable tables, so the agent sees the same numbers the
+                // assessment reported.
+                if let Some(snapshot) =
+                    crate::coverage_snapshot::load_latest_for_project(db.connection(), project_id)
+                        .map_err(|e| e.to_string())?
+                {
+                    return serde_json::to_value(json!({
+                        "source": "persisted_snapshot",
+                        "index_run_id": snapshot.index_run_id,
+                        "assessment_job_id": snapshot.assessment_job_id,
+                        "source_snapshot_hash": snapshot.source_snapshot_hash,
+                        "created_at": snapshot.created_at,
+                        "metrics": snapshot.metrics,
+                    }))
+                    .map_err(|e| e.to_string());
+                }
+                // No assessment snapshot yet: compute on the fly for the latest
+                // index run (routes/lines snapshot-scoped; findings = that run's).
+                let Some(run_id) =
+                    crate::line_ledger::latest_run_id(db.connection(), project_id)
+                        .map_err(|e| e.to_string())?
+                else {
+                    return Ok(json!({
+                        "available": false,
+                        "reason": "no coverage ledger yet; index the project first",
+                    }));
+                };
+                let metrics =
+                    crate::coverage_metrics::compute(db.connection(), project_id, &run_id)
+                        .map_err(|e| e.to_string())?;
+                serde_json::to_value(json!({
+                    "source": "computed_latest_index_run",
+                    "index_run_id": run_id,
+                    "metrics": metrics,
+                }))
+                .map_err(|e| e.to_string())
+            }
+            "dataset.examples" => {
+                let Some(root) = &self.datasets_root else {
+                    return Ok(json!({
+                        "available": false,
+                        "reason": "no local security datasets configured for this session",
+                    }));
+                };
+                let cwe = args.get("cwe").and_then(Value::as_str).unwrap_or_default();
+                if cwe.is_empty() {
+                    return Err("cwe is required".into());
+                }
+                let language = args.get("language").and_then(Value::as_str);
+                let limit = Self::limit(args, 5, 20);
+                let catalog =
+                    dataset_benchmark::Catalog::embedded().map_err(|e| e.to_string())?;
+                let result = dataset_benchmark::retrieval::retrieve_by_cwe(
+                    &catalog, root, cwe, language, limit,
+                );
+                serde_json::to_value(&result).map_err(|e| e.to_string())
+            }
             "git.status" => {
                 let root = self.project_root(&db, project_id)?;
                 match crate::review_git_status(&root) {
@@ -351,6 +455,62 @@ impl CoreToolRuntime {
                     // Secret values are never returned; only location metadata.
                     "secrets": secrets.iter().map(|s| json!({"id": s.id, "rule_id": s.rule_id, "severity": s.severity,
                         "path": s.relative_path, "line": s.line})).collect::<Vec<_>>(),
+                }))
+            }
+            "findings.database" => {
+                let limit = Self::limit(args, 50, 200);
+                let svc = crate::database_analysis::DatabaseAnalysisService::new(&db);
+                // Refresh the analyzer's own store. Static analysis only: no
+                // database connections, no literal datasource values persisted,
+                // writes only CodeTwin's findings store (project source untouched).
+                // A missing root or no DB artifacts is an observation reported in
+                // `analysis_note`, never a silent pass.
+                let (analyzed, analysis_note) = match svc.analyze_project(project_id) {
+                    Ok(s) => (
+                        true,
+                        format!(
+                            "{} finding(s) opened, {} refreshed",
+                            s.findings_opened, s.findings_refreshed
+                        ),
+                    ),
+                    Err(e) => (false, format!("database analysis not available: {e}")),
+                };
+                let findings = svc
+                    .list_findings(project_id, Some("open"), limit)
+                    .map_err(|e| e.to_string())?;
+                Ok(json!({
+                    "analyzed": analyzed,
+                    "analysis_note": analysis_note,
+                    "database": findings.iter().map(|f| json!({
+                        "id": f.id, "rule_id": f.rule_id, "severity": f.severity, "title": f.title,
+                        "line": f.source_start_line, "confidence": f.confidence})).collect::<Vec<_>>(),
+                }))
+            }
+            "findings.runtime" => {
+                let limit = Self::limit(args, 50, 200);
+                let svc = crate::runtime_analysis::RuntimeReliabilityService::new(&db);
+                // Static analysis of Dockerfiles / compose / runtime config only:
+                // no containers started, no processes launched, writes only
+                // CodeTwin's findings store. Inapplicability is reported, not hidden.
+                let (analyzed, analysis_note) = match svc.analyze_project(project_id) {
+                    Ok(s) => (
+                        true,
+                        format!(
+                            "{} finding(s) opened, {} refreshed",
+                            s.findings_opened, s.findings_refreshed
+                        ),
+                    ),
+                    Err(e) => (false, format!("runtime analysis not available: {e}")),
+                };
+                let findings = svc
+                    .list_findings(project_id, Some("open"), limit)
+                    .map_err(|e| e.to_string())?;
+                Ok(json!({
+                    "analyzed": analyzed,
+                    "analysis_note": analysis_note,
+                    "runtime": findings.iter().map(|f| json!({
+                        "id": f.id, "rule_id": f.rule_id, "severity": f.severity, "title": f.title,
+                        "line": f.source_start_line, "confidence": f.confidence})).collect::<Vec<_>>(),
                 }))
             }
             "tests.discovered" => {
@@ -600,6 +760,11 @@ impl ToolRuntime for CoreToolRuntime {
             (None, _) => Err("web research not enabled for this project".into()),
             (_, None) => Err("no search provider configured".into()),
         };
+        let datasets = if self.datasets_root.is_some() {
+            Ok(())
+        } else {
+            Err("no local security datasets installed or configured".into())
+        };
         let id_field = json!({"type": "string", "maxLength": 64});
         vec![
             descriptor(
@@ -608,6 +773,37 @@ impl ToolRuntime for CoreToolRuntime {
                 Capability::ReadProject,
                 obj(json!({}), &[]),
                 ok(),
+                &[],
+            ),
+            descriptor(
+                "coverage.summary",
+                "Per-line coverage ledger and per-language analysis tiers for the latest scan (what was natively/lexically analyzed vs blocked; analysis limitations)",
+                Capability::ReadProject,
+                obj(json!({}), &[]),
+                ok(),
+                &[],
+            ),
+            descriptor(
+                "coverage.metrics",
+                "Seven independent coverage metrics for the latest scan (file inventory, source-line accounting, analyzer execution, semantic analysis, route discovery, route security, vulnerability verification) with explicit numerator/denominator; unknown denominators reported as unknown, never auto-100%",
+                Capability::ReadProject,
+                obj(json!({}), &[]),
+                ok(),
+                &[],
+            ),
+            descriptor(
+                "dataset.examples",
+                "Retrieve labeled example code for a CWE (optionally by language) from local security datasets, with provenance and SHA-256 integrity. Reference examples only, not project findings; retrieval is not model training.",
+                Capability::ReadProject,
+                obj(
+                    json!({
+                        "cwe": {"type": "string", "maxLength": 16},
+                        "language": {"type": "string", "maxLength": 40},
+                        "limit": limit
+                    }),
+                    &["cwe"],
+                ),
+                datasets,
                 &[],
             ),
             descriptor(
@@ -648,6 +844,22 @@ impl ToolRuntime for CoreToolRuntime {
             descriptor(
                 "findings.security",
                 "Open AppSec and secret findings (no secret values)",
+                Capability::ReadFindings,
+                obj(json!({"limit": limit}), &[]),
+                ok(),
+                &[],
+            ),
+            descriptor(
+                "findings.database",
+                "Open database schema/datasource findings (static; refreshes the analyzer store, no DB connections)",
+                Capability::ReadFindings,
+                obj(json!({"limit": limit}), &[]),
+                ok(),
+                &[],
+            ),
+            descriptor(
+                "findings.runtime",
+                "Open runtime/container config findings (static Dockerfile/compose analysis; nothing is executed)",
                 Capability::ReadFindings,
                 obj(json!({"limit": limit}), &[]),
                 ok(),
@@ -744,5 +956,51 @@ impl ToolRuntime for CoreToolRuntime {
         cancel: &CancelToken,
     ) -> Result<Value, String> {
         self.invoke_inner(project_id, tool_id, args, cancel)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn runtime() -> CoreToolRuntime {
+        CoreToolRuntime::new(PathBuf::from("unused.sqlite3"), None, None)
+    }
+
+    #[test]
+    fn dataset_tool_availability_tracks_datasets_root() {
+        // Unconfigured: the tool is registered but reported unavailable.
+        let without = runtime();
+        let tool = without
+            .descriptors()
+            .into_iter()
+            .find(|d| d.id == "dataset.examples")
+            .expect("dataset.examples registered");
+        assert!(
+            !tool.availability.available,
+            "dataset tool must be unavailable without a datasets root"
+        );
+        assert!(tool.availability.reason.is_some());
+
+        // Configured: the tool becomes available through the real runtime.
+        let configured = runtime().with_datasets_root(Some(PathBuf::from("/data/datasets")));
+        let tool = configured
+            .descriptors()
+            .into_iter()
+            .find(|d| d.id == "dataset.examples")
+            .expect("dataset.examples registered");
+        assert!(
+            tool.availability.available,
+            "dataset tool must be available once a datasets root is configured"
+        );
+    }
+
+    #[test]
+    fn coverage_summary_tool_is_registered() {
+        let tool = runtime()
+            .descriptors()
+            .into_iter()
+            .find(|d| d.id == "coverage.summary");
+        assert!(tool.is_some(), "coverage.summary tool must be registered");
     }
 }

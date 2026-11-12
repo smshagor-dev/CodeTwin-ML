@@ -91,6 +91,87 @@ fn catalog_for(entries: &[(&str, &Path, &str, serde_json::Value)]) -> Catalog {
 }
 
 #[test]
+fn retrieval_returns_examples_with_provenance_and_integrity() {
+    let root = tempfile::tempdir().unwrap();
+    let file = root
+        .path()
+        .join("vuln/rev1/data/test-00000-of-00001.parquet");
+    write_parquet(
+        &file,
+        &[
+            Column::Text(
+                "code",
+                vec![
+                    "query = \"SELECT * FROM users WHERE id = \" + id\n",
+                    "cur.execute(\"SELECT * FROM t WHERE x=%s\", (x,))\n",
+                    "strcpy(dst, src);\n",
+                ],
+            ),
+            Column::Text("label", vec!["1", "0", "1"]),
+            Column::Text("cwe", vec!["CWE-89", "", "CWE-120"]),
+            Column::Text("language", vec!["python", "python", "c"]),
+        ],
+    );
+    let catalog = catalog_for(&[(
+        "vuln",
+        &file,
+        "data/test-00000-of-00001.parquet",
+        serde_json::json!({"task": "vulnerability_detection"}),
+    )]);
+
+    let result =
+        dataset_benchmark::retrieval::retrieve_by_cwe(&catalog, root.path(), "89", Some("python"), 5);
+    assert!(result.datasets_available);
+    assert_eq!(result.query_cwe, "CWE-89");
+    assert_eq!(result.examples.len(), 1, "one python CWE-89 example");
+    let example = &result.examples[0];
+    assert_eq!(example.cwe, "CWE-89");
+    // Languages are normalized to the analyzer's canonical names.
+    assert_eq!(example.language.as_deref(), Some("Python"));
+    assert_eq!(example.license, "apache-2.0");
+    assert!(example.integrity_verified, "sha256 matched the catalog");
+    assert!(example.code_excerpt.contains("SELECT"));
+    assert!(result.integrity_failures.is_empty());
+    assert!(result.disclaimer.contains("NOT vulnerabilities found in your project"));
+}
+
+#[test]
+fn retrieval_skips_files_failing_integrity() {
+    let root = tempfile::tempdir().unwrap();
+    let file = root
+        .path()
+        .join("vuln/rev1/data/test-00000-of-00001.parquet");
+    write_parquet(
+        &file,
+        &[
+            Column::Text("code", vec!["q = \"SELECT \" + id\n"]),
+            Column::Text("label", vec!["1"]),
+            Column::Text("cwe", vec!["CWE-89"]),
+            Column::Text("language", vec!["python"]),
+        ],
+    );
+    // Catalog with a deliberately wrong sha256 for the file.
+    let catalog = Catalog::parse(
+        &serde_json::json!({
+            "schema_version": 1,
+            "datasets": [{
+                "id": "vuln", "name": "Fixture", "repository": "fixture/vuln", "revision": "rev1",
+                "license": "apache-2.0", "license_url": "https://www.apache.org/licenses/LICENSE-2.0",
+                "files": [{"path": "data/test-00000-of-00001.parquet", "size_bytes": 1, "sha256": "0".repeat(64)}],
+                "benchmark": {"task": "vulnerability_detection"}
+            }]
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let result = dataset_benchmark::retrieval::retrieve_by_cwe(&catalog, root.path(), "CWE-89", None, 5);
+    assert!(result.datasets_available, "file present");
+    assert!(result.examples.is_empty(), "tampered file must not yield examples");
+    assert_eq!(result.integrity_failures, vec!["vuln".to_string()]);
+}
+
+#[test]
 fn scores_a_labeled_multilanguage_dataset() {
     let root = tempfile::tempdir().unwrap();
     let file = root

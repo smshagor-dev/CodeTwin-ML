@@ -18,7 +18,7 @@ const MAX_LISTED_RUNS: usize = 50;
 /// Where the installers put the dataset pack: `%LOCALAPPDATA%\CodeTwinML\datasets` on Windows
 /// (NSIS hook), and the matching per-user data directory elsewhere
 /// (`scripts/install_openmindai_datasets.py`).
-fn default_datasets_root() -> Option<PathBuf> {
+pub(crate) fn default_datasets_root() -> Option<PathBuf> {
     if cfg!(windows) {
         return std::env::var_os("LOCALAPPDATA")
             .map(|base| PathBuf::from(base).join("CodeTwinML").join("datasets"));
