@@ -973,6 +973,11 @@ export function NativeAgentsPage() {
         <label className="ws-field"><span>Review time budget in seconds (0 = no project-wide deadline)</span>
           <input type="number" min={0} step={1} value={budget} onChange={event => setBudget(Number(event.target.value))}/>
         </label>
+        <p className="ws-form-help">
+          Zero removes the overall file/time quota, not worker memory safeguards. Quality graph
+          analysis may still report an explicit partial or failed result on extremely large projects;
+          a completed index is not proof of full AI or vulnerability coverage.
+        </p>
         <fieldset className="ws-form-stack">
           <legend>AI-suggested review roles</legend>
           <p className="ws-form-help">
