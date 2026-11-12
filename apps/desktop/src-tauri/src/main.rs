@@ -504,6 +504,22 @@ fn list_file_symbols(
     })
 }
 
+/// Fixed-size keyset pages, with no ceiling on total indexed project files.
+#[tauri::command]
+fn list_indexed_file_page(
+    project_id: String,
+    search: Option<String>,
+    cursor: Option<codetwin_core::query_service::FilePageCursor>,
+    page_size: usize,
+    state: tauri::State<'_, AppState>,
+) -> Result<codetwin_core::query_service::FilePage, String> {
+    with_database(&state, |database| {
+        ProjectQueryService::new(database)
+            .list_files_page(&project_id, search.as_deref(), cursor.as_ref(), page_size)
+            .map_err(|error| error.to_string())
+    })
+}
+
 #[tauri::command]
 fn search_symbols(
     project_id: String,
@@ -1213,6 +1229,7 @@ fn main() {
             index_project,
             cancel_project_index,
             list_project_files,
+            list_indexed_file_page,
             get_file,
             list_file_symbols,
             search_symbols,
