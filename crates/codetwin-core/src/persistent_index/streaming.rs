@@ -510,6 +510,92 @@ mod tests {
     }
 
     #[test]
+    fn cancelled_index_retains_durable_stage_and_resume_promotes_all_files() {
+        let dir = tempdir().expect("fixture");
+        for number in 0..52 {
+            fs::write(dir.path().join(format!("sample_{number:03}.js")),
+                format!("export function item{number}() {{ return {number}; }}"))
+                .expect("write");
+        }
+        let database = Database::open_in_memory().expect("database");
+        let service = ProjectIndexService::new(&database);
+        let project = service.open_project(dir.path()).expect("project");
+        let fingerprint = deterministic_id("index-analysis", &[
+            source_indexer::INDEXER_VERSION, source_indexer::QUERY_VERSION,
+            &deterministic_id("config", &[DEFAULT_CONFIG_JSON]),
+        ]);
+        let old = begin_stream(database.connection(), &project, &fingerprint, false)
+            .expect("stage session");
+        let sample = dir.path().join("sample_000.js");
+        let single = source_indexer::index_project(dir.path(), &BTreeMap::new())
+            .expect("sample source");
+        let mut entries = vec![StreamEntry::Indexed(single.indexed_files.first().unwrap().clone())];
+        flush_stage(database.connection(), &project, old.generation, &mut entries)
+            .expect("persist checkpoint");
+        let staged: i64 = database.connection().query_row(
+            "SELECT COUNT(*) FROM source_index_stream_files", [], |row| row.get(0)
+        ).expect("stage");
+        assert_eq!(staged, 1);
+        assert!(sample.exists());
+
+        let stopped = AtomicBool::new(true);
+        let failure = index_streamed(&service, dir.path(), &stopped, false, &|_| {});
+        assert!(failure.is_err());
+        let live_before: i64 = database.connection().query_row(
+            "SELECT COUNT(*) FROM files WHERE project_id=?1 AND is_active=1",
+            [&project.id], |row| row.get(0),
+        ).expect("live before");
+        assert_eq!(live_before, 0, "interrupted checkpoint must never leak to live index");
+
+        let running = AtomicBool::new(false);
+        let summary = index_streamed(&service, dir.path(), &running, false, &|_| {})
+            .expect("resume");
+        assert_eq!(summary.run_id, old.run_id, "resume preserves durable run identity");
+        assert_eq!(summary.delta.files_scanned, 52);
+        assert_eq!(summary.delta.files_added, 52);
+        let live_after: i64 = database.connection().query_row(
+            "SELECT COUNT(*) FROM files WHERE project_id=?1 AND is_active=1",
+            [&project.id], |row| row.get(0),
+        ).expect("live after");
+        assert_eq!(live_after, 52);
+    }
+
+    #[test]
+    fn promotion_refuses_stale_source_without_changing_live_index() {
+        let dir = tempdir().expect("fixture");
+        fs::write(dir.path().join("mutable.js"), "export const version = 1;")
+            .expect("write");
+        let database = Database::open_in_memory().expect("database");
+        let service = ProjectIndexService::new(&database);
+        let project = service.open_project(dir.path()).expect("project");
+        let fingerprint = deterministic_id("index-analysis", &[
+            source_indexer::INDEXER_VERSION, source_indexer::QUERY_VERSION,
+            &deterministic_id("config", &[DEFAULT_CONFIG_JSON]),
+        ]);
+        let session = begin_stream(database.connection(), &project, &fingerprint, false)
+            .expect("stage");
+        let index = source_indexer::index_project(dir.path(), &BTreeMap::new())
+            .expect("parse");
+        let mut entries = vec![StreamEntry::Indexed(index.indexed_files[0].clone())];
+        flush_stage(database.connection(), &project, session.generation, &mut entries)
+            .expect("checkpoint");
+        fs::write(dir.path().join("mutable.js"), "export const version = 2;")
+            .expect("change");
+        let error = promote(database.connection(), &project, &session, &fingerprint,
+            Instant::now(), &AtomicBool::new(false)).expect_err("changed source");
+        assert!(matches!(error, IndexServiceError::SourceChanged(_)));
+        let live: i64 = database.connection().query_row(
+            "SELECT COUNT(*) FROM files WHERE project_id=?1 AND is_active=1",
+            [&project.id], |row| row.get(0)
+        ).expect("live");
+        assert_eq!(live, 0);
+        // The next pass replaces the stale receipt with the newly parsed hash.
+        let final_summary = index_streamed(&service, dir.path(), &AtomicBool::new(false),
+            false, &|_| {}).expect("recover changed source");
+        assert_eq!(final_summary.delta.files_scanned, 1);
+    }
+
+    #[test]
     fn staged_hash_mismatch_reparses_instead_of_reusing_content() {
         let dir = tempdir().expect("fixture");
         fs::write(dir.path().join("source.js"), "export const a = 1;").expect("source");
