@@ -42,6 +42,7 @@ pub struct WebDiscoveryStatus {
     pub browser_candidates: u64,
     pub browser_accepted: u64,
     pub browser_rejected: u64,
+    pub browser_duplicates: u64,
     pub browser_incomplete: bool,
 }
 
@@ -138,7 +139,7 @@ impl<'a> WebDiscoveryQueue<'a> {
                     failed_count,skipped_count,omitted_links,truncated_count,
                     requests_observed,response_bytes,message,
                     browser_session_id,browser_candidates,browser_accepted,
-                    browser_rejected,browser_incomplete
+                    browser_rejected,browser_duplicates,browser_incomplete
              FROM web_discovery_runs WHERE scan_id=?1",
             [scan_id],
             |row| Ok(WebDiscoveryStatus {
@@ -152,7 +153,8 @@ impl<'a> WebDiscoveryQueue<'a> {
                 browser_candidates:count(row.get(13)?),
                 browser_accepted:count(row.get(14)?),
                 browser_rejected:count(row.get(15)?),
-                browser_incomplete:row.get::<_,i64>(16)? != 0,
+                browser_duplicates:count(row.get(16)?),
+                browser_incomplete:row.get::<_,i64>(17)? != 0,
             }),
         ).optional().map_err(err)?.ok_or_else(|| "discovery run not found".into())
     }
@@ -199,9 +201,11 @@ impl<'a> WebDiscoveryQueue<'a> {
 
         let mut valid = std::collections::BTreeSet::new();
         let mut rejected = rejected_before;
+        let mut safe_observations = 0usize;
         for raw in raw_urls {
             match Self::checked_url(&target, raw) {
                 Ok(url) if Url::parse(&url).ok().is_some_and(|u| u.query().is_none()) => {
+                    safe_observations += 1;
                     valid.insert(url);
                 }
                 _ => rejected += 1,
@@ -238,11 +242,12 @@ impl<'a> WebDiscoveryQueue<'a> {
         let candidate_count = raw_urls.len().saturating_add(rejected_before);
         // Duplicate safe observations are intentionally not coverage failures.
         let total_rejected = rejected;
+        let duplicates = safe_observations.saturating_sub(valid.len());
         let incomplete = browser_incomplete || accepted == 0;
         tx.execute(
             "UPDATE web_discovery_runs SET browser_session_id=?2,
                  browser_candidates=?3,browser_accepted=?4,browser_rejected=?5,
-                 browser_incomplete=?6,
+                 browser_duplicates=?6,browser_incomplete=?7,
                  omitted_links=omitted_links+?5,
                  updated_at=CURRENT_TIMESTAMP
              WHERE scan_id=?1 AND status='running'",
@@ -251,6 +256,7 @@ impl<'a> WebDiscoveryQueue<'a> {
                 i64::try_from(candidate_count).unwrap_or(i64::MAX),
                 i64::try_from(accepted).unwrap_or(i64::MAX),
                 i64::try_from(total_rejected).unwrap_or(i64::MAX),
+                i64::try_from(duplicates).unwrap_or(i64::MAX),
                 i64::from(incomplete)
             ]
         ).map_err(err)?;
@@ -630,6 +636,7 @@ mod tests {
         assert_eq!(status.browser_candidates,5);
         assert_eq!(status.browser_accepted,1);
         assert_eq!(status.browser_rejected,3);
+        assert_eq!(status.browser_duplicates,1);
         assert_eq!(status.queued,2); // root + one safe browser URL
         assert_eq!(status.omitted_links,3);
         assert!(status.browser_incomplete);
