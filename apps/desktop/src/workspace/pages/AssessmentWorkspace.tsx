@@ -319,9 +319,12 @@ export function AssessmentWorkspace() {
           </>}
           <button type="button" className="aw-btn aw-icon" aria-pressed={panelOpen} aria-label={panelOpen ? "Hide context panel" : "Show context panel"} title={panelOpen ? "Hide context panel" : "Show context panel"} onClick={() => { setPanelOpen(!panelOpen); writePref(PANEL_KEY, !panelOpen); }}>{panelOpen ? "⇥" : "⇤"}</button>
         </div>
+        {source === "local" && operation?.kind === "project-import" && (
+          <div style={{ flexBasis: "100%", minWidth: 0 }}>
+            <ProjectImportProgress operation={operation}/>
+          </div>
+        )}
       </header>
-
-      {source === "local" && <ProjectImportProgress operation={operation}/>}
 
       {source === "local" && composing && <Composer projectId={projectId!} onCreated={(r) => { setComposing(false); void loadRuns().then(() => setRunId(r.id)); }} onError={onError}/>}
 
