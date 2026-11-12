@@ -81,6 +81,15 @@ export type SystemStatusEntry = {
   detail: string;
 };
 
+export type ProjectIndexProgress = {
+  phase: "discovering" | "indexing" | "persisting" | "completed";
+  files_discovered: number;
+  files_processed: number;
+  files_total: number | null;
+  percent: number | null;
+  current_file: string | null;
+};
+
 export type IndexSummary = {
   project_id: string;
   run_id: string;
