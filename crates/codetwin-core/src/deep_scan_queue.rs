@@ -327,6 +327,14 @@ impl<'a> ScanQueue<'a> {
     /// Leased chunks retain all per-file outcomes but are safe to retry.
     pub fn recover_interrupted(&self) -> Result<u64, String> {
         let conn = self.database.connection();
+        let recovering: Vec<String> = {
+            let mut statement = conn.prepare(
+                "SELECT id FROM deep_scan_runs WHERE status IN ('running','finalizing')"
+            ).map_err(sql_error)?;
+            let rows = statement.query_map([], |row| row.get::<_,String>(0))
+                .map_err(sql_error)?;
+            rows.collect::<Result<_,_>>().map_err(sql_error)?
+        };
         let tx = conn.unchecked_transaction().map_err(sql_error)?;
         let count = tx.execute(
             "UPDATE deep_scan_runs SET status='paused',
@@ -342,6 +350,11 @@ impl<'a> ScanQueue<'a> {
             [],
         ).map_err(sql_error)?;
         tx.commit().map_err(sql_error)?;
+        for id in recovering {
+            let _ = self.event(&id, "recovered", Some(
+                "Unfinished worker returned to paused state; saved file receipts retained"
+            ));
+        }
         Ok(count as u64)
     }
 
@@ -554,6 +567,9 @@ impl<'a> ScanQueue<'a> {
                     finished_at=CURRENT_TIMESTAMP WHERE id=?1 AND status='finalizing'",
                 [id],
             ).map_err(sql_error)?;
+            let _ = self.event(id, "partial", Some(
+                "The pinned source index was superseded during scanning"
+            ));
             return self.get(id);
         }
 
