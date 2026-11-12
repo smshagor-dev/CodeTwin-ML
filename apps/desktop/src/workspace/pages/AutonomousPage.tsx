@@ -508,6 +508,7 @@ export function AutonomousPage() {
                   Browser GET candidates: {handoffProgress?.browser_candidates ?? detail.report.http_handoff.browser_candidates}
                   {" "}· Safe observations: {handoffProgress?.browser_accepted ?? detail.report.http_handoff.browser_accepted}
                   {" "}· Withheld: {handoffProgress?.browser_rejected ?? detail.report.http_handoff.browser_rejected}
+                  {" "}· Duplicates: {handoffProgress?.browser_duplicates ?? detail.report.http_handoff.browser_duplicates}
                 </p>
                 {handoffProgress && (
                   <p>
