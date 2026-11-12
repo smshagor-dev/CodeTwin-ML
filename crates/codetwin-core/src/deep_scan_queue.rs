@@ -819,6 +819,8 @@ mod tests {
         assert!(outcome.security_run_id.is_some());
         assert!(outcome.secret_run_id.is_some());
         assert_eq!(outcome.secret_coverage_complete, Some(true));
+        assert!(outcome.quality_run_id.is_some());
+        assert_eq!(outcome.quality_complete, Some(true));
     }
 
     #[test]
@@ -834,6 +836,24 @@ mod tests {
         assert_eq!(result.status, "partial");
         assert_eq!(result.secret_coverage_complete, Some(false));
         assert!(result.secret_run_id.is_some());
+    }
+
+    #[test]
+    fn failed_quality_stage_is_recorded_as_partial_without_undoing_sast() {
+        let (_folder, db, project) = test_project();
+        db.connection().execute_batch(
+            "CREATE TRIGGER fail_quality_stage BEFORE INSERT ON quality_run_metrics
+             BEGIN SELECT RAISE(ABORT,'synthetic quality stage failure'); END;"
+        ).expect("fault injection");
+        let queue = ScanQueue::new(&db);
+        let planned = queue.plan(&project).expect("plan");
+        let result = queue.run_until_stopped(&planned.id).expect("partial run");
+        assert_eq!(result.status, "partial");
+        assert!(result.security_run_id.is_some());
+        assert!(result.secret_run_id.is_some());
+        assert_eq!(result.quality_complete, Some(false));
+        assert!(result.quality_run_id.is_none());
+        assert!(result.quality_note.as_deref().unwrap_or("").contains("synthetic"));
     }
 
     #[test]
