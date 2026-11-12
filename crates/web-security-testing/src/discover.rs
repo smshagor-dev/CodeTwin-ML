@@ -737,9 +737,25 @@ fn resolve_url(base: &Url, value: &str) -> Result<Url, url::ParseError> {
     }
 }
 
-/// Scoped queue code reuses the production HTML parser, not mock links.
+/// Read-only queue discovery deliberately excludes form actions: a POST
+/// form target must never become a guessed GET navigation after restart.
 pub fn extract_links_for_queue(base: &Url, html: &str) -> Vec<Url> {
-    extract_links(base, html)
+    let mut output = Vec::new();
+    for attribute in ["href", "src"] {
+        for raw in attribute_values(html, attribute) {
+            if raw.starts_with('#')
+                || raw.starts_with("javascript:")
+                || raw.starts_with("mailto:")
+                || raw.starts_with("data:")
+            { continue; }
+            if let Ok(url) = resolve_url(base, &raw) {
+                if matches!(url.scheme(), "http" | "https") { output.push(url); }
+            }
+        }
+    }
+    output.sort_by(|left, right| left.as_str().cmp(right.as_str()));
+    output.dedup_by(|left, right| left.as_str() == right.as_str());
+    output
 }
 
 fn extract_links(base: &Url, html: &str) -> Vec<Url> {
@@ -1623,6 +1639,17 @@ mod tests {
         );
         assert_eq!(omitted, 1);
         assert_eq!(endpoints.len(), 500);
+    }
+
+    #[test]
+    fn resumable_get_queue_never_treats_post_form_action_as_navigation() {
+        let base = Url::parse("http://127.0.0.1:8057/").unwrap();
+        let html = r#"<a href="/help">Help</a><form method="post" action="/charge">
+          <button>Pay</button></form><script src="/app.js"></script>"#;
+        let urls = super::extract_links_for_queue(&base, html);
+        assert!(urls.iter().any(|u|u.path()=="/help"));
+        assert!(urls.iter().any(|u|u.path()=="/app.js"));
+        assert!(!urls.iter().any(|u|u.path()=="/charge"));
     }
 
     #[test]
