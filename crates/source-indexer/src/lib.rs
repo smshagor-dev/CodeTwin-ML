@@ -739,9 +739,44 @@ mod tests {
     use tempfile::tempdir;
 
     use super::{
-        index_project, index_project_with_cancel, index_project_with_limits, language_spec,
-        parse_source, sha256_hex, IndexError, IndexLimits, IndexedFile, ParseState,
+        index_project, index_project_with_cancel, index_project_with_cancel_and_progress,
+        index_project_with_limits, language_spec, parse_source, sha256_hex, IndexError,
+        IndexLimits, IndexedFile, ParseState,
     };
+
+    #[test]
+    fn default_index_limits_do_not_reject_projects_by_total_file_count_or_elapsed_time() {
+        let limits = IndexLimits::default();
+        assert_eq!(limits.max_source_files, usize::MAX);
+        assert_eq!(limits.max_total_source_bytes, u64::MAX);
+        assert_eq!(limits.max_elapsed, Duration::MAX);
+    }
+
+    #[test]
+    fn progress_counts_real_source_files_and_never_claims_persistence_complete() {
+        let dir = tempdir().expect("tempdir");
+        for i in 0..517 {
+            fs::write(dir.path().join(format!("file_{i:04}.js")), "function ok() { return true; }")
+                .expect("source");
+        }
+        let cancelled = AtomicBool::new(false);
+        let events = std::sync::Mutex::new(Vec::new());
+        let result = index_project_with_cancel_and_progress(
+            dir.path(), &BTreeMap::new(), &cancelled,
+            &|p| events.lock().expect("events").push(p),
+        ).expect("source indexing");
+        assert_eq!(result.indexed_files.len(), 517);
+        let events = events.lock().expect("events");
+        let first = events.first().expect("at least one event");
+        assert_eq!(first.phase, "discovering");
+        assert_eq!(first.files_total, None);
+        let done = events.last().expect("last event");
+        assert_eq!(done.phase, "indexing");
+        assert_eq!(done.files_total, Some(517));
+        assert_eq!(done.files_processed, 517);
+        assert_eq!(done.percent, Some(99));
+        assert!(events.iter().all(|event| event.percent.unwrap_or(0) < 100));
+    }
 
     fn parse_fixture(path: &str, source: &str) -> IndexedFile {
         let spec = language_spec(Path::new(path)).expect("language spec");
