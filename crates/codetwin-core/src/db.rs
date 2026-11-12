@@ -155,10 +155,12 @@ const DOWN_MIGRATIONS: &[(i64, &str)] = &[
         77,
         include_str!("../migrations/0077_authz_findings.down.sql"),
     ),
+    (78, include_str!("../migrations/0078_stream_unparsed_receipts.down.sql")),
+    (79, include_str!("../migrations/0079_deep_scan_queue.down.sql")),
 ];
 
 /// Highest schema version this build applies.
-pub const LATEST_SCHEMA_VERSION: i64 = 77;
+pub const LATEST_SCHEMA_VERSION: i64 = 79;
 /// Pre-migration backups retained next to the database file.
 const MIGRATION_BACKUPS_KEPT: usize = 3;
 
@@ -443,6 +445,8 @@ impl Database {
         )?;
         self.apply_migration(76, include_str!("../migrations/0076_security_flows.sql"))?;
         self.apply_migration(77, include_str!("../migrations/0077_authz_findings.sql"))?;
+        self.apply_migration(78, include_str!("../migrations/0078_stream_unparsed_receipts.sql"))?;
+        self.apply_migration(79, include_str!("../migrations/0079_deep_scan_queue.sql"))?;
         Ok(())
     }
 
