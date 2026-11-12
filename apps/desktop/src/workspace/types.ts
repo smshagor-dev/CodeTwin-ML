@@ -113,6 +113,8 @@ export type DeepScanStatus = {
   completed_chunks: number;
   leased_chunks: number;
   security_run_id: string | null;
+  secret_run_id: string | null;
+  secret_coverage_complete: boolean | null;
   message: string | null;
 };
 
