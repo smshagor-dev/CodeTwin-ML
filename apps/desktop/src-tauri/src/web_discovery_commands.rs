@@ -574,8 +574,22 @@ mod tests {
         assert_eq!(done.completed,2);
         assert_eq!(done.queued,0);
         assert_eq!(done.requests_observed,2);
+        assert_eq!(done.passive_checked,2);
+        assert_eq!(done.passive_missing,0);
+        assert!(done.findings>0);
+        assert!(done.evidence>=done.findings);
         let store=AuthorizedWebSecurityStore::new(&db);
         assert_eq!(store.list_endpoints(&scan_id,10).unwrap().len(),2);
+        assert_eq!(store.get_scan(&scan_id).unwrap().unwrap().findings_count as u64,done.findings);
+        for finding in store.list_findings(&scan_id,&Default::default(),50).unwrap() {
+            let proofs=store.finding_evidence(&finding.id,10).unwrap();
+            assert!(!proofs.is_empty());
+            for proof in proofs {
+                assert!(!proof.response_metadata_json.contains("body_excerpt"));
+                assert!(!proof.response_metadata_json.contains("headers"));
+                assert!(!proof.request_metadata_json.contains("secret"));
+            }
+        }
         assert!(store.scan_coverage(&scan_id).unwrap().unwrap().coverage_complete);
     }
 }
