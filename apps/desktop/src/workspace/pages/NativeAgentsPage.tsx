@@ -214,8 +214,8 @@ export function NativeAgentsPage() {
   const [pinnedPolicySha256, setPinnedPolicySha256] = useState("");
   const [attestationVerdict, setAttestationVerdict] = useState("");
   const [objective, setObjective] = useState("Review the selected project's security, code quality and reliability. Report confirmed evidence and unresolved issues.");
-  const [maxFiles, setMaxFiles] = useState(500);
-  const [budget, setBudget] = useState(600);
+  const [maxFiles, setMaxFiles] = useState(0);
+  const [budget, setBudget] = useState(0);
   const [selectedRoles, setSelectedRoles] = useState<string[]>(roleChoices.map(role => role.id));
   const [taskProposal, setTaskProposal] = useState<{
     proposal: NativeTaskProposal; objective: string; projectId: string;
@@ -967,11 +967,11 @@ export function NativeAgentsPage() {
         <label className="ws-field"><span>Review objective</span>
           <textarea value={objective} maxLength={2000} rows={3} onChange={event => setObjective(event.target.value)}/>
         </label>
-        <label className="ws-field"><span>Maximum indexed files (1–2000)</span>
-          <input type="number" min={1} max={2000} value={maxFiles} onChange={event => setMaxFiles(Number(event.target.value))}/>
+        <label className="ws-field"><span>Maximum indexed files (0 = entire indexed scope)</span>
+          <input type="number" min={0} step={1} value={maxFiles} onChange={event => setMaxFiles(Number(event.target.value))}/>
         </label>
-        <label className="ws-field"><span>Review time budget in seconds (1–3600)</span>
-          <input type="number" min={1} max={3600} value={budget} onChange={event => setBudget(Number(event.target.value))}/>
+        <label className="ws-field"><span>Review time budget in seconds (0 = no project-wide deadline)</span>
+          <input type="number" min={0} step={1} value={budget} onChange={event => setBudget(Number(event.target.value))}/>
         </label>
         <fieldset className="ws-form-stack">
           <legend>AI-suggested review roles</legend>
