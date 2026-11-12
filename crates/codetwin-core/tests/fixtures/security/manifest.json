@@ -1,0 +1,38 @@
+{
+  "schema": "codetwin-security-benchmark/v1",
+  "description": "Labeled source->sink taint benchmark for the CodeTwin security_flow analyzer. Each case is a self-contained mini-project scanned by the real ProjectIndexService; detection is counted ONLY from rung-4 (verified-dataflow) UNSANITIZED findings written to the findings table (rung-1/2/3 potential/egress evidence is never counted as a confirmed detection).",
+  "provenance": {
+    "source": "CodeTwin-ML authored fixtures",
+    "license": "Same as the repository (see LICENSE).",
+    "independent_corpus": "Not bundled here. The repository's dataset-benchmark crate carries integrity-gated external corpora (retrieval by CWE, offline); wiring those labeled rows through the live ProjectIndexService scanner is a documented follow-up. These authored fixtures are disclosed as such and are NOT presented as an independent third-party benchmark."
+  },
+  "supported_languages": ["Python", "JavaScript", "TypeScript", "Go", "Java"],
+  "supported_cwes": ["CWE-78", "CWE-89", "CWE-22", "CWE-94", "CWE-502"],
+  "detection_rule": "A case counts as PREDICTED-vulnerable iff the scan produced at least one analyzer_key=security_flow finding in the case files; CWE match uses the finding cwe vs the label cwe. Unsupported cases are tallied separately and excluded from precision/recall/F1.",
+  "cases": [
+    {"id": "py-cwe78-direct", "dir": "py-cwe78-direct", "language": "Python", "label": "vulnerable", "cwe": "CWE-78", "supported": true, "category": "direct", "entry_file": "main.py", "rationale": "request.args concatenated into os.system (shell)."},
+    {"id": "py-cwe78-sanitized", "dir": "py-cwe78-sanitized", "language": "Python", "label": "secure", "cwe": null, "supported": true, "category": "sanitizer", "entry_file": "main.py", "rationale": "shlex.quote neutralizes the value before os.system."},
+    {"id": "py-cwe89-concat", "dir": "py-cwe89-concat", "language": "Python", "label": "vulnerable", "cwe": "CWE-89", "supported": true, "category": "direct", "entry_file": "main.py", "rationale": "request value concatenated into a SQL string passed to execute."},
+    {"id": "py-cwe89-param", "dir": "py-cwe89-param", "language": "Python", "label": "secure", "cwe": null, "supported": true, "category": "parameterized", "entry_file": "main.py", "rationale": "parameterized query with a placeholder and a separate params tuple."},
+    {"id": "py-cwe22-open", "dir": "py-cwe22-open", "language": "Python", "label": "vulnerable", "cwe": "CWE-22", "supported": true, "category": "direct", "entry_file": "main.py", "rationale": "request-controlled path passed straight to open()."},
+    {"id": "py-cwe22-basename", "dir": "py-cwe22-basename", "language": "Python", "label": "secure", "cwe": null, "supported": true, "category": "sanitizer", "entry_file": "main.py", "rationale": "os.path.basename constrains the path before open()."},
+    {"id": "py-cwe94-eval", "dir": "py-cwe94-eval", "language": "Python", "label": "vulnerable", "cwe": "CWE-94", "supported": true, "category": "direct", "entry_file": "main.py", "rationale": "request value passed to eval()."},
+    {"id": "py-cwe502-pickle", "dir": "py-cwe502-pickle", "language": "Python", "label": "vulnerable", "cwe": "CWE-502", "supported": true, "category": "direct", "entry_file": "main.py", "rationale": "request body deserialized with pickle.loads."},
+    {"id": "py-interproc", "dir": "py-interproc", "language": "Python", "label": "vulnerable", "cwe": "CWE-78", "supported": true, "category": "interprocedural", "entry_file": "lib.py", "rationale": "source read in app.py flows through a resolved call into os.system in lib.py."},
+    {"id": "py-unrelated", "dir": "py-unrelated", "language": "Python", "label": "secure", "cwe": null, "supported": true, "category": "unrelated-variable", "entry_file": "main.py", "rationale": "the sink receives an unrelated constant, not the tainted value."},
+    {"id": "py-ambiguous", "dir": "py-ambiguous", "language": "Python", "label": "secure", "cwe": null, "supported": true, "category": "ambiguous-call", "entry_file": "a.py", "rationale": "the callee name is defined twice; an ambiguous call is never resolved, so no flow is fabricated."},
+    {"id": "js-cwe78-exec", "dir": "js-cwe78-exec", "language": "JavaScript", "label": "vulnerable", "cwe": "CWE-78", "supported": true, "category": "direct", "entry_file": "app.js", "rationale": "req.query concatenated into child_process.exec."},
+    {"id": "js-cwe78-const", "dir": "js-cwe78-const", "language": "JavaScript", "label": "secure", "cwe": null, "supported": true, "category": "constant", "entry_file": "app.js", "rationale": "a constant command, no untrusted input."},
+    {"id": "js-cwe94-eval", "dir": "js-cwe94-eval", "language": "JavaScript", "label": "vulnerable", "cwe": "CWE-94", "supported": true, "category": "direct", "entry_file": "app.js", "rationale": "req.body passed to eval()."},
+    {"id": "js-cwe22-fs", "dir": "js-cwe22-fs", "language": "JavaScript", "label": "vulnerable", "cwe": "CWE-22", "supported": true, "category": "direct", "entry_file": "app.js", "rationale": "req.query path passed to fs.readFile."},
+    {"id": "ts-cwe89-query", "dir": "ts-cwe89-query", "language": "TypeScript", "label": "vulnerable", "cwe": "CWE-89", "supported": true, "category": "direct", "entry_file": "app.ts", "rationale": "req.query concatenated into a db.query string."},
+    {"id": "js-unresolved-egress", "dir": "js-unresolved-egress", "language": "JavaScript", "label": "secure", "cwe": null, "supported": true, "category": "unresolved-boundary", "entry_file": "app.js", "rationale": "untrusted value forwarded to an unresolved external URL; at most rung-3 egress, never a confirmed finding."},
+    {"id": "go-cwe78-exec", "dir": "go-cwe78-exec", "language": "Go", "label": "vulnerable", "cwe": "CWE-78", "supported": true, "category": "direct", "entry_file": "main.go", "rationale": "r.FormValue passed to exec.Command with sh -c."},
+    {"id": "go-cwe89-query", "dir": "go-cwe89-query", "language": "Go", "label": "vulnerable", "cwe": "CWE-89", "supported": true, "category": "direct", "entry_file": "main.go", "rationale": "r.FormValue concatenated into db.Query."},
+    {"id": "go-cwe78-const", "dir": "go-cwe78-const", "language": "Go", "label": "secure", "cwe": null, "supported": true, "category": "constant", "entry_file": "main.go", "rationale": "a constant command, no untrusted input."},
+    {"id": "java-cwe78-exec", "dir": "java-cwe78-exec", "language": "Java", "label": "vulnerable", "cwe": "CWE-78", "supported": true, "category": "direct", "entry_file": "Handler.java", "rationale": "request.getParameter passed to Runtime.exec."},
+    {"id": "java-cwe89-query", "dir": "java-cwe89-query", "language": "Java", "label": "vulnerable", "cwe": "CWE-89", "supported": true, "category": "direct", "entry_file": "UserDao.java", "rationale": "request.getParameter concatenated into createQuery."},
+    {"id": "java-cwe78-const", "dir": "java-cwe78-const", "language": "Java", "label": "secure", "cwe": null, "supported": true, "category": "constant", "entry_file": "Safe.java", "rationale": "a constant command, no untrusted input."},
+    {"id": "csharp-cwe78-unsupported", "dir": "csharp-cwe78-unsupported", "language": "C#", "label": "vulnerable", "cwe": "CWE-78", "supported": false, "category": "direct", "entry_file": "Program.cs", "rationale": "C# taint is not yet implemented; reported in the unsupported bucket and excluded from precision/recall."}
+  ]
+}

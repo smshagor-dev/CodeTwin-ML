@@ -86,6 +86,7 @@ pub struct WorkflowPlatform {
     local: Option<LocalProvider>,
     role_models: RoleModels,
     search: Option<SearchAccess>,
+    datasets_root: Option<PathBuf>,
 }
 
 fn open_connection(path: &Path) -> Result<Connection, String> {
@@ -114,6 +115,7 @@ impl WorkflowPlatform {
             local: None,
             role_models: RoleModels::default(),
             search: None,
+            datasets_root: None,
         }
     }
 
@@ -127,6 +129,13 @@ impl WorkflowPlatform {
     /// Configured external search provider for consented research.
     pub fn with_search(mut self, search: Option<SearchAccess>) -> Self {
         self.search = search;
+        self
+    }
+
+    /// Local root of installed security datasets; enables the agents'
+    /// `dataset.examples` retrieval tool.
+    pub fn with_datasets_root(mut self, datasets_root: Option<PathBuf>) -> Self {
+        self.datasets_root = datasets_root;
         self
     }
 
@@ -205,7 +214,8 @@ impl WorkflowPlatform {
         Ok((
             policy,
             CoreToolRuntime::new(self.db_path.clone(), research, models)
-                .with_search(self.search.clone()),
+                .with_search(self.search.clone())
+                .with_datasets_root(self.datasets_root.clone()),
         ))
     }
 

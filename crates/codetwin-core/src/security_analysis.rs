@@ -1,5 +1,4 @@
 use std::{
-    collections::{BTreeMap, BTreeSet},
     fmt::Write as _,
     fs,
     path::{Component, Path, PathBuf},
@@ -15,11 +14,13 @@ use thiserror::Error;
 
 use crate::{deterministic_id, AnalysisStatus, Database, FindingEvidenceRecord};
 
+mod paged;
+
 const ANALYZER_KEY: &str = "appsec";
 const ANALYZER_VERSION: &str = "appsec-v1";
 const QUERY_VERSION: &str = "indexed-source-appsec-v1";
 const RULE_VERSION: &str = "1";
-const MAX_FILES: usize = 20_000;
+const FILE_BATCH_SIZE: usize = 128;
 const MAX_SOURCE_BYTES: u64 = 5 * 1024 * 1024;
 const MAX_FINDINGS_QUERY: usize = 500;
 const MAX_EVIDENCE_QUERY: usize = 500;
@@ -37,8 +38,6 @@ pub enum SecurityAnalysisError {
     ProjectNotFound(String),
     #[error("project root is not a directory: {0}")]
     InvalidProjectRoot(String),
-    #[error("security analysis exceeds the bounded limit of {limit} active files")]
-    TooManyFiles { limit: usize },
     #[error("unsafe indexed relative path: {0}")]
     UnsafeRelativePath(String),
 }
@@ -136,22 +135,6 @@ struct PersistedObservation {
     observation: SecurityObservation,
 }
 
-#[derive(Debug, Default)]
-struct Collection {
-    files_considered: usize,
-    files_analyzed: usize,
-    files_stale: usize,
-    files_skipped: usize,
-    observations: Vec<PersistedObservation>,
-}
-
-impl Collection {
-    fn coverage_complete(&self) -> bool {
-        self.files_stale == 0
-            && self.files_skipped == 0
-            && self.files_analyzed == self.files_considered
-    }
-}
 
 pub struct CodeSecurityService<'a> {
     database: &'a Database,
@@ -177,7 +160,7 @@ impl<'a> CodeSecurityService<'a> {
         let started = Instant::now();
         let run_id = new_run_id(project_id);
         let configuration_json = json!({
-            "max_files": MAX_FILES,
+            "file_page_size": FILE_BATCH_SIZE,
             "max_source_bytes": MAX_SOURCE_BYTES,
             "ruleset_version": security_analyzer::RULESET_VERSION,
             "secret_values_persisted": false
@@ -200,34 +183,17 @@ impl<'a> CodeSecurityService<'a> {
             params![run_id, project_id, ANALYZER_VERSION, configuration_json, QUERY_VERSION, config_fingerprint],
         )?;
 
-        let collected =
-            match collect_observations(self.database.connection(), project_id, &canonical_root) {
-                Ok(value) => value,
-                Err(error) => {
-                    let _ = finish_run(
-                        self.database.connection(),
-                        &run_id,
-                        AnalysisStatus::Failed,
-                        elapsed_ms(started),
-                    );
-                    return Err(error);
-                }
-            };
-        let duration_ms = elapsed_ms(started);
-        match persist_collection(
-            self.database.connection(),
-            project_id,
-            &run_id,
-            collected,
-            duration_ms,
+        // Iterate the full project via bounded keyset pages instead of
+        // selecting only the first 20,000 files. Findings and a run's metrics
+        // remain atomic: failed scans never resolve prior findings.
+        match paged::analyze_paged(
+            self.database.connection(), project_id, &canonical_root, &run_id, started,
         ) {
             Ok(summary) => Ok(summary),
             Err(error) => {
                 let _ = finish_run(
-                    self.database.connection(),
-                    &run_id,
-                    AnalysisStatus::Failed,
-                    duration_ms,
+                    self.database.connection(), &run_id, AnalysisStatus::Failed,
+                    elapsed_ms(started),
                 );
                 Err(error)
             }
@@ -245,7 +211,7 @@ impl<'a> CodeSecurityService<'a> {
                     file_id, symbol_id, source_start_line, source_end_line, cwe, owasp, status, fingerprint, \
                     first_seen, last_seen, resolved_at \
              FROM findings \
-             WHERE project_id = ?1 AND analyzer_key = ?2 AND (?3 IS NULL OR status = ?3) \
+             WHERE project_id = ?1 AND analyzer_key IN (?2, 'lexical_scan', 'security_flow', 'authz') AND (?3 IS NULL OR status = ?3) \
              ORDER BY CASE severity WHEN 'critical' THEN 5 WHEN 'high' THEN 4 WHEN 'medium' THEN 3 \
                         WHEN 'low' THEN 2 ELSE 1 END DESC, status, last_seen DESC, id LIMIT ?4",
         )?;
@@ -503,86 +469,6 @@ fn project_root(
         .ok_or_else(|| SecurityAnalysisError::ProjectNotFound(project_id.to_string()))
 }
 
-fn collect_observations(
-    connection: &Connection,
-    project_id: &str,
-    canonical_root: &Path,
-) -> Result<Collection, SecurityAnalysisError> {
-    let files = load_active_files(connection, project_id)?;
-    if files.len() > MAX_FILES {
-        return Err(SecurityAnalysisError::TooManyFiles { limit: MAX_FILES });
-    }
-    let mut collection = Collection {
-        files_considered: files.len(),
-        ..Collection::default()
-    };
-
-    for file in files {
-        let Some(language) = file.language.as_deref() else {
-            collection.files_skipped += 1;
-            continue;
-        };
-        if !supported_language(language)
-            || file.parse_state.as_deref() != Some("parsed")
-            || file.byte_size > MAX_SOURCE_BYTES
-        {
-            collection.files_skipped += 1;
-            continue;
-        }
-        let Some(bytes) = read_verified_source(canonical_root, &file)? else {
-            collection.files_stale += 1;
-            continue;
-        };
-        let Ok(source) = String::from_utf8(bytes) else {
-            collection.files_skipped += 1;
-            continue;
-        };
-        let result = analyze_source(language, &source)?;
-        if result.parsed_with_errors {
-            collection.files_skipped += 1;
-            continue;
-        }
-        collection.files_analyzed += 1;
-        collection
-            .observations
-            .extend(
-                result
-                    .observations
-                    .into_iter()
-                    .map(|observation| PersistedObservation {
-                        file: file.clone(),
-                        observation,
-                    }),
-            );
-    }
-    Ok(collection)
-}
-
-fn load_active_files(
-    connection: &Connection,
-    project_id: &str,
-) -> Result<Vec<IndexedSecurityFile>, SecurityAnalysisError> {
-    let mut statement = connection.prepare(
-        "SELECT id, relative_path, language, content_hash, byte_size, parse_state \
-         FROM files WHERE project_id = ?1 AND is_active = 1 \
-         ORDER BY relative_path, id LIMIT ?2",
-    )?;
-    let rows = statement.query_map(
-        params![project_id, i64::try_from(MAX_FILES + 1).unwrap_or(i64::MAX)],
-        |row| {
-            Ok(IndexedSecurityFile {
-                id: row.get(0)?,
-                relative_path: row.get(1)?,
-                language: row.get(2)?,
-                content_hash: row.get(3)?,
-                byte_size: to_u64(row.get(4)?),
-                parse_state: row.get(5)?,
-            })
-        },
-    )?;
-    rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
-}
-
 fn read_verified_source(
     canonical_root: &Path,
     file: &IndexedSecurityFile,
@@ -621,117 +507,6 @@ fn read_verified_source(
         return Ok(None);
     }
     Ok(Some(bytes))
-}
-
-fn persist_collection(
-    connection: &Connection,
-    project_id: &str,
-    run_id: &str,
-    collection: Collection,
-    duration_ms: u64,
-) -> Result<SecurityRunSummary, SecurityAnalysisError> {
-    let transaction = connection.unchecked_transaction()?;
-    let previous = load_open_fingerprints(&transaction, project_id)?;
-    let mut current = BTreeSet::new();
-    let mut opened = 0usize;
-    let mut refreshed = 0usize;
-    let mut hardcoded_credentials = 0usize;
-    let mut dynamic_execution = 0usize;
-    let mut weak_crypto = 0usize;
-    let mut unsafe_c_apis = 0usize;
-
-    for item in &collection.observations {
-        match item.observation.rule_id.as_str() {
-            "security.hardcoded_credential_literal" => hardcoded_credentials += 1,
-            "security.dynamic_code_execution" => dynamic_execution += 1,
-            "security.weak_cryptographic_hash" | "java.crypto.weak_cipher" => weak_crypto += 1,
-            "security.unsafe_c_string_api" => unsafe_c_apis += 1,
-            _ => {}
-        }
-        let fingerprint = finding_fingerprint(project_id, item);
-        current.insert(fingerprint.clone());
-        if previous.contains_key(&fingerprint) {
-            refreshed += 1;
-        } else {
-            opened += 1;
-        }
-        persist_finding(&transaction, project_id, run_id, &fingerprint, item)?;
-    }
-
-    let coverage_complete = collection.coverage_complete();
-    let mut resolved = 0usize;
-    if coverage_complete {
-        for (fingerprint, finding_id) in previous {
-            if current.contains(&fingerprint) {
-                continue;
-            }
-            resolved += transaction.execute(
-                "UPDATE findings SET status = 'resolved', resolved_at = CURRENT_TIMESTAMP, last_run_id = ?1 \
-                 WHERE id = ?2 AND analyzer_key = ?3 AND status = 'open'",
-                params![run_id, finding_id, ANALYZER_KEY],
-            )?;
-        }
-    }
-
-    transaction.execute(
-        "INSERT INTO security_run_metrics( \
-           run_id, files_considered, files_analyzed, files_stale, files_skipped, observations, \
-           findings_opened, findings_refreshed, findings_resolved, hardcoded_credentials, \
-           dynamic_execution, weak_crypto, unsafe_c_apis \
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
-        params![
-            run_id,
-            to_i64(collection.files_considered),
-            to_i64(collection.files_analyzed),
-            to_i64(collection.files_stale),
-            to_i64(collection.files_skipped),
-            to_i64(collection.observations.len()),
-            to_i64(opened),
-            to_i64(refreshed),
-            to_i64(resolved),
-            to_i64(hardcoded_credentials),
-            to_i64(dynamic_execution),
-            to_i64(weak_crypto),
-            to_i64(unsafe_c_apis),
-        ],
-    )?;
-    finish_run(&transaction, run_id, AnalysisStatus::Completed, duration_ms)?;
-    transaction.commit()?;
-
-    Ok(SecurityRunSummary {
-        project_id: project_id.to_string(),
-        run_id: run_id.to_string(),
-        status: AnalysisStatus::Completed,
-        coverage_complete,
-        files_considered: collection.files_considered,
-        files_analyzed: collection.files_analyzed,
-        files_stale: collection.files_stale,
-        files_skipped: collection.files_skipped,
-        observations: collection.observations.len(),
-        findings_opened: opened,
-        findings_refreshed: refreshed,
-        findings_resolved: resolved,
-        hardcoded_credentials,
-        dynamic_execution,
-        weak_crypto,
-        unsafe_c_apis,
-        duration_ms,
-    })
-}
-
-fn load_open_fingerprints(
-    connection: &Connection,
-    project_id: &str,
-) -> Result<BTreeMap<String, String>, SecurityAnalysisError> {
-    let mut statement = connection.prepare(
-        "SELECT fingerprint, id FROM findings \
-         WHERE project_id = ?1 AND analyzer_key = ?2 AND status = 'open'",
-    )?;
-    let rows = statement.query_map(params![project_id, ANALYZER_KEY], |row| {
-        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-    })?;
-    rows.collect::<Result<BTreeMap<_, _>, _>>()
-        .map_err(Into::into)
 }
 
 fn persist_finding(

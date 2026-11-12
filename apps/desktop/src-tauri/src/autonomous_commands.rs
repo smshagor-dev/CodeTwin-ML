@@ -8,12 +8,16 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
     collections::BTreeMap,
-    path::PathBuf,
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
         Arc, Mutex, OnceLock,
     },
 };
+// Only the debug-assertions runtime path below builds paths from the manifest
+// dir; in release the import would be unused, so gate it to match that block
+// (mirrors the `#[cfg(not(debug_assertions))] use tauri::Manager` pattern).
+#[cfg(debug_assertions)]
+use std::path::PathBuf;
 use tauri::Emitter;
 #[cfg(not(debug_assertions))]
 use tauri::Manager;

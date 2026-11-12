@@ -161,6 +161,7 @@ use web_security_commands::{
 };
 use workflow_commands::{
     assessment_stream_page, assessment_summary, cancel_workflow_run, clear_cloud_provider_token,
+    export_assessment_report,
     cloud_provider_diagnostics, cloud_provider_status, cloud_request_log,
     create_workflow_investigation, decide_workflow_approval, grant_project_cloud_consent,
     list_workflow_runs, memory_approve, memory_clear, memory_delete, memory_list, memory_run_graph,
@@ -267,6 +268,21 @@ async fn run_assessment_job(
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+/// The persisted, immutable coverage snapshot for one assessment job (its seven
+/// run-scoped metrics plus the identities they were computed from), or `None`
+/// when the job has no snapshot. Read from the store, never recomputed, so a
+/// historical assessment shows exactly its own coverage.
+#[tauri::command]
+fn assessment_coverage_snapshot(
+    job_id: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<Option<codetwin_core::coverage_snapshot::StoredCoverageSnapshot>, String> {
+    with_database(&state, |database| {
+        codetwin_core::coverage_snapshot::load_for_assessment(database.connection(), &job_id)
+            .map_err(|e| e.to_string())
+    })
 }
 
 fn with_database<T>(
@@ -485,6 +501,87 @@ fn cancel_project_index(state: tauri::State<'_, AppState>) -> bool {
         state.index_cancelled.store(true, Ordering::SeqCst);
     }
     running
+}
+
+/// The newest source-index run for a project (active while a scan is in flight,
+/// or the last one), so the UI can discover the run to poll for live progress.
+#[tauri::command]
+fn latest_scan_run(
+    project_id: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<Option<codetwin_core::scan_progress::LatestScanRun>, String> {
+    with_database(&state, |database| {
+        codetwin_core::scan_progress::latest_run(database.connection(), &project_id)
+            .map_err(|e| e.to_string())
+    })
+}
+
+/// A page of live scan progress events for a run, with `seq > after_seq`
+/// (cursor). Scoped by project AND run, so one scan's progress never leaks into
+/// another's and a run from another project cannot be read.
+#[tauri::command]
+fn scan_progress_page(
+    project_id: String,
+    run_id: String,
+    after_seq: i64,
+    limit: Option<i64>,
+    state: tauri::State<'_, AppState>,
+) -> Result<codetwin_core::scan_progress::ScanProgressPage, String> {
+    with_database(&state, |database| {
+        codetwin_core::scan_progress::page(
+            database.connection(),
+            &project_id,
+            &run_id,
+            after_seq,
+            limit.unwrap_or(500),
+        )
+        .map_err(|e| e.to_string())
+    })
+}
+
+/// Build the security relationship graph (FFI / REST / gRPC / IPC / taint /
+/// authorization) for a project at a chosen run (default: latest). Read-only and
+/// bounded by `max_edges`.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+fn security_graph(
+    project_id: String,
+    run_id: Option<String>,
+    categories: Option<Vec<String>>,
+    resolution_states: Option<Vec<String>>,
+    min_rung: Option<i64>,
+    search: Option<String>,
+    include_sanitized: Option<bool>,
+    max_edges: Option<usize>,
+    max_findings: Option<usize>,
+    state: tauri::State<'_, AppState>,
+) -> Result<codetwin_core::security_graph::SecurityGraph, String> {
+    with_database(&state, |database| {
+        let query = codetwin_core::security_graph::GraphQuery {
+            run_id,
+            categories,
+            resolution_states,
+            min_rung,
+            search,
+            include_sanitized: include_sanitized.unwrap_or(false),
+            max_edges: max_edges.unwrap_or(0),
+            max_findings: max_findings.unwrap_or(0),
+        };
+        codetwin_core::security_graph::build_graph(database.connection(), &project_id, &query)
+            .map_err(|e| e.to_string())
+    })
+}
+
+/// Runs that carry security-graph data, newest first, for snapshot selection.
+#[tauri::command]
+fn security_graph_runs(
+    project_id: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<Vec<codetwin_core::security_graph::GraphRun>, String> {
+    with_database(&state, |database| {
+        codetwin_core::security_graph::list_graph_runs(database.connection(), &project_id)
+            .map_err(|e| e.to_string())
+    })
 }
 
 #[tauri::command]
@@ -1116,6 +1213,19 @@ fn main() {
             // Reconcile interrupted workflow runs: stale leases are released,
             // uncertain side effects blocked and running runs paused.
             workflow_commands::recover_workflows(&database_path).map_err(std::io::Error::other)?;
+            // Cross-language / FFI analysis records left `running`/`pending` by
+            // an interrupted process are transitioned to `failed` so they never
+            // masquerade as completed analyses.
+            codetwin_core::cross_language::recover_interrupted(database.connection())
+                .map_err(std::io::Error::other)?;
+            // Service-boundary (REST/gRPC/IPC) analysis records left running by an
+            // interrupted process are likewise transitioned to failed.
+            codetwin_core::service_boundary::recover_interrupted(database.connection())
+                .map_err(std::io::Error::other)?;
+            codetwin_core::security_flow::recover_interrupted(database.connection())
+                .map_err(std::io::Error::other)?;
+            codetwin_core::authz_analysis::recover_interrupted(database.connection())
+                .map_err(std::io::Error::other)?;
             // Endpoint security: built-in rules, monitor tasks, stale agents and
             // responses interrupted mid-execution.
             soc_commands::bootstrap(database.connection()).map_err(std::io::Error::other)?;
@@ -1178,6 +1288,7 @@ fn main() {
             list_assessment_jobs,
             cancel_assessment_job,
             run_assessment_job,
+            assessment_coverage_snapshot,
             create_native_agent_review,
             create_native_task_review,
             go_security_engine_readiness,
@@ -1250,6 +1361,10 @@ fn main() {
             discover_project,
             index_project,
             cancel_project_index,
+            latest_scan_run,
+            scan_progress_page,
+            security_graph,
+            security_graph_runs,
             project_index_checkpoint,
             list_project_files,
             list_indexed_file_page,
@@ -1430,6 +1545,7 @@ fn main() {
             workflow_roles,
             assessment_stream_page,
             assessment_summary,
+            export_assessment_report,
             review_assessment_finding,
             workflow_capability_matrix,
             create_workflow_investigation,
