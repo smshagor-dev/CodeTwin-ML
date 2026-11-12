@@ -598,7 +598,8 @@ mod tests {
         fs::write(dir.path().join("mutable.js"), "export const version = 2;")
             .expect("change");
         let error = promote(database.connection(), &project, &session, &fingerprint,
-            Instant::now(), &AtomicBool::new(false)).expect_err("changed source");
+            Instant::now(), &AtomicBool::new(false), 1, &|_| {})
+            .expect_err("changed source");
         assert!(matches!(error, IndexServiceError::SourceChanged(_)));
         let live: i64 = database.connection().query_row(
             "SELECT COUNT(*) FROM files WHERE project_id=?1 AND is_active=1",
