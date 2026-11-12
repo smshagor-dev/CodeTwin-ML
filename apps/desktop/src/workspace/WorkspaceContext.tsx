@@ -289,6 +289,10 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const scanNow = useCallback(async (projectId?: string | null) => {
     const id = projectId ?? activeProjectId;
     if (!id) throw new Error("Add or select a project before scanning.");
+    // Run the full source-index scan so every file/line is checked; its live
+    // progress streams into the Workspace terminal (not only on Code Analysis).
+    const scanRoot = projects.find((p) => p.id === id)?.root_path;
+    if (scanRoot) void workspaceApi.indexProject(scanRoot, true).then(() => refreshWorkspace()).catch(() => {});
     setOperation({ kind: "security", stage: "Planning full assessment…" });
     try {
       let readOnly = new Set<string>();
@@ -317,7 +321,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     } finally {
       setOperation(null);
     }
-  }, [activeProjectId, refreshWorkspace]);
+  }, [activeProjectId, projects, refreshWorkspace]);
 
   // One-click web scan: build a conservative authorized-production plan, prepare the
   // guided session, and approve it. Authorization is confirmed by the caller's popup.

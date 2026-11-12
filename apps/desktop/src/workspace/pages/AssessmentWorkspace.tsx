@@ -14,8 +14,41 @@ import {
   type StreamFilter, type StreamItem, type StreamPage, type Verification,
 } from "../assessmentApi";
 import { TERMINAL_RUN_STATES, workflowApi, type RunDetail, type WorkflowRun } from "../workflowApi";
+import { isTerminal as isScanTerminal, phaseLabel, scanProgressApi, type ScanProgressEvent } from "../scanProgressApi";
 import { WEB_ACTIVE_STATES, webSessionStream, webSessionSummary } from "../webStream";
 import "../assessment.css";
+
+const SCAN_SEQ_BASE = 2_000_000_000;
+/** Convert one source-index progress event into a terminal StreamEvent row so the
+ *  live scan shows in the Workspace terminal alongside the agent events. */
+function scanEventToItem(runId: string, e: ScanProgressEvent): StreamItem {
+  const path = e.relative_path ?? "";
+  const bits: string[] = [phaseLabel(e.phase)];
+  if (path) bits.push(path);
+  if (e.language) bits.push(`[${e.language}]`);
+  if (e.symbols != null) bits.push(`${e.symbols} symbols`);
+  if (e.routes != null && e.routes > 0) bits.push(`${e.routes} routes`);
+  if (e.detail) bits.push(e.detail);
+  bits.push(`· ${e.files_processed} files`);
+  const status = e.phase === "run_failed" ? "error" : e.phase === "run_completed" ? "ok" : "running";
+  return {
+    type: "event",
+    key: `scan:${runId}:${e.seq}`,
+    seq: SCAN_SEQ_BASE + e.seq,
+    ts_ms: e.created_ms,
+    run_id: runId,
+    task_id: null,
+    agent: "Source Index",
+    tool: null,
+    stage: "scan",
+    status,
+    target: path || null,
+    message: bits.join(" "),
+    duration_ms: null,
+    correlation_id: `scan:${runId}`,
+    finding_ids: [],
+  };
+}
 
 /** Terminal header metadata shared by local workflow runs and web guided sessions. */
 type StreamMeta = { id: string; state: string; goal: string; outcome: string | null; live: boolean };
@@ -75,6 +108,7 @@ export function AssessmentWorkspace() {
   const [webSessionId, setWebSessionId] = useState<string | null>(null);
   const [webSession, setWebSession] = useState<GuidedSecuritySessionRecord | null>(null);
   const [items, setItems] = useState<StreamItem[]>([]);
+  const [scanItems, setScanItems] = useState<StreamItem[]>([]);
   const [summary, setSummary] = useState<AssessmentSummary | null>(null);
   const [filter, setFilter] = useState<StreamFilter>(EMPTY_FILTER);
   const [composing, setComposing] = useState(false);
@@ -180,6 +214,53 @@ export function AssessmentWorkspace() {
     });
     return () => { void off.then((f) => f()); void settled.then((f) => f()); };
   }, [source, runId, refresh, loadRuns]);
+
+  // Live source-index scan progress, streamed into THIS Workspace terminal so a
+  // scan from the Workspace shows here — not only on the Code Analysis page.
+  // Keyed by project; a new scan run resets the feed.
+  const scanCursor = useRef(0);
+  const scanRunId = useRef<string | null>(null);
+  useEffect(() => {
+    if (source !== "local" || !projectId) {
+      setScanItems([]); scanCursor.current = 0; scanRunId.current = null; return;
+    }
+    const pid = projectId;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    async function tick() {
+      try {
+        const latest = await scanProgressApi.latestRun(pid);
+        if (cancelled) return;
+        if (!latest) { timer = setTimeout(() => void tick(), 1500); return; }
+        if (latest.run_id !== scanRunId.current) {
+          scanRunId.current = latest.run_id; scanCursor.current = 0; setScanItems([]);
+        }
+        const page = await scanProgressApi.page(pid, latest.run_id, scanCursor.current);
+        if (cancelled) return;
+        if (page.events.length) {
+          scanCursor.current = page.next_cursor;
+          setScanItems((cur) => {
+            const have = new Set(cur.map((i) => i.key));
+            const add = page.events
+              .map((e) => scanEventToItem(latest.run_id, e))
+              .filter((i) => !have.has(i.key));
+            return add.length ? cur.concat(add) : cur;
+          });
+        }
+        const last = page.events[page.events.length - 1];
+        const done = last ? isScanTerminal(last.phase) : false;
+        timer = setTimeout(() => void tick(), done ? 4000 : 800);
+      } catch { timer = setTimeout(() => void tick(), 2000); }
+    }
+    void tick();
+    return () => { cancelled = true; if (timer) clearTimeout(timer); };
+  }, [source, projectId]);
+
+  // Terminal view = agent/assessment events + live scan rows, ordered by time.
+  const displayItems = useMemo(
+    () => (scanItems.length ? [...items, ...scanItems].sort((a, b) => a.ts_ms - b.ts_ms || a.seq - b.seq) : items),
+    [items, scanItems],
+  );
 
   const localLive = source === "local" && !!detail && ACTIVE.has(detail.run.state);
   const webLive = source === "web" && !!webSession && WEB_ACTIVE_STATES.includes(webSession.status);
@@ -326,7 +407,7 @@ export function AssessmentWorkspace() {
       <div className="aw-body">
         <section className="aw-stream-col" aria-label="Live execution stream">
           {meta ? (
-            <LiveStream items={items} filter={filter} setFilter={setFilter} meta={meta} canExportReport={source === "local"} projectId={source === "local" ? (projectId ?? "") : (webSession?.project_id ?? "")} target={target}
+            <LiveStream items={displayItems} filter={filter} setFilter={setFilter} meta={meta} canExportReport={source === "local"} projectId={source === "local" ? (projectId ?? "") : (webSession?.project_id ?? "")} target={target}
               onChanged={() => { if (source === "local" && runId) { cursor.current = 0; void refresh(runId); } else if (webSessionId) void refreshWeb(webSessionId); }} onError={onError}/>
           ) : (
             <div className="aw-placeholder">{source === "local" ? <>No assessment selected. Press <strong>Scan now</strong> to start the full read-only scan.</> : <>No web scan selected. Pick a target and press <strong>Scan now</strong>, or <strong>+ Add website</strong> first.</>}</div>
