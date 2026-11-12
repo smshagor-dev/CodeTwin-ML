@@ -126,7 +126,7 @@ export function DeepScanPanel({ projectId }: { projectId: string }) {
         <>
           <dl className="ws-detail-grid">
             <dt>Run state</dt>
-            <dd><strong>{run.status === "verified" ? "Native SAST + eligible-source secrets verified" :
+            <dd><strong>{run.status === "verified" ? "SAST + secrets + quality verified" :
               run.status === "partial" ? "Partial coverage" :
               run.status === "finalizing" ? "Running independent audit stages…" : run.status}</strong></dd>
             <dt>Native agent</dt><dd>Native SAST · {run.completed_chunks.toLocaleString()} / {run.total_chunks.toLocaleString()} chunks</dd>
@@ -142,12 +142,17 @@ export function DeepScanPanel({ projectId }: { projectId: string }) {
               run.secret_coverage_complete === false ? "Partial: review skipped/oversized sources" :
               "Pending"
             }</dd>
+            <dt>Code quality</dt><dd>{
+              run.quality_complete === true ? "Cross-file graph analyzed" :
+              run.quality_complete === false ? "Failed or incomplete: " + (run.quality_note ?? "review errors") :
+              "Pending"
+            }</dd>
           </dl>
           <label htmlFor={"deep-scan-" + projectId}>File-processing progress: {fraction}%</label>
           <progress id={"deep-scan-" + projectId} value={done} max={Math.max(1, total)}
             style={{ width: "100%" }}/>
           <p className="ws-form-help" role="status">
-            {verified ? "Native SAST and eligible-tree secret scanning were both verified. Other AI and runtime checks remain separate." :
+            {verified ? "Native SAST, eligible-tree secret scanning and indexed graph quality all completed. Other AI, runtime and dependency checks remain separate." :
               run.status === "partial" ? "Some files could not be fully audited. Review the counters and re-index changed files." :
               run.status === "paused" ? "Scan paused. Completed file receipts will be reused when resumed." :
               active ? "Processing durable work items. You can pause or cancel without losing completed receipts." :
@@ -191,8 +196,8 @@ export function DeepScanPanel({ projectId }: { projectId: string }) {
         )}
       </div>
       <p className="ws-form-help">
-        The percentage measures actual file receipts only. Full scan verification requires both native SAST and secret scanning coverage of their
-        documented scopes. This status does not certify exhaustive AI reasoning,
+        The percentage measures actual file receipts only. Full scan verification requires native SAST, eligible-source secrets and indexed graph-quality
+        analysis within their documented scopes. This status does not certify exhaustive AI reasoning,
         runtime testing, dependency scanning, or external-system monitoring.
       </p>
     </section>
