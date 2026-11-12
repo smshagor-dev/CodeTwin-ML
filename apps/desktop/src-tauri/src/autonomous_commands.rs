@@ -42,6 +42,9 @@ pub struct Request {
     pub contract: Option<Assessment>,
     pub environment: String,
     pub project_id: Option<String>,
+    /// Explicit, anonymous-only Chromium → durable GET discovery handoff.
+    #[serde(default)]
+    pub durable_http_handoff: bool,
 }
 fn runtime(_app: &tauri::AppHandle) -> Result<BrowserRuntime, String> {
     #[cfg(not(debug_assertions))]
@@ -188,6 +191,19 @@ pub fn p22_start(
     {
         return Err("Local assessments require a literal loopback origin; use an explicit staging scope for named isolated targets".into());
     }
+    if request.durable_http_handoff {
+        if request.contract.is_some()
+            || !["anonymous","logged-out"].contains(&request.browser.identity_id.as_str())
+        {
+            return Err("durable browser handoff is only for anonymous exploration without an identity contract".into());
+        }
+        crate::web_discovery_commands::strict_scope(
+            &web_security_testing::ScanConfig {
+                scope: request.browser.scope.clone(),
+                checks: Default::default(),
+            }
+        )?;
+    }
     let runtime = runtime(&app)?;
     let auth = if let Some(a) = &request.contract {
         if request.environment == "production_read_only"
@@ -269,6 +285,7 @@ pub fn p22_start(
         }
     });
     let worker_id = id.clone();
+    let handoff_database_path = state.database_path.clone();
     let spawned=std::thread::Builder::new().name("codetwin-browser-supervisor".into()).spawn(move ||{
         let id=worker_id;
         let outcome=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||->Result<(),String>{
@@ -305,6 +322,53 @@ pub fn p22_start(
                     AutonomousStore(&db).transition(&id,"running","awaiting_approval",Some(&plan_json),Some(&combined),None,adversarial::now_ms())?;drop(pending);
                     event(&db,&app,&id,"approval_required",&json!({"action":"Review the discovered plan; synthetic state changes require explicit approval"}))?;
                 }
+            }else if request.durable_http_handoff {
+                // No synthetic contract or auth context is allowed in this
+                // branch. Only redaction-stable, response-backed GET seeds may
+                // leave the ephemeral Chromium supervisor.
+                let mut scope=request.browser.scope.clone();
+                scope.active_testing=false;
+                scope.allow_non_idempotent_methods=false;
+                scope.enable_timing_probes=false;
+                let handoff = crate::web_discovery_commands::start_browser_http_handoff(
+                    &db,
+                    &id,
+                    &web_security_testing::ScanConfig { scope, checks: Default::default() },
+                    request.project_id.as_deref(),
+                    &report.seeds,
+                    report.status != "completed" || !report.cleaned_up,
+                )?;
+                event(&db,&app,&id,"browser_http_handoff",&json!({
+                    "scan_id":handoff.scan_id,
+                    "browser_candidates":handoff.browser_candidates,
+                    "safe_browser_gets":handoff.browser_accepted,
+                    "rejected_browser_gets":handoff.browser_rejected,
+                    "mode":"anonymous_read_only_get_discovery",
+                }))?;
+                let terminal=report.status.clone();
+                let plan=json!({
+                    "digest":"","created_ms":adversarial::now_ms(),
+                    "routes":[],"workflows":[],"tests":[],
+                    "coverage":{
+                        "browser_observed":report.observations.len(),
+                        "browser_safe_get_seeds":handoff.browser_accepted,
+                        "http_discovery_scan_id":handoff.scan_id
+                    },
+                    "uncertainty":report.uncertainty,
+                });
+                AutonomousStore(&db).transition(
+                    &id,"running",&terminal,Some(&plan),
+                    Some(&json!({
+                        "browser":report,
+                        "http_handoff":handoff,
+                        "unverified":"Durable anonymous HTTP discovery is running separately; it does not verify active vulnerabilities or business logic."
+                    })),
+                    None,adversarial::now_ms(),
+                )?;
+                crate::web_discovery_commands::launch(
+                    handoff_database_path.clone(),handoff.scan_id.clone(),
+                );
+                forget(&id);
             }else{
                 let mut scope=request.browser.scope.clone();scope.active_testing=false;scope.allow_non_idempotent_methods=false;
                 let mut seeds=report.seeds.clone();seeds.extend(crate::web_security_commands::source_endpoint_seeds_for_project(&db,request.project_id.as_deref(),&scope.target_url)?.into_iter().take(500));
