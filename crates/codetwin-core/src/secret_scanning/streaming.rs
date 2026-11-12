@@ -12,10 +12,10 @@ fn record_observation(
     relative_path: &str,
     text: &str,
     observation: &secret_scanner::SecretObservation,
-) -> Result<bool, SecretScanError> {
+) -> Result<Option<bool>, SecretScanError> {
     let (start, end) = observation.secret_range;
     let Some(value) = text.get(start..end) else {
-        return Ok(false);
+        return Ok(None);
     };
     let value_digest = salted_digest(project_id, value);
     let fingerprint = deterministic_id(
@@ -31,7 +31,7 @@ fn record_observation(
     // Deduplicate even if a secret appears repeatedly in one file, without
     // retaining a project-sized BTreeSet of all secret fingerprints.
     if prior.as_ref().is_some_and(|(_, previous_run)| previous_run.as_deref() == Some(run_id)) {
-        return Ok(false);
+        return Ok(None);
     }
     let finding_id = prior.as_ref().map(|(id, _)| id.clone())
         .unwrap_or_else(|| deterministic_id("finding", &[project_id, ANALYZER_KEY, &fingerprint]));
@@ -98,7 +98,7 @@ fn record_observation(
             }).to_string(),
         ],
     )?;
-    Ok(prior.is_none())
+    Ok(Some(prior.is_none()))
 }
 
 /// Stream all eligible working-tree files instead of stopping at 50,000 or
@@ -199,42 +199,25 @@ pub(super) fn scan_streamed(
             }
             // Every new/changed redacted evidence receipt is persisted
             // immediately in the one atomic run transaction.
-            let new = record_observation(
+            match record_observation(
                 &tx, project_id, run_id, &relative_path, &text, &finding,
-            )?;
-            // A repeated identical secret has the same fingerprint; count
-            // only once per scan run via the database run-id dedupe key.
-            if new {
-                findings_opened = findings_opened.saturating_add(1);
-            } else {
-                // Query the persisted record to distinguish an existing
-                // cross-run finding from a duplicate already seen this run.
-                // Duplicates are ignored by record_observation (but count
-                // would be inflated if we didn't distinguish them here).
-                // Observation metrics are derived below from last_run_id.
+            )? {
+                Some(new) => {
+                    observations = observations.saturating_add(1);
+                    if finding.in_test_path {
+                        observations_in_test_paths =
+                            observations_in_test_paths.saturating_add(1);
+                    }
+                    if new {
+                        findings_opened = findings_opened.saturating_add(1);
+                    } else {
+                        findings_refreshed = findings_refreshed.saturating_add(1);
+                    }
+                }
+                None => {} // Already seen or invalid; never double-count.
             }
         }
     }
-    // The run itself is the deduplication boundary: no in-memory set of all
-    // fingerprints is required. A prior finding has a stable first_seen value.
-    let (run_observations, prior_count, in_test_paths): (i64,i64,i64) = tx.query_row(
-        "SELECT COUNT(*),
-                COALESCE(SUM(CASE WHEN first_seen<>last_seen THEN 1 ELSE 0 END),0),
-                COALESCE(SUM(CASE WHEN EXISTS(
-                    SELECT 1 FROM finding_evidence e WHERE e.finding_id=f.id
-                      AND json_extract(e.metadata_json,'$.in_test_path')=1
-                ) THEN 1 ELSE 0 END),0)
-         FROM findings f WHERE project_id=?1 AND analyzer_key=?2 AND last_run_id=?3",
-        params![project_id,ANALYZER_KEY,run_id],
-        |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?)),
-    )?;
-    // The previous-row check is accurate even when this run has the same
-    // second-level timestamp as an older scan: opened is counted at insert.
-    observations = to_usize(run_observations);
-    observations_in_test_paths = to_usize(in_test_paths);
-    findings_opened = findings_opened.min(observations);
-    findings_refreshed = observations.saturating_sub(findings_opened);
-    let _ = prior_count; // timestamp is not a safe finding-identity oracle.
     let findings_resolved = if coverage_complete {
         tx.execute(
             "UPDATE findings SET status='resolved',resolved_at=CURRENT_TIMESTAMP,
