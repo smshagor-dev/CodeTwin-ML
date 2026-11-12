@@ -50,3 +50,27 @@ New implementation:
 **GitHub base dependency**: https://github.com/smshagor-dev/CodeTwin-ML/pull/400
 
 Next: full Rust/Windows validation and fixes; controlled browser/HTTP co-scheduling; keyset-paginated endpoint inventory; 200k/2M synthetic measurements; broader verified test coverage.
+
+---
+
+## Milestone 3 — Anonymous Chromium to durable HTTP handoff (stacked draft)
+
+**Code implemented; full Rust/Windows/browser execution not verified.**
+
+Browser-supervisor `GET` results can now feed the disk-backed HTTP discovery queue through an **explicit opt-in** on the Autonomous Pentest page. This mode is limited to browser exploration **without an identity/workflow contract**. Existing authenticated/contract-based browser assessments preserve their previous behavior. Existing autonomous passive scanner mode is unchanged when the handoff checkbox is off.
+
+Work in this branch:
+- Source `browser::BrowserReport.seeds` is generated only by the controlled Chromium/Rust transport. The handoff accepts only GETs whose exact URL is unchanged by the browser evidence redactor, has no query values and remains within the authorized target origin/scope. Post/redirect/mutating, query-bearing, dynamic-user and external URLs are withheld.
+- `WebDiscoveryQueue::attach_anonymous_browser_gets` writes deduplicated URL seeds and exact browser-session provenance in a **single SQLite transaction**, before the existing local HTTP queue worker is launched.
+- Reversible v84 schema records a linked autonomous browser session, total candidate count, accepted/rejected/duplicate counts, and incomplete browser exploration. Rejected candidates become explicit coverage gaps, not invisible success.
+- Runtime handoff stores the resulting web scan ID in the autonomous report. The Autonomous and Workspace Web Security pages display queue status, provenance, withheld candidates and limitations.
+- Dependency-free `scripts/check_web_discovery_migrations.py` loads actual shipped migration v83 and v84 SQL and verifies counters, GET-only provenance, FK cascade and rollback; integrated into the Python CI job.
+- Rust regression tests added for safe-url privacy, browser origin provenance, duplicate/sensitive filtering, and in-process handoff. Browser seed cap at 500 is an explicit partial-coverage condition.
+
+Important limitations:
+- This is **Chromium discovery → resumable HTTP discovery**, not a completed unified vulnerability-testing pipeline. The anonymous durable queue does not yet run active security probes, authenticated principal comparisons or server-side business invariants.
+- No automatic replay of credential-bearing or state-changing requests; restart recovery remains approval-gated.
+- The original browser 500-seed, 50-page and bounded HTTP budgets remain. No claim of unlimited pages, no 200k/2M throughput benchmark, no completed Windows build.
+- PR #400 and #402 must be validated and merged/rebased first.
+
+Follow-up priorities: trustworthy passive-finding persistence inside queued HTTP execution; browser/HTTP evidence correlation; benchmarked pagination for very large scopes; physical Windows acceptance and CI runner repair.
