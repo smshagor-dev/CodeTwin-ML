@@ -28,6 +28,34 @@ successfully examined by each analyzer.
 - This first milestone does **not** remove executable analyzer limits or
   implement a durable large-project work queue.
 
+## Large-project import and real percentage (implemented in this PR)
+
+- Source discovery no longer has a five-level directory depth ceiling; generated
+  dependency/build directories are pruned before descent. Discovery runs on a
+  blocking worker instead of freezing the desktop UI.
+- Default source indexing no longer has the legacy **20,000 source files**,
+  **256 MiB total source** or **120-second total** rejection thresholds.
+  Optional explicit test-only resource limits still enforce fail-closed behavior.
+- A first pass counts eligible source files without keeping all pathnames in
+  memory. Only after that count is known does the user see a **determinate**
+  percentage. During discovery, the UI is indeterminate and shows discovered
+  eligible file count. A second pass parses files and reports processed/total
+  in actual source-file units, including current relative path.
+- Progress updates are emitted from the Rust worker as
+  `project-index://progress` and consumed by Workspace, Projects and the
+  shared desktop header/status bar. Cancellation is checked in both passes.
+- The UI displays at most **99%** until SQLite persistence succeeds, then
+  **100%**. A failed or interrupted import never reports a completed import.
+- Skipped files and parse errors are explicitly reported after import; completed
+  indexing is not equivalent to verified SAST or model review.
+- **Known limitation**: the legacy source-indexer still constructs an
+  `IndexResult` in memory before a single large SQLite persistence
+  transaction. Although the fixed project count/byte/time caps are removed,
+  extremely large trees can still hit RAM, disk, filesystem, SQLite or parser
+  limits. The required follow-up is streaming, durable per-batch indexing and
+  checkpointed database writes. Per-file parser size protection (5 MiB) also
+  remains, with visible skip metrics.
+
 Existing limits that must be replaced before claiming full coverage:
 
 - `assessment_jobs.rs`: maximum 2,000 indexed files per review,
