@@ -8,6 +8,7 @@ import type {
   WebEvidenceRecord,
   WebFindingRecord,
   WebScanRecord,
+  WebScanCoverageRecord,
   WebSourceEndpointLinkRecord,
   WebScanStartRequest,
 } from "../types";
@@ -30,6 +31,7 @@ export function AuthorizedWebSecurityPanel() {
   const [scans, setScans] = useState<WebScanRecord[]>([]);
   const [selectedScanId, setSelectedScanId] = useState<string | null>(null);
   const [scan, setScan] = useState<WebScanRecord | null>(null);
+  const [coverage, setCoverage] = useState<WebScanCoverageRecord | null>(null);
   const [endpoints, setEndpoints] = useState<WebEndpointRecord[]>([]);
   const [sourceLinks, setSourceLinks] = useState<WebSourceEndpointLinkRecord[]>([]);
   const [findings, setFindings] = useState<WebFindingRecord[]>([]);
@@ -58,8 +60,9 @@ export function AuthorizedWebSecurityPanel() {
   }, []);
 
   const refreshSelected = useCallback(async (scanId: string) => {
-    const [nextScan, nextEndpoints, nextSourceLinks, nextFindings] = await Promise.all([
+    const [nextScan, nextCoverage, nextEndpoints, nextSourceLinks, nextFindings] = await Promise.all([
       workspaceApi.getWebSecurityScan(scanId),
+      workspaceApi.getWebSecurityCoverage(scanId),
       workspaceApi.listWebSecurityEndpoints(scanId, 500),
       workspaceApi.listWebSourceEndpointLinks(scanId, 500),
       workspaceApi.listWebSecurityFindings(scanId, {
@@ -71,6 +74,7 @@ export function AuthorizedWebSecurityPanel() {
       }, 500),
     ]);
     setScan(nextScan);
+    setCoverage(nextCoverage);
     setEndpoints(nextEndpoints);
     setSourceLinks(nextSourceLinks);
     setFindings(nextFindings);
@@ -91,6 +95,7 @@ export function AuthorizedWebSecurityPanel() {
   useEffect(() => {
     if (!selectedScanId) {
       setScan(null);
+      setCoverage(null);
       setEndpoints([]);
       setSourceLinks([]);
       setFindings([]);
@@ -262,6 +267,24 @@ export function AuthorizedWebSecurityPanel() {
             <div><span className="ws-high"><Icon name="security"/></span><strong>{severityCount("high")}</strong><small>High</small></div>
             <div><span><Icon name="security"/></span><strong>{scan.findings_count}</strong><small>Total findings</small></div>
           </section>
+
+          <Panel title="Observed website coverage">
+            {!coverage ? (
+              <p>Coverage unmeasured (running, interrupted, or legacy scan). A completed status alone is not a security certification.</p>
+            ) : (
+              <>
+                <strong>{coverage.coverage_complete ? "Observed scope completed" : "Partial Coverage"}</strong>
+                <p>
+                  {coverage.discovered_urls} known URLs · {coverage.visited_urls} visited ·
+                  {" "}{coverage.failed_urls} failed · {coverage.skipped_urls} skipped ·
+                  {" "}{coverage.pending_urls} pending
+                </p>
+                <p>{coverage.truncated_responses} truncated responses · Request budget exhausted: {coverage.request_budget_exhausted ? "yes" : "no"}</p>
+                {coverage.limitation_reason && <p role="status">{coverage.limitation_reason}</p>}
+                <small>Execution completed: {coverage.execution_finished ? "yes" : "no"}. Coverage measures observed scope, not undiscovered routes.</small>
+              </>
+            )}
+          </Panel>
 
           {objectPolicyOutcome && <Panel title="Object policy outcome"><strong>{objectPolicyOutcome.status.replace(/([a-z])([A-Z])/g, "$1 $2")}</strong><p>{objectPolicyOutcome.reason}</p><small>Classification depends on the supplied application policy. Rechecks require fresh sessions and expected protected content.</small></Panel>}
 
