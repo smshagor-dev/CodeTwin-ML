@@ -10,7 +10,7 @@ use std::{
 use codetwin_core::{
     AuthorizedWebSecurityStore, Database, GuidedSecurityStore, SourceRouteRecord, WebEndpointInput,
     WebEndpointRecord, WebEvidenceInput, WebEvidenceRecord, WebFindingFilter, WebFindingInput,
-    WebFindingRecord, WebScanCreate, WebScanRecord, WebSourceEndpointLinkRecord,
+    WebFindingRecord, WebScanCreate, WebScanCoverageRecord, WebScanRecord, WebSourceEndpointLinkRecord,
 };
 use serde::Deserialize;
 use web_security_testing::{
@@ -438,6 +438,26 @@ fn run_scan_background(
                 if cancelled.load(Ordering::SeqCst) {
                     return Err("scan cancelled before completion was committed".to_string());
                 }
+                // Write the independent coverage receipt before terminal status so
+                // persistence failure cannot produce an apparently verified scan.
+                store
+                    .record_coverage(
+                        scan_id,
+                        &WebScanCoverageRecord {
+                            scan_id: scan_id.to_string(),
+                            execution_finished: true,
+                            coverage_complete: outcome.coverage.coverage_complete,
+                            discovered_urls: outcome.coverage.discovered_urls,
+                            visited_urls: outcome.coverage.visited_urls,
+                            failed_urls: outcome.coverage.failed_urls,
+                            skipped_urls: outcome.coverage.skipped_urls,
+                            pending_urls: outcome.coverage.pending_urls,
+                            truncated_responses: outcome.coverage.truncated_responses,
+                            request_budget_exhausted: outcome.coverage.request_budget_exhausted,
+                            limitation_reason: outcome.coverage.limitation_reason.clone(),
+                        },
+                    )
+                    .map_err(|error| error.to_string())?;
                 store
                     .update_progress(
                         scan_id,
@@ -577,6 +597,18 @@ pub fn list_web_security_scans(
     with_database(&state, |database| {
         AuthorizedWebSecurityStore::new(database)
             .list_scans(website_id.as_deref(), project_id.as_deref(), limit)
+            .map_err(|error| error.to_string())
+    })
+}
+
+#[tauri::command]
+pub fn get_web_security_coverage(
+    scan_id: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<Option<WebScanCoverageRecord>, String> {
+    with_database(&state, |database| {
+        AuthorizedWebSecurityStore::new(database)
+            .scan_coverage(&scan_id)
             .map_err(|error| error.to_string())
     })
 }
