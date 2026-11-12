@@ -110,6 +110,15 @@ pub enum IndexServiceError {
     SourceChanged(String),
 }
 
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct IndexCheckpoint {
+    pub project_id: String,
+    pub run_id: String,
+    pub staged_files: usize,
+    pub updated_at: String,
+    pub status: String,
+}
+
 pub struct ProjectIndexService<'a> {
     database: &'a Database,
 }
@@ -117,6 +126,26 @@ pub struct ProjectIndexService<'a> {
 impl<'a> ProjectIndexService<'a> {
     pub const fn new(database: &'a Database) -> Self {
         Self { database }
+    }
+
+    /// A persisted incomplete source import can resume with the same project path.
+    pub fn checkpoint(&self, project_id: &str) -> Result<Option<IndexCheckpoint>, IndexServiceError> {
+        self.database.connection().query_row(
+            "SELECT r.project_id, r.run_id, COUNT(f.relative_path_identity),
+                    r.updated_at, r.status
+             FROM source_index_stream_runs r
+             LEFT JOIN source_index_stream_files f ON f.project_id = r.project_id
+             WHERE r.project_id = ?1
+             GROUP BY r.project_id, r.run_id, r.updated_at, r.status",
+            [project_id],
+            |row| Ok(IndexCheckpoint {
+                project_id: row.get(0)?,
+                run_id: row.get(1)?,
+                staged_files: to_usize(row.get::<_, i64>(2)?),
+                updated_at: row.get(3)?,
+                status: row.get(4)?,
+            }),
+        ).optional().map_err(Into::into)
     }
 
     pub fn open_project(&self, root: impl AsRef<Path>) -> Result<ProjectRecord, IndexServiceError> {
