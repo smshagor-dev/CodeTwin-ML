@@ -17,6 +17,7 @@ use web_security_testing::{
     ScopePolicy, ScopedRequester, ScanConfig, SourceEndpointSeed,
 };
 use crate::{with_database, AppState};
+use rusqlite::OptionalExtension;
 use crate::web_security_commands::WebScanStartRequest;
 
 static WORKER_SERIAL: AtomicU64 = AtomicU64::new(1);
@@ -302,6 +303,19 @@ fn run_worker(database_path: &PathBuf, id: &str) -> Result<(),String> {
                 }
                 let omitted=approved.len().saturating_sub(2048)+withheld_sensitive;
                 approved.truncate(2048);
+                // Correlate a persisted browser-observed GET with its HTTP
+                // analysis without carrying any cookies or browser payloads.
+                let browser_source:Option<String>=db.connection().query_row(
+                    "SELECT browser_session_id FROM web_discovery_browser_sources
+                     WHERE scan_id=?1 AND url=?2",
+                    rusqlite::params![id,url.as_str()],
+                    |row|row.get(0),
+                ).optional().map_err(|e|e.to_string())?;
+                let source_label=if browser_source.is_some() {
+                    "browser_observed_then_resumable_http"
+                } else {
+                    "resumable_http_discovery"
+                };
                 let redirect_to=response.location.as_ref()
                     .and_then(|location| url.join(location).ok())
                     .filter(|next| next.origin()==policy.target().origin()
@@ -317,7 +331,7 @@ fn run_worker(database_path: &PathBuf, id: &str) -> Result<(),String> {
                     .map(|(name,_)|name.to_ascii_lowercase()).collect();
                 let observation=EndpointObservation {
                     url:url.to_string(),route_template:None,method:"GET".into(),
-                    depth:lease.depth,source:"resumable_http_discovery".into(),
+                    depth:lease.depth,source:source_label.into(),
                     parameter_names:parameter_names.clone(),
                     parameter_locations:Default::default(),
                     response_header_names:response_header_names.clone(),
@@ -350,7 +364,8 @@ fn run_worker(database_path: &PathBuf, id: &str) -> Result<(),String> {
                         safe_evidence.push(WebEvidenceInput {
                             summary:format!("Passive GET observation: {}",finding.category),
                             request_metadata_json:serde_json::json!({
-                                "method":"GET","url":safe_url,"source":"resumable_http_discovery",
+                                "method":"GET","url":safe_url,"source":source_label,
+                                "browser_session_id":browser_source.as_deref(),
                             }).to_string(),
                             response_metadata_json:response_meta.to_string(),
                         });
@@ -379,7 +394,7 @@ fn run_worker(database_path: &PathBuf, id: &str) -> Result<(),String> {
                     Some(WebDiscoveryPassiveEvidence {
                         endpoint:WebEndpointInput {
                             url:url.to_string(),route_template:None,method:"GET".into(),
-                            depth:lease.depth,source:"resumable_http_discovery".into(),
+                            depth:lease.depth,source:source_label.into(),
                             parameter_names,parameter_locations:Default::default(),
                             response_header_names,cookie_names:Vec::new(),
                             content_type,status_code:Some(status_code),redirect_to,
