@@ -531,6 +531,7 @@ export type WebDiscoveryStatus = {
   browser_candidates: number;
   browser_accepted: number;
   browser_rejected: number;
+  browser_duplicates: number;
   browser_incomplete: boolean;
 };
 
