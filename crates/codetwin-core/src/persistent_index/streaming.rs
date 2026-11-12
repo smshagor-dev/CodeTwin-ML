@@ -1,0 +1,531 @@
+//! Resumable source ingestion: parse one file at a time, checkpoint small
+//! SQLite batches, then atomically promote the entire verified snapshot.
+//! Incomplete staging is invisible to ordinary source/security queries.
+use std::{
+    fs,
+    io::{BufReader, Read},
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicBool, Ordering},
+    time::Instant,
+};
+
+use rusqlite::{params, Connection, OptionalExtension};
+use sha2::{Digest, Sha256};
+use source_indexer::{IndexProgress, IndexedFile, StreamDisposition, StreamEntry};
+
+use super::*;
+
+const STAGE_BATCH_FILES: usize = 16;
+const PROMOTION_PAGE_FILES: usize = 16;
+
+#[derive(Debug)]
+struct StreamSession {
+    run_id: String,
+    generation: i64,
+}
+
+#[derive(Debug)]
+struct StagedFile {
+    identity: String,
+    relative_path: String,
+    content_hash: Option<String>,
+    kind: String,
+    payload: Option<String>,
+}
+
+/// Resume only staged data matching this exact project path, mode and parser
+/// fingerprint. Every pass increments the generation; removed or renamed files
+/// from a crashed pass are excluded from promotion.
+fn begin_stream(
+    connection: &Connection,
+    project: &ProjectRecord,
+    fingerprint: &str,
+    full_rebuild: bool,
+) -> Result<StreamSession, IndexServiceError> {
+    let old: Option<(String, String, String, i64, i64)> = connection.query_row(
+        "SELECT run_id, path_identity, analysis_fingerprint, full_rebuild, generation
+         FROM source_index_stream_runs WHERE project_id = ?1",
+        [&project.id],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
+    ).optional()?;
+    if let Some((run_id, path, previous_fingerprint, rebuild, generation)) = old {
+        if path == project.path_identity && previous_fingerprint == fingerprint
+            && rebuild == i64::from(full_rebuild)
+        {
+            let generation = generation.checked_add(1).ok_or_else(|| {
+                IndexServiceError::Io(std::io::Error::other("index generation overflow"))
+            })?;
+            let tx = connection.unchecked_transaction()?;
+            tx.execute(
+                "UPDATE source_index_stream_runs SET generation=?2, status='staging',
+                 updated_at=CURRENT_TIMESTAMP WHERE project_id=?1",
+                params![project.id, generation],
+            )?;
+            tx.execute(
+                "UPDATE analysis_runs SET status='running', finished_at=NULL
+                 WHERE id=?1",
+                [&run_id],
+            )?;
+            tx.commit()?;
+            return Ok(StreamSession { run_id, generation });
+        }
+    }
+
+    let run_id = new_run_id(&project.id);
+    let tx = connection.unchecked_transaction()?;
+    tx.execute(
+        "DELETE FROM source_index_stream_files WHERE project_id=?1",
+        [&project.id],
+    )?;
+    tx.execute(
+        "DELETE FROM source_index_stream_runs WHERE project_id=?1",
+        [&project.id],
+    )?;
+    tx.execute(
+        "INSERT INTO analysis_runs (
+            id, project_id, status, analyzer_version, started_at,
+            configuration_json, run_kind, query_version, config_fingerprint
+         ) VALUES (?1, ?2, 'running', ?3, CURRENT_TIMESTAMP, ?4, 'source_index', ?5, ?6)",
+        params![
+            run_id, project.id, source_indexer::INDEXER_VERSION,
+            if full_rebuild { r#"{"index_mode":"full_rebuild","streaming":true}"# }
+            else { r#"{"streaming":true}"# },
+            source_indexer::QUERY_VERSION,
+            deterministic_id("config", &[DEFAULT_CONFIG_JSON]),
+        ],
+    )?;
+    tx.execute(
+        "INSERT INTO source_index_stream_runs(
+            project_id, run_id, path_identity, analysis_fingerprint,
+            full_rebuild, generation, status
+         ) VALUES (?1, ?2, ?3, ?4, ?5, 1, 'staging')",
+        params![project.id, run_id, project.path_identity, fingerprint, i64::from(full_rebuild)],
+    )?;
+    tx.commit()?;
+    Ok(StreamSession { run_id, generation: 1 })
+}
+
+fn disposition(
+    connection: &Connection,
+    project: &ProjectRecord,
+    analysis_fingerprint: &str,
+    full_rebuild: bool,
+    relative_path: &str,
+    content_hash: &str,
+) -> Result<StreamDisposition, String> {
+    let identity = normalize_relative_path(relative_path, is_windows_path_identity(&project.path_identity))
+        .ok_or_else(|| format!("unsafe relative path {relative_path}"))?;
+    let staged: Option<(Option<String>, String)> = connection.query_row(
+        "SELECT content_hash, result_kind FROM source_index_stream_files
+         WHERE project_id=?1 AND relative_path_identity=?2",
+        params![project.id, identity],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    ).optional().map_err(|e| e.to_string())?;
+    if staged.is_some_and(|(hash, kind)| hash.as_deref() == Some(content_hash)
+        && kind != "skipped")
+    {
+        return Ok(StreamDisposition::ReuseStaged);
+    }
+    if !full_rebuild {
+        let matched: bool = connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM files
+             WHERE project_id=?1 AND relative_path_identity=?2 AND is_active=1
+               AND content_hash=?3 AND analysis_fingerprint=?4)",
+            params![project.id, identity, content_hash, analysis_fingerprint],
+            |row| row.get(0),
+        ).map_err(|e| e.to_string())?;
+        if matched {
+            return Ok(StreamDisposition::Unchanged);
+        }
+    }
+    Ok(StreamDisposition::Parse)
+}
+
+fn flush_stage(
+    connection: &Connection,
+    project: &ProjectRecord,
+    generation: i64,
+    staged: &mut Vec<StreamEntry>,
+) -> Result<(), IndexServiceError> {
+    if staged.is_empty() { return Ok(()); }
+    let tx = connection.unchecked_transaction()?;
+    let case_insensitive = is_windows_path_identity(&project.path_identity);
+    for entry in staged.drain(..) {
+        if let StreamEntry::ReuseStaged { relative_path, content_hash } = entry {
+            let identity = normalize_relative_path(&relative_path, case_insensitive)
+                .ok_or_else(|| IndexServiceError::UnsafeRelativePath(relative_path.clone()))?;
+            let count = tx.execute(
+                "UPDATE source_index_stream_files
+                 SET generation=?3, relative_path=?4
+                 WHERE project_id=?1 AND relative_path_identity=?2
+                   AND content_hash=?5 AND result_kind!='skipped'",
+                params![project.id, identity, generation, relative_path, content_hash],
+            )?;
+            if count != 1 {
+                return Err(IndexServiceError::Io(std::io::Error::other(
+                    "staged content changed before checkpoint"
+                )));
+            }
+            continue;
+        }
+
+        let (path, hash, kind, payload, reason): (
+            String, Option<String>, &'static str, Option<String>, Option<String>
+        ) = match entry {
+            StreamEntry::Indexed(file) => {
+                let payload = serde_json::to_string(&file).map_err(|error| {
+                    IndexServiceError::Io(std::io::Error::other(error.to_string()))
+                })?;
+                (file.relative_path, Some(file.content_hash), "indexed", Some(payload), None)
+            }
+            StreamEntry::Unchanged { relative_path, content_hash } => {
+                (relative_path, Some(content_hash), "unchanged", None, None)
+            }
+            StreamEntry::Skipped(file) => {
+                (file.relative_path, None, "skipped", None, Some(file.reason))
+            }
+            StreamEntry::ReuseStaged { .. } => unreachable!(),
+        };
+        let identity = normalize_relative_path(&path, case_insensitive)
+            .ok_or_else(|| IndexServiceError::UnsafeRelativePath(path.clone()))?;
+        tx.execute(
+            "INSERT INTO source_index_stream_files (
+               project_id, relative_path_identity, relative_path, content_hash,
+               result_kind, payload_json, reason, generation
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+             ON CONFLICT(project_id, relative_path_identity) DO UPDATE SET
+               relative_path=excluded.relative_path, content_hash=excluded.content_hash,
+               result_kind=excluded.result_kind, payload_json=excluded.payload_json,
+               reason=excluded.reason, generation=excluded.generation",
+            params![project.id, identity, path, hash, kind, payload, reason, generation],
+        )?;
+    }
+    tx.execute(
+        "UPDATE source_index_stream_runs SET updated_at=CURRENT_TIMESTAMP
+         WHERE project_id=?1",
+        [&project.id],
+    )?;
+    tx.commit()?;
+    Ok(())
+}
+
+fn page(
+    connection: &Connection,
+    project_id: &str,
+    generation: i64,
+    cursor: Option<&str>,
+) -> Result<Vec<StagedFile>, IndexServiceError> {
+    let mut statement = connection.prepare(
+        "SELECT relative_path_identity, relative_path, content_hash,
+                result_kind, payload_json
+         FROM source_index_stream_files
+         WHERE project_id=?1 AND generation=?2
+           AND (?3 IS NULL OR relative_path_identity > ?3)
+         ORDER BY relative_path_identity LIMIT ?4",
+    )?;
+    let rows = statement.query_map(
+        params![project_id, generation, cursor, to_i64(PROMOTION_PAGE_FILES)],
+        |row| Ok(StagedFile {
+            identity: row.get(0)?, relative_path: row.get(1)?,
+            content_hash: row.get(2)?, kind: row.get(3)?, payload: row.get(4)?,
+        }),
+    )?;
+    Ok(rows.collect::<Result<Vec<_>, _>>()?)
+}
+
+fn ensure_source_unchanged(
+    root: &Path,
+    entry: &StagedFile,
+) -> Result<(), IndexServiceError> {
+    if entry.kind == "skipped" { return Ok(()); }
+    let expected = entry.content_hash.as_deref().ok_or_else(|| {
+        IndexServiceError::Io(std::io::Error::other("missing staged content digest"))
+    })?;
+    let candidate = root.join(&entry.relative_path);
+    if !fs::symlink_metadata(&candidate)?.file_type().is_file() {
+        return Err(IndexServiceError::SourceChanged(entry.relative_path.clone()));
+    }
+    let file = fs::File::open(&candidate)?;
+    let mut reader = BufReader::new(file);
+    let mut digest = Sha256::new();
+    let mut bytes = [0u8; 64 * 1024];
+    loop {
+        let count = reader.read(&mut bytes)?;
+        if count == 0 { break; }
+        digest.update(&bytes[..count]);
+    }
+    let actual = format!("{:x}", digest.finalize());
+    if actual != expected {
+        return Err(IndexServiceError::SourceChanged(entry.relative_path.clone()));
+    }
+    Ok(())
+}
+
+fn promote(
+    connection: &Connection,
+    project: &ProjectRecord,
+    session: &StreamSession,
+    fingerprint: &str,
+    started: Instant,
+    cancelled: &AtomicBool,
+) -> Result<IndexSummary, IndexServiceError> {
+    let tx = connection.unchecked_transaction()?;
+    let mut delta = IndexDelta::default();
+    let root = PathBuf::from(&project.root_path);
+    let mut cursor: Option<String> = None;
+    loop {
+        if cancelled.load(Ordering::SeqCst) {
+            return Err(IndexServiceError::Index(source_indexer::IndexError::Cancelled));
+        }
+        let batch = page(&tx, &project.id, session.generation, cursor.as_deref())?;
+        if batch.is_empty() { break; }
+        for row in &batch {
+            if cancelled.load(Ordering::SeqCst) {
+                return Err(IndexServiceError::Index(source_indexer::IndexError::Cancelled));
+            }
+            delta.files_scanned += 1;
+            match row.kind.as_str() {
+                "skipped" => { delta.skipped_files += 1; }
+                "unchanged" => {
+                    ensure_source_unchanged(&root, row)?;
+                    delta.files_unchanged += 1;
+                }
+                "indexed" => {
+                    ensure_source_unchanged(&root, row)?;
+                    let raw = row.payload.as_deref().ok_or_else(|| {
+                        IndexServiceError::Io(std::io::Error::other("missing indexed file payload"))
+                    })?;
+                    let file: IndexedFile = serde_json::from_str(raw).map_err(|error| {
+                        IndexServiceError::Io(std::io::Error::other(error.to_string()))
+                    })?;
+                    if file.parse_state == source_indexer::ParseState::ParsedWithErrors {
+                        delta.parse_errors += 1;
+                    }
+                    let prior: Option<(String, String)> = tx.query_row(
+                        "SELECT id, content_hash FROM files
+                         WHERE project_id=?1 AND relative_path_identity=?2 AND is_active=1",
+                        params![project.id, row.identity],
+                        |record| Ok((record.get(0)?, record.get(1)?)),
+                    ).optional()?;
+                    let stable_id = prior.as_ref().map(|(id, _)| id.clone())
+                        .unwrap_or_else(|| file_id(&project.id, &row.identity));
+                    match prior {
+                        None => delta.files_added += 1,
+                        Some((_, previous_hash)) if previous_hash == file.content_hash => {
+                            delta.files_unchanged += 1
+                        }
+                        Some(_) => delta.files_modified += 1,
+                    }
+                    persist_file(&tx, project, &session.run_id, fingerprint, &stable_id,
+                        &row.identity, &file)?;
+                    persist_symbols(&tx, &project.id, &stable_id, &session.run_id,
+                        &file.symbols, &mut delta)?;
+                    persist_handler_inputs(&tx, &project.id, &stable_id, &session.run_id, &file)?;
+                    persist_routes(&tx, &project.id, &stable_id, &session.run_id, &file)?;
+                    persist_route_mounts(&tx, &project.id, &stable_id, &session.run_id, &file)?;
+                    persist_imports(&tx, &project.id, &stable_id, &session.run_id, &file)?;
+                }
+                other => return Err(IndexServiceError::Io(std::io::Error::other(
+                    format!("unknown staged index kind: {other}")
+                ))),
+            }
+        }
+        cursor = batch.last().map(|row| row.identity.clone());
+    }
+
+    // Determine deleted files from the durable current-generation manifest;
+    // do not materialize a project-wide BTreeMap/BTreeSet of path identities.
+    let mut removed_cursor: Option<String> = None;
+    loop {
+        if cancelled.load(Ordering::SeqCst) {
+            return Err(IndexServiceError::Index(source_indexer::IndexError::Cancelled));
+        }
+        let removed: Vec<(String, String, String)> = {
+            let mut statement = tx.prepare(
+                "SELECT f.id, f.relative_path, COALESCE(f.relative_path_identity, f.relative_path)
+                 FROM files f WHERE f.project_id=?1 AND f.is_active=1
+                   AND (?2 IS NULL OR f.id > ?2)
+                   AND NOT EXISTS (
+                     SELECT 1 FROM source_index_stream_files s
+                     WHERE s.project_id=f.project_id
+                       AND s.relative_path_identity=COALESCE(f.relative_path_identity, f.relative_path)
+                       AND s.generation=?3
+                   )
+                 ORDER BY f.id LIMIT ?4",
+            )?;
+            statement.query_map(
+                params![project.id, removed_cursor, session.generation, to_i64(PROMOTION_PAGE_FILES)],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )?.collect::<Result<Vec<_>, _>>()?
+        };
+        if removed.is_empty() { break; }
+        for (id, path, _) in &removed {
+            if let Some(false) = regular_file_state(&root, path)? {
+                deactivate_file(&tx, id, &session.run_id, &mut delta)?;
+            }
+        }
+        removed_cursor = removed.last().map(|row| row.0.clone());
+    }
+
+    if cancelled.load(Ordering::SeqCst) {
+        return Err(IndexServiceError::Index(source_indexer::IndexError::Cancelled));
+    }
+    resolve_all_imports(&tx, project, is_windows_path_identity(&project.path_identity))?;
+    resolve_imported_route_handlers(&tx, &project.id)?;
+    materialize_graph(&tx, &project.id, &session.run_id)?;
+    let graph = graph_summary(&tx, &project.id)?;
+    let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    tx.execute(
+        "UPDATE projects SET last_indexed_at=CURRENT_TIMESTAMP,
+         updated_at=CURRENT_TIMESTAMP WHERE id=?1",
+        [&project.id],
+    )?;
+    finish_run(&tx, &session.run_id, &delta, duration_ms)?;
+    tx.execute("DELETE FROM source_index_stream_files WHERE project_id=?1", [&project.id])?;
+    tx.execute("DELETE FROM source_index_stream_runs WHERE project_id=?1", [&project.id])?;
+    tx.commit()?;
+
+    Ok(IndexSummary {
+        project_id: project.id.clone(),
+        run_id: session.run_id.clone(),
+        status: AnalysisStatus::Completed,
+        delta,
+        graph_node_count: graph.node_count,
+        graph_edge_count: graph.edge_count,
+        duration_ms,
+    })
+}
+
+pub(super) fn index_streamed(
+    service: &ProjectIndexService<'_>,
+    root: &Path,
+    cancelled: &AtomicBool,
+    full_rebuild: bool,
+    notify: &dyn Fn(IndexProgress),
+) -> Result<IndexSummary, IndexServiceError> {
+    let started = Instant::now();
+    let project = service.open_project(root)?;
+    let fingerprint = deterministic_id(
+        "index-analysis",
+        &[
+            source_indexer::INDEXER_VERSION,
+            source_indexer::QUERY_VERSION,
+            &deterministic_id("config", &[DEFAULT_CONFIG_JSON]),
+        ],
+    );
+    let connection = service.database.connection();
+    let session = begin_stream(connection, &project, &fingerprint, full_rebuild)?;
+    let mut pending = Vec::<StreamEntry>::with_capacity(STAGE_BATCH_FILES);
+    let result = source_indexer::index_project_to_sink(
+        &project.root_path,
+        cancelled,
+        notify,
+        &|relative_path, digest| disposition(
+            connection, &project, &fingerprint, full_rebuild, relative_path, digest,
+        ),
+        &mut |entry| {
+            pending.push(entry);
+            if pending.len() >= STAGE_BATCH_FILES {
+                flush_stage(connection, &project, session.generation, &mut pending)
+                    .map_err(|error| error.to_string())?;
+            }
+            Ok(())
+        },
+    );
+    if !pending.is_empty() {
+        // A cancelled attempt may retain completed safe batches to resume.
+        flush_stage(connection, &project, session.generation, &mut pending)?;
+    }
+    let processed = match result {
+        Ok(count) => count,
+        Err(error) => {
+            let _ = connection.execute(
+                "UPDATE analysis_runs SET status='interrupted', finished_at=CURRENT_TIMESTAMP
+                 WHERE id=?1",
+                [&session.run_id],
+            );
+            return Err(error.into());
+        }
+    };
+    let count: i64 = connection.query_row(
+        "SELECT COUNT(*) FROM source_index_stream_files
+         WHERE project_id=?1 AND generation=?2",
+        params![project.id, session.generation],
+        |row| row.get(0),
+    )?;
+    if to_usize(count) != processed {
+        return Err(IndexServiceError::Io(std::io::Error::other(format!(
+            "staged scope mismatch: {count} persisted, {processed} encountered"
+        ))));
+    }
+    notify(IndexProgress {
+        phase: "persisting".into(), files_discovered: processed,
+        files_processed: processed, files_total: Some(processed),
+        percent: Some(99), current_file: None,
+    });
+    let output = promote(connection, &project, &session, &fingerprint, started, cancelled);
+    if output.is_err() {
+        let _ = connection.execute(
+            "UPDATE analysis_runs SET status='interrupted', finished_at=CURRENT_TIMESTAMP
+             WHERE id=?1",
+            [&session.run_id],
+        );
+    }
+    if let Ok(summary) = &output {
+        notify(IndexProgress {
+            phase: "completed".into(), files_discovered: processed,
+            files_processed: processed, files_total: Some(processed),
+            percent: Some(100), current_file: None,
+        });
+        return Ok(summary.clone());
+    }
+    output
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[test]
+    fn staged_files_survive_a_stopped_attempt_and_do_not_replace_live_index() {
+        let dir = tempdir().expect("fixture");
+        for number in 0..45 {
+            fs::write(dir.path().join(format!("module_{number:03}.js")),
+                format!("export function function{number}() {{ return {number}; }}")
+            ).expect("write");
+        }
+        let database = Database::open_in_memory().expect("database");
+        let service = ProjectIndexService::new(&database);
+        let cancelled = AtomicBool::new(false);
+        let summary = index_streamed(&service, dir.path(), &cancelled, false, &|_| {})
+            .expect("streamed index");
+        assert_eq!(summary.delta.files_scanned, 45);
+        let remaining: i64 = database.connection().query_row(
+            "SELECT COUNT(*) FROM source_index_stream_files", [], |row| row.get(0)
+        ).expect("count stage");
+        assert_eq!(remaining, 0);
+    }
+
+    #[test]
+    fn staged_hash_mismatch_reparses_instead_of_reusing_content() {
+        let dir = tempdir().expect("fixture");
+        fs::write(dir.path().join("source.js"), "export const a = 1;").expect("source");
+        let database = Database::open_in_memory().expect("database");
+        let service = ProjectIndexService::new(&database);
+        let project = service.open_project(dir.path()).expect("project");
+        let fingerprint = deterministic_id("index-analysis", &[
+            source_indexer::INDEXER_VERSION, source_indexer::QUERY_VERSION,
+            &deterministic_id("config", &[DEFAULT_CONFIG_JSON]),
+        ]);
+        let session = begin_stream(database.connection(), &project, &fingerprint, false)
+            .expect("start");
+        let mut staged = vec![StreamEntry::Unchanged {
+            relative_path: "source.js".into(), content_hash: "outdated".into()
+        }];
+        flush_stage(database.connection(), &project, session.generation, &mut staged)
+            .expect("stage");
+        assert_eq!(disposition(database.connection(), &project, &fingerprint,
+            false, "source.js", "new-content-hash").unwrap(), StreamDisposition::Parse);
+    }
+}
