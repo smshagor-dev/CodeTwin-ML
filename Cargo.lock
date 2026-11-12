@@ -818,9 +818,7 @@ dependencies = [
 name = "codetwin-core"
 version = "0.1.0"
 dependencies = [
- "candle-core",
  "candle-core 0.11.1",
- "candle-nn",
  "candle-nn 0.11.1",
  "candle-transformers",
  "codetwin-lang",
