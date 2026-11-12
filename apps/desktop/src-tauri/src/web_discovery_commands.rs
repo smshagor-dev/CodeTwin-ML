@@ -224,7 +224,8 @@ fn run_worker(database_path: &PathBuf, id: &str) -> Result<(),String> {
     job.enable_passive_analysis(id)?;
     store.update_progress(id,"running","crawling",
         usize::try_from(running.known_urls()).unwrap_or(usize::MAX),
-        usize::try_from(running.requests_observed).unwrap_or(usize::MAX),0
+        usize::try_from(running.requests_observed).unwrap_or(usize::MAX),
+        usize::try_from(running.findings).unwrap_or(usize::MAX)
     ).map_err(|e|e.to_string())?;
     loop {
         let status=job.get(id)?;
@@ -439,7 +440,7 @@ mod tests {
                             let request=String::from_utf8_lossy(&bytes[..read]);
                             let body=if request.starts_with("GET / ") {
                                 r#"<html><a href="/next">Continue</a></html>"#
-                            } else { "<html>Done</html>" };
+                            } else { "<html>SENSITIVE_PROOF_DO_NOT_SAVE</html>" };
                             let response=format!(
                                 "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
                                 body.len(),body
@@ -587,6 +588,8 @@ mod tests {
             for proof in proofs {
                 assert!(!proof.response_metadata_json.contains("body_excerpt"));
                 assert!(!proof.response_metadata_json.contains("headers"));
+                assert!(!proof.response_metadata_json.contains("SENSITIVE_PROOF_DO_NOT_SAVE"));
+                assert!(!proof.summary.contains("SENSITIVE_PROOF_DO_NOT_SAVE"));
                 assert!(!proof.request_metadata_json.contains("secret"));
             }
         }
