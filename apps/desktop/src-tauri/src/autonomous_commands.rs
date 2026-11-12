@@ -346,6 +346,7 @@ pub fn p22_start(
                     "mode":"anonymous_read_only_get_discovery",
                 }))?;
                 let terminal=report.status.clone();
+                let handoff_scan_id=handoff.scan_id.clone();
                 let plan=json!({
                     "digest":"","created_ms":adversarial::now_ms(),
                     "routes":[],"workflows":[],"tests":[],
@@ -354,7 +355,7 @@ pub fn p22_start(
                         "browser_safe_get_seeds":handoff.browser_accepted,
                         "http_discovery_scan_id":handoff.scan_id
                     },
-                    "uncertainty":report.uncertainty,
+                    "uncertainty":report.uncertainty.clone(),
                 });
                 AutonomousStore(&db).transition(
                     &id,"running",&terminal,Some(&plan),
@@ -366,7 +367,7 @@ pub fn p22_start(
                     None,adversarial::now_ms(),
                 )?;
                 crate::web_discovery_commands::launch(
-                    handoff_database_path.clone(),handoff.scan_id.clone(),
+                    handoff_database_path.clone(),handoff_scan_id,
                 );
                 forget(&id);
             }else{
