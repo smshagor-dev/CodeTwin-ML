@@ -1,10 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import {
   appendEvents,
-  isTerminal,
+  emptyScanSnapshot,
+  foldEvents,
   phaseLabel,
   scanProgressApi,
-  summarize,
   type ScanProgressEvent,
 } from "./scanProgressApi";
 import { EmptyState, Panel } from "./ui";
@@ -22,6 +22,8 @@ export function ScanProgressPanel({ projectId }: { projectId: string }) {
   const [runId, setRunId] = useState<string | null>(null);
   const [status, setStatus] = useState<string | null>(null);
   const [events, setEvents] = useState<ScanProgressEvent[]>([]);
+  const [snapshot, setSnapshot] = useState(emptyScanSnapshot);
+  const activeRun = useRef<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const cursor = useRef(0);
   const mounted = useRef(false);
@@ -37,6 +39,8 @@ export function ScanProgressPanel({ projectId }: { projectId: string }) {
     setRunId(null);
     setStatus(null);
     setEvents([]);
+    setSnapshot(emptyScanSnapshot());
+    activeRun.current = null;
     cursor.current = 0;
   }, [projectId]);
 
@@ -53,9 +57,11 @@ export function ScanProgressPanel({ projectId }: { projectId: string }) {
           return;
         }
         // A new run resets the cursor and the accumulated events.
-        if (latest.run_id !== runId) {
+        if (latest.run_id !== activeRun.current) {
+          activeRun.current = latest.run_id;
           setRunId(latest.run_id);
           setEvents([]);
+          setSnapshot(emptyScanSnapshot());
           cursor.current = 0;
         }
         setStatus(latest.status);
@@ -64,13 +70,16 @@ export function ScanProgressPanel({ projectId }: { projectId: string }) {
         if (page.events.length) {
           cursor.current = page.next_cursor;
           setEvents((current) => appendEvents(current, page.events));
+          setSnapshot((current) => foldEvents(current, page.events));
         }
         setError(null);
       } catch (e) {
         if (!cancelled && mounted.current) setError(String(e));
       }
       // Poll faster while a scan is active, slower once it is terminal.
-      const terminal = events.length > 0 && isTerminal(events[events.length - 1].phase);
+      // The current page, not a stale render closure, controls catch-up pacing.
+      // Polling keeps tracking source-index status after terminal event replay.
+      const terminal = status === "completed" || status === "failed" || status === "cancelled";
       timer = setTimeout(() => void tick(), terminal ? 4000 : 700);
     }
     void tick();
@@ -80,26 +89,28 @@ export function ScanProgressPanel({ projectId }: { projectId: string }) {
     };
     // `events` intentionally excluded: polling owns its own cadence via cursor.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [projectId, runId]);
+  }, [projectId]);
 
   if (!runId) {
     return (
-      <Panel title="Live scan">
+      <Panel title="Live source indexing">
         <EmptyState title="No scan yet" description="Index this project to see live scanning progress." />
       </Panel>
     );
   }
 
-  const snap = summarize(events);
+  const snap = snapshot;
   const tail = events.slice(Math.max(0, events.length - RENDER_TAIL));
   const stateLabel =
-    snap.state === "completed"
-      ? "Completed"
-      : snap.state === "failed"
-        ? "Failed"
+    snap.state === "failed" || status === "failed"
+      ? "Failed"
+      : snap.state === "completed" || status === "completed"
+        ? snap.skipped > 0 || snap.unparsed > 0 || snap.enumerationErrors > 0
+          ? "Indexed with coverage gaps (audit not verified)"
+          : "Index completed (security audit not verified)"
         : status === "running"
-          ? "Scanning…"
-          : status ?? "Scanning…";
+          ? "Indexing…"
+          : status ?? "Indexing…";
 
   return (
     <Panel title="Live scan">
@@ -130,8 +141,8 @@ export function ScanProgressPanel({ projectId }: { projectId: string }) {
         ))}
       </div>
       <p className="ws-form-help">
-        Counts are real per-file results; the total is unknown until completion, so no percentage is shown.
-        “Parsed” is structural/native extraction — not semantic data-flow verification.
+        Counts include every persisted event page, even when the visible log shows only recent activity.
+        Source indexing is not a full security scan; unsupported, skipped, stale or failed checks block verified coverage.
       </p>
     </Panel>
   );
