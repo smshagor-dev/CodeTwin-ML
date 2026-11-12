@@ -224,56 +224,31 @@ impl<'a> ScanQueue<'a> {
     /// Returns a summary derived from durable receipts, not a timer or a UI
     /// array whose oldest events have been truncated.
     pub fn get(&self, run_id: &str) -> Result<ScanQueueStatus, String> {
-        let conn = self.database.connection();
-        let mut record: ScanQueueStatus = conn.query_row(
+        // SQLite triggers update file/chunk counters atomically with each
+        // receipt. Status reads remain O(1) even for millions of source files.
+        self.database.connection().query_row(
             "SELECT id,project_id,index_run_id,status,total_files,total_chunks,
-                    security_run_id,message
+                    security_run_id,message,processed_files,analyzed_files,
+                    unsupported_files,oversized_files,stale_files,error_files,
+                    completed_chunks,leased_chunks
              FROM deep_scan_runs WHERE id=?1",
             [run_id],
             |row| Ok(ScanQueueStatus {
                 id: row.get(0)?, project_id: row.get(1)?,
                 index_run_id: row.get(2)?, status: row.get(3)?,
-                total_files: as_u64(row.get(4)?), processed_files: 0,
-                analyzed_files: 0, unsupported_files: 0, oversized_files: 0,
-                stale_files: 0, error_files: 0,
+                total_files: as_u64(row.get(4)?),
                 total_chunks: as_u64(row.get(5)?),
-                completed_chunks: 0, leased_chunks: 0,
                 security_run_id: row.get(6)?, message: row.get(7)?,
+                processed_files: as_u64(row.get(8)?),
+                analyzed_files: as_u64(row.get(9)?),
+                unsupported_files: as_u64(row.get(10)?),
+                oversized_files: as_u64(row.get(11)?),
+                stale_files: as_u64(row.get(12)?),
+                error_files: as_u64(row.get(13)?),
+                completed_chunks: as_u64(row.get(14)?),
+                leased_chunks: as_u64(row.get(15)?),
             }),
-        ).optional().map_err(sql_error)?.ok_or("scan run not found")?;
-        let counters: (i64,i64,i64,i64,i64,i64,i64) = conn.query_row(
-            "SELECT
-               COALESCE(SUM(CASE WHEN f.status<>'pending' THEN 1 ELSE 0 END),0),
-               COALESCE(SUM(CASE WHEN f.status='analyzed' THEN 1 ELSE 0 END),0),
-               COALESCE(SUM(CASE WHEN f.status='unsupported' THEN 1 ELSE 0 END),0),
-               COALESCE(SUM(CASE WHEN f.status='oversized' THEN 1 ELSE 0 END),0),
-               COALESCE(SUM(CASE WHEN f.status='stale' THEN 1 ELSE 0 END),0),
-               COALESCE(SUM(CASE WHEN f.status IN ('read_error','parse_error') THEN 1 ELSE 0 END),0),
-               COUNT(*)
-             FROM deep_scan_files f JOIN deep_scan_chunks c ON c.id=f.chunk_id
-             WHERE c.run_id=?1",
-            [run_id],
-            |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,
-                      row.get(4)?,row.get(5)?,row.get(6)?)),
-        ).map_err(sql_error)?;
-        record.processed_files = as_u64(counters.0);
-        record.analyzed_files = as_u64(counters.1);
-        record.unsupported_files = as_u64(counters.2);
-        record.oversized_files = as_u64(counters.3);
-        record.stale_files = as_u64(counters.4);
-        record.error_files = as_u64(counters.5);
-        if as_u64(counters.6) != record.total_files {
-            return Err("scan receipts no longer match the pinned scope".into());
-        }
-        let chunks: (i64,i64) = conn.query_row(
-            "SELECT COALESCE(SUM(CASE WHEN status='completed' THEN 1 ELSE 0 END),0),
-                    COALESCE(SUM(CASE WHEN status='leased' THEN 1 ELSE 0 END),0)
-             FROM deep_scan_chunks WHERE run_id=?1",
-            [run_id], |row| Ok((row.get(0)?,row.get(1)?)),
-        ).map_err(sql_error)?;
-        record.completed_chunks = as_u64(chunks.0);
-        record.leased_chunks = as_u64(chunks.1);
-        Ok(record)
+        ).optional().map_err(sql_error)?.ok_or_else(|| "scan run not found".into())
     }
 
     pub fn latest(&self, project_id: &str) -> Result<Option<ScanQueueStatus>, String> {
