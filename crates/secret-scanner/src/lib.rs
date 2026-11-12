@@ -17,7 +17,9 @@ pub const SUPPRESSION_MARKER: &str = "codetwin:ignore-secret";
 
 /// Generic `password = "..."` style assignments must look random to be reported.
 const GENERIC_MIN_ENTROPY: f64 = 3.5;
-const MAX_LINE_BYTES: usize = 4_096;
+/// Per-line native regular-expression guard. Callers must mark source as
+/// partially scanned when any line exceeds this bound.
+pub const MAX_LINE_BYTES: usize = 4_096;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

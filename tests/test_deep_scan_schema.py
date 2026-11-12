@@ -96,6 +96,36 @@ class DeepScanSchemaTests(unittest.TestCase):
             (2, 1, 1, 1, 0),
         )
 
+    def test_secret_stage_migration_keeps_existing_verified_native_runs(self):
+        self.apply("0078_stream_unparsed_receipts.sql")
+        self.apply("0079_deep_scan_queue.sql")
+        self.db.execute(
+            "INSERT INTO deep_scan_runs(id,project_id,index_run_id,root_path,status,"
+            "total_files,total_chunks) VALUES('previous','p','index','/safe','verified',1,1)"
+        )
+        self.apply("0080_deep_scan_secret_stage.sql")
+        self.db.execute(
+            "INSERT INTO analysis_runs(id) VALUES('secrets')"
+        )
+        self.db.execute(
+            "UPDATE deep_scan_runs SET secret_run_id='secrets',"
+            "secret_coverage_complete=1 WHERE id='previous'"
+        )
+        recorded = self.db.execute(
+            "SELECT status,secret_run_id,secret_coverage_complete FROM deep_scan_runs"
+        ).fetchone()
+        self.assertEqual(recorded, ("verified", "secrets", 1))
+        # Rollback of the secret stage must leave existing native coverage data.
+        self.apply("0080_deep_scan_secret_stage.down.sql")
+        native = self.db.execute(
+            "SELECT status,total_files,total_chunks FROM deep_scan_runs"
+        ).fetchone()
+        self.assertEqual(native, ("verified", 1, 1))
+        self.assertNotIn(
+            "secret_run_id",
+            [row[1] for row in self.db.execute("PRAGMA table_info(deep_scan_runs)")]
+        )
+
     def test_one_active_run_per_project_and_safe_rollback(self):
         self.apply("0078_stream_unparsed_receipts.sql")
         self.apply("0079_deep_scan_queue.sql")
