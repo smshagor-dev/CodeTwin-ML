@@ -533,6 +533,11 @@ export type WebDiscoveryStatus = {
   browser_rejected: number;
   browser_duplicates: number;
   browser_incomplete: boolean;
+  passive_required: boolean;
+  passive_checked: number;
+  passive_missing: number;
+  findings: number;
+  evidence: number;
 };
 
 export type WebScanCoverageRecord = {
