@@ -1351,8 +1351,8 @@ impl<'a> AuthorizedWebSecurityStore<'a> {
                 "title": "CodeTwin Authorized Application Security Report",
                 "generated_at": generated_at,
                 "scan": scan,
-                "observed_scope_coverage": coverage,
-                "coverage_warning": if coverage.as_ref().is_some_and(|c| c.coverage_complete)
+                "observed_scope_coverage": coverage.clone(),
+                "coverage_warning": if scan.status == "completed" && coverage.as_ref().is_some_and(|c| c.coverage_complete)
                     { None } else { Some("Partial or unmeasured coverage. Completed execution does not establish comprehensive security testing.") },
                 "methodology": "Bounded authorized crawling, passive response analysis, and non-destructive active probes.",
                 "endpoint_inventory": endpoints,
@@ -1391,7 +1391,7 @@ impl<'a> AuthorizedWebSecurityStore<'a> {
             Some(value) => {
                 report.push_str(&format!(
                     "Coverage: **{}**  \\nExecution finished: **{}**  \\nDiscovered URLs: **{}**  \\nVisited: **{}**  \\nFailed: **{}**  \\nSkipped: **{}**  \\nPending: **{}**  \\nTruncated responses: **{}**  \\nRequest budget exhausted: **{}**\n\n",
-                    if value.coverage_complete { "Complete for observed eligible scope" } else { "Partial Coverage" },
+                    if value.coverage_complete && scan.status == "completed" { "Complete for observed eligible scope" } else { "Partial Coverage / interrupted" },
                     value.execution_finished,
                     value.discovered_urls,
                     value.visited_urls,
@@ -2297,6 +2297,44 @@ mod tests {
         assert_eq!(merged.response_header_names, vec!["content-type"]);
         assert_eq!(merged.cookie_names, vec!["session"]);
         assert!(merged.route_template.is_some());
+    }
+
+    #[test]
+    fn partial_coverage_survives_persistence_and_both_report_formats() {
+        let database = Database::open_in_memory().expect("database");
+        let store = AuthorizedWebSecurityStore::new(&database);
+        let scan = store.create_scan(&create()).expect("scan");
+        let receipt = super::WebScanCoverageRecord {
+            scan_id: scan.id.clone(),
+            execution_finished: true,
+            coverage_complete: false,
+            discovered_urls: 2_001,
+            visited_urls: 100,
+            failed_urls: 1,
+            skipped_urls: 0,
+            pending_urls: 1_900,
+            truncated_responses: 0,
+            request_budget_exhausted: true,
+            limitation_reason: Some("request budget exhausted".into()),
+        };
+        store.record_coverage(&scan.id, &receipt).expect("save coverage");
+        store.update_progress(&scan.id, "completed", "completed", 101, 100, 0)
+            .expect("execution finished");
+        assert_eq!(store.scan_coverage(&scan.id).unwrap(), Some(receipt));
+
+        let md = store.generate_report(&scan.id, "markdown").expect("markdown report");
+        assert!(md.contains("Partial Coverage"));
+        assert!(md.contains("1_900") == false);
+        assert!(md.contains("1900"));
+        let json: serde_json::Value = serde_json::from_str(
+            &store.generate_report(&scan.id, "json").expect("json report")
+        ).expect("valid json");
+        assert_eq!(json["observed_scope_coverage"]["pending_urls"], 1_900);
+        assert_eq!(json["observed_scope_coverage"]["coverage_complete"], false);
+        assert!(json["coverage_warning"].as_str().unwrap().contains("Partial"));
+
+        let invalid = super::WebScanCoverageRecord { coverage_complete: true, ..store.scan_coverage(&scan.id).unwrap().unwrap() };
+        assert!(store.record_coverage(&scan.id, &invalid).is_err());
     }
 
     #[test]
