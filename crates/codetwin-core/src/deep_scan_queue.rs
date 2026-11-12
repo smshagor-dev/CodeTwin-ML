@@ -804,6 +804,53 @@ mod tests {
         assert!(outcome.unsupported_files >= 1);
     }
 
+    /// Real filesystem stress benchmark (not a fake SQLite-only inventory):
+    /// 20,017 JavaScript files × 100 lines = 2,001,700 source lines.
+    /// Run explicitly on a workstation:
+    /// cargo test -p codetwin-core real_two_million_line_workspace_smoke -- --ignored --nocapture
+    ///
+    /// The test asserts persisted coverage outcomes, not a fixed speed/ETA.
+    #[test]
+    #[ignore = "heavy 20k-file/2-million-line end-to-end workstation test"]
+    fn real_two_million_line_workspace_smoke() {
+        let files = std::env::var("CODETWIN_BENCH_FILES").ok()
+            .and_then(|value| value.parse::<usize>().ok())
+            .filter(|value| *value > 0)
+            .unwrap_or(20_017);
+        let root = tempfile::tempdir().expect("workstation fixture");
+        let lines = (0..100).map(|i| format!(
+            "export const value_{i:03} = {i};\n"
+        )).collect::<String>();
+        for i in 0..files {
+            let folder = root.path().join(format!("part-{:04}", i / 100));
+            fs::create_dir_all(&folder).expect("test folder");
+            fs::write(folder.join(format!("source_{i:06}.js")), &lines)
+                .expect("test source");
+        }
+        let database = Database::open_in_memory().expect("database");
+        let started = std::time::Instant::now();
+        let indexed = crate::ProjectIndexService::new(&database)
+            .index_project_with_progress(
+                root.path(), &std::sync::atomic::AtomicBool::new(false), &|_| {},
+            ).expect("streamed source inventory");
+        eprintln!("Indexed {files} files in {:?}", started.elapsed());
+        let queue = ScanQueue::new(&database);
+        let planned = queue.plan(&indexed.project_id).expect("durable plan");
+        assert_eq!(planned.total_files, files as u64);
+        let outcome = queue.run_until_stopped(&planned.id).expect("native SAST + secrets + quality");
+        eprintln!(
+            "Scanned {} file receipts, {} chunks, outcome {}, in {:?}",
+            outcome.processed_files, outcome.total_chunks,
+            outcome.status, started.elapsed()
+        );
+        assert_eq!(outcome.processed_files, files as u64);
+        assert_eq!(outcome.completed_chunks, outcome.total_chunks);
+        assert_eq!(outcome.analyzed_files, files as u64);
+        assert_eq!(outcome.secret_coverage_complete, Some(true));
+        assert_eq!(outcome.quality_complete, Some(true));
+        assert_eq!(outcome.status, "verified");
+    }
+
     #[test]
     fn one_file_is_assigned_analyzed_and_verified_without_fake_agent_completion() {
         let (_folder,db,project) = test_project();
