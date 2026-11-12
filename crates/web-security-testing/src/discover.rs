@@ -11,7 +11,7 @@ use url::Url;
 use crate::{
     endpoint_request_key, insert_parameter_location, passive, query_parameters,
     EndpointObservation, FindingObservation, ObservedResponse, ParameterLocations,
-    RequestSeedContext, ScanConfig, ScanError, ScopePolicy, ScopedRequester, SourceEndpointSeed,
+    RequestSeedContext, ScanConfig, ScanCoverage, ScanError, ScopePolicy, ScopedRequester, SourceEndpointSeed,
 };
 
 pub(crate) struct DiscoveryResult {
@@ -19,6 +19,7 @@ pub(crate) struct DiscoveryResult {
     pub findings: Vec<FindingObservation>,
     pub responses: HashMap<String, ObservedResponse>,
     pub request_seeds: HashMap<String, RequestSeedContext>,
+    pub coverage: ScanCoverage,
 }
 
 pub fn crawl_with_seeds(
@@ -40,6 +41,9 @@ pub fn crawl_with_seeds(
     let mut responses = HashMap::new();
     let mut request_seeds = HashMap::<String, RequestSeedContext>::new();
     let mut source_seed_by_url = HashMap::<String, SourceEndpointSeed>::new();
+    let mut coverage = ScanCoverage::default();
+    let mut over_depth = HashSet::<String>::new();
+    let mut exhausted_url: Option<String> = None;
 
     for seed in source_seeds.iter().take(1_000) {
         let Ok(template_url) = policy.normalize_and_assert(&seed.url) else {
@@ -104,15 +108,20 @@ pub fn crawl_with_seeds(
         if cancelled.load(Ordering::SeqCst) {
             return Err(ScanError::Cancelled);
         }
+        let normalized = normalized_key(&url);
         if depth > policy.config().max_crawl_depth {
+            if !seen.contains(&normalized) {
+                over_depth.insert(normalized);
+            }
             continue;
         }
-        let normalized = normalized_key(&url);
         if !seen.insert(normalized.clone()) {
             continue;
         }
+        over_depth.remove(&normalized);
 
         if crate::browser::potentially_mutating_navigation(&url) {
+            coverage.skipped_urls += 1;
             add_endpoint(
                 &mut endpoints,
                 &mut endpoint_keys,
@@ -134,10 +143,23 @@ pub fn crawl_with_seeds(
             continue;
         }
         let response = match requester.get(&url) {
-            Ok(value) => value,
-            Err(crate::RequestError::BudgetExhausted) => break,
+            Ok(value) => {
+                coverage.visited_urls += 1;
+                if value.truncated {
+                    coverage.truncated_responses += 1;
+                }
+                value
+            }
+            Err(crate::RequestError::BudgetExhausted) => {
+                coverage.request_budget_exhausted = true;
+                exhausted_url = Some(normalized);
+                break;
+            }
             Err(crate::RequestError::Cancelled) => return Err(ScanError::Cancelled),
-            Err(_) => continue,
+            Err(_) => {
+                coverage.failed_urls += 1;
+                continue;
+            }
         };
         let source_seed = source_seed_by_url.get(&normalized);
         let mut parameter_names = query_parameters(&url);
@@ -396,11 +418,31 @@ pub fn crawl_with_seeds(
         on_progress(endpoints.len(), findings.len());
     }
 
+    // Count distinct known URLs, not queue insertions. The exhausted URL is
+    // already in 'seen', but was never requested; count it as pending.
+    let pending: HashSet<String> = queue
+        .iter()
+        .map(|(url, _, _, _)| normalized_key(url))
+        .filter(|key| !seen.contains(key) && !over_depth.contains(key))
+        .collect();
+    let mut discovered = seen.clone();
+    discovered.extend(over_depth.iter().cloned());
+    discovered.extend(pending.iter().cloned());
+    coverage.discovered_urls = discovered.len();
+    coverage.skipped_urls += over_depth.len();
+    coverage.pending_urls = pending.len() + usize::from(exhausted_url.is_some());
+    coverage.coverage_complete = coverage.pending_urls == 0
+        && coverage.failed_urls == 0
+        && coverage.skipped_urls == 0
+        && coverage.truncated_responses == 0
+        && !coverage.request_budget_exhausted;
+
     Ok(DiscoveryResult {
         endpoints,
         findings,
         responses,
         request_seeds,
+        coverage,
     })
 }
 
