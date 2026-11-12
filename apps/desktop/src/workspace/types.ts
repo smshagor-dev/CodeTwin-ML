@@ -90,6 +90,13 @@ export type ProjectIndexProgress = {
   current_file: string | null;
 };
 
+export type DeepScanEvent = {
+  seq: number;
+  kind: string;
+  message: string | null;
+  created_at: string;
+};
+
 export type DeepScanStatus = {
   id: string;
   project_id: string;
