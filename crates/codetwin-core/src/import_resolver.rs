@@ -41,54 +41,73 @@ pub fn resolve_import_with_php_psr4(
     case_insensitive: bool,
     php_psr4_roots: &[PhpPsr4Root],
 ) -> ResolvedImport {
+    resolve_import_with_lookup(
+        source_relative_path, source_language, raw_specifier,
+        case_insensitive, php_psr4_roots,
+        |identity| Ok::<Option<String>, std::convert::Infallible>(
+            files_by_identity.get(identity).cloned()
+        ),
+    ).expect("in-memory import lookup cannot fail")
+}
+
+/// Resolve using an on-demand target identity lookup, so a multi-million-file
+/// index can use indexed SQLite reads instead of a project-sized in-memory map.
+pub fn resolve_import_with_lookup<E>(
+    source_relative_path: &str,
+    source_language: &str,
+    raw_specifier: &str,
+    case_insensitive: bool,
+    php_psr4_roots: &[PhpPsr4Root],
+    mut lookup: impl FnMut(&str) -> Result<Option<String>, E>,
+) -> Result<ResolvedImport, E> {
     let specifier = raw_specifier.trim();
 
     let candidates = match source_language {
         "TypeScript" | "TypeScript TSX" | "JavaScript" => {
             if !(specifier.starts_with("./") || specifier.starts_with("../")) {
-                return ResolvedImport {
+                return Ok(ResolvedImport {
                     state: ImportResolutionState::External,
                     target_file_id: None,
-                };
+                });
             }
             let Some(base) = relative_import_base(source_relative_path, specifier) else {
-                return ResolvedImport {
+                return Ok(ResolvedImport {
                     state: ImportResolutionState::Unresolved,
                     target_file_id: None,
-                };
+                });
             };
             javascript_resolution_candidates(&base)
         }
         "Python" => {
             if !specifier.starts_with('.') {
-                return ResolvedImport {
+                return Ok(ResolvedImport {
                     state: ImportResolutionState::External,
                     target_file_id: None,
-                };
+                });
             }
             let Some(base) = python_relative_import_base(source_relative_path, specifier) else {
-                return ResolvedImport {
+                return Ok(ResolvedImport {
                     state: ImportResolutionState::Unresolved,
                     target_file_id: None,
-                };
+                });
             };
             python_resolution_candidates(&base)
         }
         "PHP" => {
             let candidates = php_resolution_candidates(specifier, php_psr4_roots);
             if candidates.is_empty() {
-                return ResolvedImport {
+                return Ok(ResolvedImport {
                     state: ImportResolutionState::External,
                     target_file_id: None,
-                };
+                });
             }
             candidates
         }
         _ => {
-            return ResolvedImport {
+            return Ok(ResolvedImport {
                 state: ImportResolutionState::Unsupported,
                 target_file_id: None,
-            };
+            });
         }
     };
 
@@ -96,19 +115,20 @@ pub fn resolve_import_with_php_psr4(
         let Some(identity) = normalize_relative_path(&candidate, case_insensitive) else {
             continue;
         };
-        if let Some(target_file_id) = files_by_identity.get(&identity) {
-            return ResolvedImport {
+        if let Some(target_file_id) = lookup(&identity)? {
+            return Ok(ResolvedImport {
                 state: ImportResolutionState::ResolvedLocal,
-                target_file_id: Some(target_file_id.clone()),
-            };
+                target_file_id: Some(target_file_id),
+            });
         }
     }
 
-    ResolvedImport {
+    Ok(ResolvedImport {
         state: ImportResolutionState::Unresolved,
         target_file_id: None,
-    }
+    })
 }
+
 
 fn relative_import_base(source_relative_path: &str, specifier: &str) -> Option<String> {
     let normalized_source = normalize_relative_path(source_relative_path, false)?;
