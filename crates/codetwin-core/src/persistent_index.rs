@@ -19,6 +19,8 @@ use crate::{
     PhpPsr4Root, ProjectRecord,
 };
 
+mod streaming;
+
 const DEFAULT_CONFIG_JSON: &str = "{}";
 const MAX_COMPOSER_JSON_BYTES: u64 = 1024 * 1024;
 const MAX_COMPOSER_PSR4_ROOTS: usize = 256;
@@ -104,6 +106,8 @@ pub enum IndexServiceError {
     Index(#[from] source_indexer::IndexError),
     #[error("unsafe relative path: {0}")]
     UnsafeRelativePath(String),
+    #[error("source file changed after staging: {0}")]
+    SourceChanged(String),
 }
 
 pub struct ProjectIndexService<'a> {
@@ -171,6 +175,9 @@ impl<'a> ProjectIndexService<'a> {
         full_rebuild: bool,
         progress: Option<&dyn Fn(IndexProgress)>,
     ) -> Result<IndexSummary, IndexServiceError> {
+        if let (Some(cancelled), Some(notify)) = (cancelled, progress) {
+            return streaming::index_streamed(self, root, cancelled, full_rebuild, notify);
+        }
         let started = Instant::now();
         let project = self.open_project(root)?;
         let root = PathBuf::from(&project.root_path);
