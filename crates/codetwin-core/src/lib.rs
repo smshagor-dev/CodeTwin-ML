@@ -49,6 +49,7 @@ pub use git_review::{
 };
 pub mod database_analysis;
 pub mod db;
+pub mod deep_scan_queue;
 pub mod dependency_audit;
 pub mod domain;
 pub mod guided_security;
