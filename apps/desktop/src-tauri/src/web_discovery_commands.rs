@@ -6,12 +6,15 @@ use std::{path::PathBuf, sync::{atomic::{AtomicBool, AtomicU64, Ordering}, Arc},
 use codetwin_core::{
     web_discovery_queue::{
         WebDiscoveryQueue, WebDiscoveryStatus, WebDiscoveryReceipt, WebDiscoveryLink,
+        WebDiscoveryPassiveEvidence, WebDiscoveryPassiveFinding,
     },
-    AuthorizedWebSecurityStore, Database, WebEndpointInput, WebScanCreate, WebScanRecord,
+    AuthorizedWebSecurityStore, Database, WebEndpointInput, WebFindingInput,
+    WebEvidenceInput, WebScanCreate, WebScanRecord,
 };
 use web_security_testing::{
     browser::potentially_mutating_navigation, extract_links_for_queue,
-    AuthContext, RequestBudget, ScopePolicy, ScopedRequester, ScanConfig, SourceEndpointSeed,
+    analyze_passive_response, AuthContext, EndpointObservation, RequestBudget,
+    ScopePolicy, ScopedRequester, ScanConfig, SourceEndpointSeed,
 };
 use crate::{with_database, AppState};
 use crate::web_security_commands::WebScanStartRequest;
@@ -215,6 +218,10 @@ fn run_worker(database_path: &PathBuf, id: &str) -> Result<(),String> {
     let worker=format!("{id}-{}-{}",std::process::id(),WORKER_SERIAL.fetch_add(1,Ordering::SeqCst));
     let running=job.get(id)?;
     if running.status!="running" { return Ok(()); }
+    // This is still passive GET-only: no active payload probes are enabled.
+    // Mark legacy completed pages as unchecked if this scanner is resumed
+    // after an upgrade, rather than silently certifying those old receipts.
+    job.enable_passive_analysis(id)?;
     store.update_progress(id,"running","crawling",
         usize::try_from(running.known_urls()).unwrap_or(usize::MAX),
         usize::try_from(running.requests_observed).unwrap_or(usize::MAX),0
@@ -294,29 +301,91 @@ fn run_worker(database_path: &PathBuf, id: &str) -> Result<(),String> {
                 }
                 let omitted=approved.len().saturating_sub(2048)+withheld_sensitive;
                 approved.truncate(2048);
-                store.record_endpoint(id,&WebEndpointInput {
+                let redirect_to=response.location.as_ref()
+                    .and_then(|location| url.join(location).ok())
+                    .filter(|next| next.origin()==policy.target().origin()
+                        && !next.query_pairs().any(|(name,_)| matches!(
+                            name.to_ascii_lowercase().as_str(),
+                            "token"|"access_token"|"api_key"|"apikey"|"password"
+                                |"secret"|"session"|"authorization"|"auth"
+                        )))
+                    .map(|next| next.to_string());
+                let parameter_names:Vec<String>=url.query_pairs()
+                    .map(|(key,_)|key.into_owned()).collect();
+                let response_header_names:Vec<String>=response.headers.iter()
+                    .map(|(name,_)|name.to_ascii_lowercase()).collect();
+                let observation=EndpointObservation {
                     url:url.to_string(),route_template:None,method:"GET".into(),
                     depth:lease.depth,source:"resumable_http_discovery".into(),
-                    parameter_names:url.query_pairs().map(|(key,_)|key.into_owned()).collect(),
+                    parameter_names:parameter_names.clone(),
                     parameter_locations:Default::default(),
-                    response_header_names:response.headers.iter().map(|(name,_)|name.to_ascii_lowercase()).collect(),
-                    cookie_names:Vec::new(),content_type,
-                    status_code:Some(status_code),
-                    redirect_to:response.location.as_ref()
-                        .and_then(|location| url.join(location).ok())
-                        .filter(|next| next.origin()==policy.target().origin()
-                            && !next.query_pairs().any(|(name,_)| matches!(
-                                name.to_ascii_lowercase().as_str(),
-                                "token"|"access_token"|"api_key"|"apikey"|"password"
-                                    |"secret"|"session"|"authorization"|"auth"
-                            )))
-                        .map(|next| next.to_string()),
-                }).map_err(|e|e.to_string())?;
-                job.acknowledge(&lease,&worker,WebDiscoveryReceipt {
-                    status_code:Some(status_code),response_bytes:bytes,
-                    truncated:response.truncated,failure:None,
-                    links:approved,omitted_links:omitted,
-                })?;
+                    response_header_names:response_header_names.clone(),
+                    cookie_names:Vec::new(),content_type:content_type.clone(),
+                    status_code:Some(status_code),redirect_to:redirect_to.clone(),
+                };
+                // Existing non-destructive passive analyzer. All results,
+                // including zero-finding pages, receive an atomic checked
+                // receipt; there is no active payload generation here.
+                let observed_findings=analyze_passive_response(
+                    &url,&observation,&response,&config.checks
+                );
+                // Do not persist raw bodies, body excerpts, headers (including
+                // potential Set-Cookie), query values or browser DOM content.
+                let mut safe_url=url.clone();
+                safe_url.set_query(None);
+                safe_url.set_fragment(None);
+                let safe_url=safe_url.to_string();
+                let findings=observed_findings.into_iter().map(|finding| {
+                    let fingerprint=finding.stable_fingerprint();
+                    let mut safe_evidence=Vec::new();
+                    for evidence in finding.evidence {
+                        let mut response_meta=evidence.response_metadata;
+                        if let Some(obj)=response_meta.as_object_mut() {
+                            obj.remove("body_excerpt");
+                            obj.remove("headers");
+                            obj.insert("redacted".into(),serde_json::json!(true));
+                            obj.insert("analysis_mode".into(),serde_json::json!("passive_get_only"));
+                        }
+                        safe_evidence.push(WebEvidenceInput {
+                            summary:format!("Passive GET observation: {}",finding.category),
+                            request_metadata_json:serde_json::json!({
+                                "method":"GET","url":safe_url,"source":"resumable_http_discovery",
+                            }).to_string(),
+                            response_metadata_json:response_meta.to_string(),
+                        });
+                    }
+                    WebDiscoveryPassiveFinding {
+                        finding:WebFindingInput {
+                            fingerprint,category:finding.category,severity:finding.severity,
+                            confidence:finding.confidence,target:finding.target,
+                            endpoint_url:finding.endpoint,method:finding.method,
+                            parameter_name:finding.parameter,title:finding.title,
+                            description:finding.description,
+                            reproduction_summary:finding.reproduction_summary,
+                            impact:finding.impact,remediation:finding.remediation,
+                            references:finding.references,source:None,
+                        },
+                        evidence:safe_evidence,
+                    }
+                }).collect();
+                job.acknowledge_with_passive_evidence(
+                    &lease,&worker,
+                    WebDiscoveryReceipt {
+                        status_code:Some(status_code),response_bytes:bytes,
+                        truncated:response.truncated,failure:None,
+                        links:approved,omitted_links:omitted,
+                    },
+                    Some(WebDiscoveryPassiveEvidence {
+                        endpoint:WebEndpointInput {
+                            url:url.to_string(),route_template:None,method:"GET".into(),
+                            depth:lease.depth,source:"resumable_http_discovery".into(),
+                            parameter_names,parameter_locations:Default::default(),
+                            response_header_names,cookie_names:Vec::new(),
+                            content_type,status_code:Some(status_code),redirect_to,
+                        },
+                        findings,
+                    }),
+                )?;
             }
             Err(error)=>{
                 job.acknowledge(&lease,&worker,WebDiscoveryReceipt {
@@ -330,7 +399,8 @@ fn run_worker(database_path: &PathBuf, id: &str) -> Result<(),String> {
         if current.status=="running" {
             store.update_progress(id,"running","crawling",
                 usize::try_from(current.known_urls()).unwrap_or(usize::MAX),
-                usize::try_from(current.requests_observed).unwrap_or(usize::MAX),0
+                usize::try_from(current.requests_observed).unwrap_or(usize::MAX),
+                usize::try_from(current.findings).unwrap_or(usize::MAX)
             ).map_err(|e|e.to_string())?;
         }
     }
