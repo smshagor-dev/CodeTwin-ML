@@ -462,6 +462,9 @@ export const workspaceApi = {
   listFiles(projectId: string, search: string | null = null, limit = 500) {
     return invoke<SourceFileRecord[]>("list_project_files", { projectId, search, limit });
   },
+  listFileSymbols(fileId: string, limit = 500) {
+    return invoke<SymbolRecord[]>("list_file_symbols", { fileId, limit });
+  },
   searchSymbols(projectId: string, query: string, kind: string | null = null, limit = 500) {
     return invoke<SymbolRecord[]>("search_symbols", {
       projectId,
