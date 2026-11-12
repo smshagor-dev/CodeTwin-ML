@@ -267,6 +267,189 @@ fn ensure_source_unchanged(
     Ok(())
 }
 
+/// Resolve imports against indexed SQLite identities, page by page. This
+/// replaces the legacy full-corpus BTreeMap and unbounded import Vec.
+fn resolve_imports_paged(
+    connection: &Connection,
+    project: &ProjectRecord,
+    cancelled: &AtomicBool,
+) -> Result<(), IndexServiceError> {
+    let php_roots = load_composer_psr4_roots(Path::new(&project.root_path));
+    let insensitive = is_windows_path_identity(&project.path_identity);
+    let mut cursor: Option<String> = None;
+    loop {
+        if cancelled.load(Ordering::SeqCst) {
+            return Err(IndexServiceError::Index(source_indexer::IndexError::Cancelled));
+        }
+        let current: Vec<(String, String, String, String)> = {
+            let mut statement = connection.prepare(
+                "SELECT i.id, f.relative_path, COALESCE(f.language,''), i.raw_specifier
+                 FROM import_references i JOIN files f ON f.id=i.source_file_id
+                 WHERE i.project_id=?1 AND f.is_active=1
+                   AND (?2 IS NULL OR i.id > ?2)
+                 ORDER BY i.id LIMIT ?3",
+            )?;
+            let rows = statement.query_map(
+                params![project.id, cursor, to_i64(PROMOTION_PAGE_FILES)],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        };
+        if current.is_empty() { break; }
+        for (id, path, language, specifier) in &current {
+            let resolved = crate::import_resolver::resolve_import_with_lookup(
+                path, language, specifier, insensitive, &php_roots,
+                |identity| connection.query_row(
+                    "SELECT id FROM files
+                     WHERE project_id=?1 AND relative_path_identity=?2 AND is_active=1",
+                    params![project.id, identity],
+                    |row| row.get::<_, String>(0),
+                ).optional(),
+            )?;
+            cached_execute(connection,
+                "UPDATE import_references SET resolution_state=?2,
+                 resolved_target_file_id=?3, updated_at=CURRENT_TIMESTAMP WHERE id=?1",
+                params![id, resolved.state.as_str(), resolved.target_file_id],
+            )?;
+        }
+        cursor = current.last().map(|row| row.0.clone());
+    }
+    Ok(())
+}
+
+/// Build graph nodes and edges in stable bounded pages instead of assembling
+/// every file, symbol, parent id and import edge in process memory.
+fn materialize_graph_paged(
+    connection: &Connection,
+    project_id: &str,
+    run_id: &str,
+    cancelled: &AtomicBool,
+) -> Result<(), IndexServiceError> {
+    cached_execute(connection,
+        "UPDATE graph_edges SET is_active=0, updated_at=CURRENT_TIMESTAMP
+         WHERE project_id=?1 AND relationship IN
+         ('PROJECT_CONTAINS_FILE','FILE_DEFINES_SYMBOL',
+          'SYMBOL_PARENT_OF_SYMBOL','FILE_IMPORTS_FILE')",
+        [project_id],
+    )?;
+    cached_execute(connection,
+        "UPDATE graph_nodes SET is_active=0, updated_at=CURRENT_TIMESTAMP
+         WHERE project_id=?1 AND node_type IN ('FILE','SYMBOL')",
+        [project_id],
+    )?;
+    let project_node = graph_node_id(project_id, "PROJECT", project_id);
+    upsert_graph_node(connection, &project_node, project_id,
+        "PROJECT", project_id, project_id,
+        &json!({"project_id": project_id}).to_string(), run_id)?;
+
+    let mut cursor: Option<String> = None;
+    loop {
+        if cancelled.load(Ordering::SeqCst) {
+            return Err(IndexServiceError::Index(source_indexer::IndexError::Cancelled));
+        }
+        let files: Vec<(String, String, Option<String>)> = {
+            let mut statement = connection.prepare(
+                "SELECT id, relative_path, language FROM files
+                 WHERE project_id=?1 AND is_active=1
+                   AND (?2 IS NULL OR id>?2)
+                 ORDER BY id LIMIT ?3",
+            )?;
+            let rows = statement.query_map(
+                params![project_id, cursor, to_i64(PROMOTION_PAGE_FILES)],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        };
+        if files.is_empty() { break; }
+        for (file_id, path, language) in &files {
+            let file_node = graph_node_id(project_id, "FILE", file_id);
+            upsert_graph_node(connection, &file_node, project_id,
+                "FILE", file_id, path,
+                &json!({"file_id": file_id, "relative_path": path, "language": language}).to_string(),
+                run_id)?;
+            upsert_graph_edge(connection, project_id, &project_node,
+                &file_node, "PROJECT_CONTAINS_FILE", run_id)?;
+        }
+        cursor = files.last().map(|row| row.0.clone());
+    }
+
+    cursor = None;
+    loop {
+        if cancelled.load(Ordering::SeqCst) {
+            return Err(IndexServiceError::Index(source_indexer::IndexError::Cancelled));
+        }
+        let symbols: Vec<(String, String, String, String, Option<String>)> = {
+            let mut statement = connection.prepare(
+                "SELECT id, file_id, name, kind, parent_symbol_id FROM symbols
+                 WHERE project_id=?1 AND is_active=1
+                   AND (?2 IS NULL OR id>?2)
+                 ORDER BY id LIMIT ?3",
+            )?;
+            let rows = statement.query_map(
+                params![project_id, cursor, to_i64(PROMOTION_PAGE_FILES)],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
+            )?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        };
+        if symbols.is_empty() { break; }
+        for (symbol_id, file_id, name, kind, parent) in &symbols {
+            let symbol_node = graph_node_id(project_id, "SYMBOL", symbol_id);
+            let file_node = graph_node_id(project_id, "FILE", file_id);
+            upsert_graph_node(connection, &symbol_node, project_id, "SYMBOL",
+                symbol_id, name,
+                &json!({"symbol_id": symbol_id, "file_id": file_id, "kind": kind}).to_string(),
+                run_id)?;
+            upsert_graph_edge(connection, project_id, &file_node,
+                &symbol_node, "FILE_DEFINES_SYMBOL", run_id)?;
+            if let Some(parent_id) = parent {
+                let valid_parent: bool = connection.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM symbols
+                     WHERE id=?1 AND project_id=?2 AND is_active=1)",
+                    params![parent_id, project_id],
+                    |row| row.get(0),
+                )?;
+                if valid_parent {
+                    let parent_node = graph_node_id(project_id, "SYMBOL", parent_id);
+                    upsert_graph_edge(connection, project_id, &parent_node,
+                        &symbol_node, "SYMBOL_PARENT_OF_SYMBOL", run_id)?;
+                }
+            }
+        }
+        cursor = symbols.last().map(|row| row.0.clone());
+    }
+
+    cursor = None;
+    loop {
+        if cancelled.load(Ordering::SeqCst) {
+            return Err(IndexServiceError::Index(source_indexer::IndexError::Cancelled));
+        }
+        let imports: Vec<(String, String, String)> = {
+            let mut statement = connection.prepare(
+                "SELECT id, source_file_id, resolved_target_file_id
+                 FROM import_references
+                 WHERE project_id=?1 AND resolution_state='resolved_local'
+                   AND resolved_target_file_id IS NOT NULL
+                   AND (?2 IS NULL OR id>?2)
+                 ORDER BY id LIMIT ?3",
+            )?;
+            let rows = statement.query_map(
+                params![project_id, cursor, to_i64(PROMOTION_PAGE_FILES)],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        };
+        if imports.is_empty() { break; }
+        for (_, source_file, target_file) in &imports {
+            let source = graph_node_id(project_id, "FILE", source_file);
+            let target = graph_node_id(project_id, "FILE", target_file);
+            upsert_graph_edge(connection, project_id, &source, &target,
+                "FILE_IMPORTS_FILE", run_id)?;
+        }
+        cursor = imports.last().map(|row| row.0.clone());
+    }
+    Ok(())
+}
+
 fn promote(
     connection: &Connection,
     project: &ProjectRecord,
@@ -403,9 +586,9 @@ fn promote(
         files_processed: total, files_total: Some(total),
         percent: Some(99), current_file: None,
     });
-    resolve_all_imports(&tx, project, is_windows_path_identity(&project.path_identity))?;
+    resolve_imports_paged(&tx, project, cancelled)?;
     resolve_imported_route_handlers(&tx, &project.id)?;
-    materialize_graph(&tx, &project.id, &session.run_id)?;
+    materialize_graph_paged(&tx, &project.id, &session.run_id, cancelled)?;
     let graph = graph_summary(&tx, &project.id)?;
     let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     tx.execute(
