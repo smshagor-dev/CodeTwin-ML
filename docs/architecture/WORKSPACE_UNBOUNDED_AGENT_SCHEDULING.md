@@ -28,33 +28,66 @@ successfully examined by each analyzer.
 - This first milestone does **not** remove executable analyzer limits or
   implement a durable large-project work queue.
 
-## Large-project import and real percentage (implemented in this PR)
+## Streaming large-project import (current PR implementation)
 
-- Source discovery no longer has a five-level directory depth ceiling; generated
-  dependency/build directories are pruned before descent. Discovery runs on a
-  blocking worker instead of freezing the desktop UI.
-- Default source indexing no longer has the legacy **20,000 source files**,
-  **256 MiB total source** or **120-second total** rejection thresholds.
-  Optional explicit test-only resource limits still enforce fail-closed behavior.
-- A first pass counts eligible source files without keeping all pathnames in
-  memory. Only after that count is known does the user see a **determinate**
-  percentage. During discovery, the UI is indeterminate and shows discovered
-  eligible file count. A second pass parses files and reports processed/total
-  in actual source-file units, including current relative path.
-- Progress updates are emitted from the Rust worker as
-  `project-index://progress` and consumed by Workspace, Projects and the
-  shared desktop header/status bar. Cancellation is checked in both passes.
-- The UI displays at most **99%** until SQLite persistence succeeds, then
-  **100%**. A failed or interrupted import never reports a completed import.
-- Skipped files and parse errors are explicitly reported after import; completed
-  indexing is not equivalent to verified SAST or model review.
-- **Known limitation**: the legacy source-indexer still constructs an
-  `IndexResult` in memory before a single large SQLite persistence
-  transaction. Although the fixed project count/byte/time caps are removed,
-  extremely large trees can still hit RAM, disk, filesystem, SQLite or parser
-  limits. The required follow-up is streaming, durable per-batch indexing and
-  checkpointed database writes. Per-file parser size protection (5 MiB) also
-  remains, with visible skip metrics.
+- Tauri Project Import / Re-index / Full Rebuild use the new streaming
+  `ProjectIndexService::index_project_with_progress` path. The legacy synchronous
+  library `index_project()` API is preserved for compatibility and is **not
+  yet** switched to streaming.
+- Source discovery counts eligible files without retaining a list of all paths;
+  source parsing then emits one `StreamEntry` at a time. Each 16-file batch
+  is stored in SQLite `source_index_stream_files`, with parser observations
+  serialized as bounded per-file payloads.
+- Database schema v64 records the unfinished import's run id, path identity,
+  parser fingerprint, rebuild mode, generation and staged file hashes. On
+  restart or explicit resume, a new generation verifies every encountered hash
+  and reuses only matching staged receipts. Removed files from an interrupted
+  pass are excluded.
+- Promotion reads staged files in 16-row SQLite pages, rehashes source content,
+  and applies the complete new index in a single transaction. A failure during
+  promotion rolls back all changes to the live index, leaving the checkpoint
+  available for a later attempt.
+- Imports, route-handler binding and graph node/edge construction now have
+  **paged SQL execution paths** within the streaming promotion; they do not
+  collect all files, symbols, imports or routes in project-wide in-memory
+  vectors/maps.
+- Project discovery runs on a background worker and no longer stops at five
+  directory levels. Generated vendor/build directories remain excluded.
+- Default project-wide **20,000-source-file**, **256 MiB source** and
+  **120-second** index thresholds were removed. The 5 MiB per-source-file
+  parser guard remains; skipped files and parse errors must be reported.
+- Rust worker sends `project-index://progress` notifications. Discovery is
+  indeterminate, source parsing represents 0–80%, durable promotion 80–99%,
+  and **100% only after a completed SQLite commit**. Workspace, Projects and
+  the desktop header show progress. Projects offers **Resume import** when a
+  persisted checkpoint exists.
+- Added regression coverage for count-bounded default removal, 517-file
+  progress, interrupt/resume, stale hash rejection, atomic failure behavior,
+  incremental unchanged files, deleted files, import edges and cross-file
+  graph integrity.
+
+### Remaining engineering and validation limitations
+
+- **No completed benchmark** on a real 20,000+ file / million-line codebase
+  yet; new tests were added but CI execution is unavailable. Keep the PR in
+  draft until Rust and desktop tests, Windows UI and real large-directory
+  checks pass.
+- The legacy non-progress synchronous `index_project()` path still holds an
+  `IndexResult` in memory. It must be migrated separately without breaking
+  compatibility tests.
+- Although per-file parsing and DB promotion use bounded pages, large source
+  files, symbol-heavy single files, SQLite WAL growth, disk capacity and
+  filesystem stability remain practical limits. A full source tree can never
+  be promised to fit any physical disk regardless of free space.
+- A single final SQLite transaction preserves atomic visibility but can write
+  a large WAL and must be profiled with real workloads. Promoting in smaller
+  independently committed transactions would need versioned visibility / MVCC
+  before it could preserve current readers' consistency.
+- Unsupported languages, generated directories and files over the parser guard
+  are excluded from parsed coverage; a project being registered must never
+  be confused with exhaustive source analysis.
+- Native autonomous review and security-analysis caps belong to issue #395:
+  no full 2-million-line **AI security audit** is implied by project import.
 
 Existing limits that must be replaced before claiming full coverage:
 
@@ -148,9 +181,9 @@ batches and cross-file verification are successful; otherwise it is `partial`,
 - Confirm that one-click evidence review and full fresh audit cannot share
   an ambiguous `Complete` label.
 
-## Scope of the first PR
+## Progress of the implementation
 
-Implements index traversal, Workspace visibility, honest naming, and a
-regression test for 517 files. The distributed/restartable full-scan runtime
-above is still a required next engineering milestone; none of its guarantees
-should be claimed from the first PR.
+Implements indexed-file visibility, streaming source import with SQLite
+checkpoint/recovery and atomic final promotion. The unlimited-source corpus
+**agent security audit**, resource-aware AI scheduling, line-by-line coverage
+receipts and cross-batch security verification remain in issue #395.
