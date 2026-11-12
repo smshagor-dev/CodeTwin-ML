@@ -16,12 +16,12 @@ type Hardware = {
 };
 type ModelFile = { file: string; bytes: number; downloading: boolean };
 
-type Family = "NVIDIA" | "Qwen" | "DeepSeek";
+type Kind = "Coder" | "Reasoning" | "Instruct";
 type CatalogModel = {
   id: string;
   brand: string;
-  family: Family;
-  base: string;
+  name: string;
+  kind: Kind;
   params: string;
   quant: string;
   minVramGb: number;
@@ -34,16 +34,16 @@ type CatalogModel = {
 // OpenMind AI–branded offline models. Everything is a local GGUF run via the
 // on-device runtime (AirLLM first, llama.cpp fallback) — no online API.
 const CATALOG: CatalogModel[] = [
-  { id: "qwen-coder-1_5b", brand: "OpenMind AI Lite", family: "Qwen", base: "Qwen2.5-Coder 1.5B", params: "1.5B", quant: "Q4_K_M", minVramGb: 2, sizeGb: 1.1, repo: "Qwen/Qwen2.5-Coder-1.5B-Instruct-GGUF", file: "qwen2.5-coder-1.5b-instruct-q4_k_m.gguf", note: "Fast, low-VRAM coding assistant." },
-  { id: "qwen-coder-3b", brand: "OpenMind AI Lite", family: "Qwen", base: "Qwen2.5-Coder 3B", params: "3B", quant: "Q4_K_M", minVramGb: 4, sizeGb: 2.0, repo: "Qwen/Qwen2.5-Coder-3B-Instruct-GGUF", file: "qwen2.5-coder-3b-instruct-q4_k_m.gguf", note: "Balanced small coder." },
-  { id: "nemotron-mini-4b", brand: "OpenMind AI Lite", family: "NVIDIA", base: "Nemotron-Mini 4B", params: "4B", quant: "Q4_K_M", minVramGb: 4, sizeGb: 2.7, repo: "bartowski/Nemotron-Mini-4B-Instruct-GGUF", file: "Nemotron-Mini-4B-Instruct-Q4_K_M.gguf", note: "NVIDIA small instruct model." },
-  { id: "qwen-coder-7b", brand: "OpenMind AI Core", family: "Qwen", base: "Qwen2.5-Coder 7B", params: "7B", quant: "Q4_K_M", minVramGb: 6, sizeGb: 4.7, repo: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF", file: "qwen2.5-coder-7b-instruct-q4_k_m.gguf", note: "Strong local coding model." },
-  { id: "deepseek-coder-6_7b", brand: "OpenMind AI Core", family: "DeepSeek", base: "DeepSeek-Coder 6.7B", params: "6.7B", quant: "Q4_K_M", minVramGb: 6, sizeGb: 4.1, repo: "TheBloke/deepseek-coder-6.7B-instruct-GGUF", file: "deepseek-coder-6.7b-instruct.Q4_K_M.gguf", note: "DeepSeek code specialist." },
-  { id: "deepseek-r1-7b", brand: "OpenMind AI Core", family: "DeepSeek", base: "DeepSeek-R1-Distill-Qwen 7B", params: "7B", quant: "Q4_K_M", minVramGb: 6, sizeGb: 4.7, repo: "bartowski/DeepSeek-R1-Distill-Qwen-7B-GGUF", file: "DeepSeek-R1-Distill-Qwen-7B-Q4_K_M.gguf", note: "Reasoning model (R1 distill)." },
-  { id: "nemotron-llama-8b", brand: "OpenMind AI Core", family: "NVIDIA", base: "Llama-3.1-Nemotron 8B", params: "8B", quant: "Q4_K_M", minVramGb: 7, sizeGb: 4.9, repo: "bartowski/Llama-3.1-Nemotron-Nano-8B-v1-GGUF", file: "Llama-3.1-Nemotron-Nano-8B-v1-Q4_K_M.gguf", note: "NVIDIA tuned Llama 3.1." },
-  { id: "qwen-coder-14b", brand: "OpenMind AI Pro", family: "Qwen", base: "Qwen2.5-Coder 14B", params: "14B", quant: "Q4_K_M", minVramGb: 10, sizeGb: 9.0, repo: "Qwen/Qwen2.5-Coder-14B-Instruct-GGUF", file: "qwen2.5-coder-14b-instruct-q4_k_m.gguf", note: "High-accuracy coder." },
-  { id: "deepseek-r1-14b", brand: "OpenMind AI Pro", family: "DeepSeek", base: "DeepSeek-R1-Distill-Qwen 14B", params: "14B", quant: "Q4_K_M", minVramGb: 10, sizeGb: 9.0, repo: "bartowski/DeepSeek-R1-Distill-Qwen-14B-GGUF", file: "DeepSeek-R1-Distill-Qwen-14B-Q4_K_M.gguf", note: "Deeper reasoning." },
-  { id: "qwen-coder-32b", brand: "OpenMind AI Pro", family: "Qwen", base: "Qwen2.5-Coder 32B", params: "32B", quant: "Q4_K_M", minVramGb: 20, sizeGb: 20.0, repo: "Qwen/Qwen2.5-Coder-32B-Instruct-GGUF", file: "qwen2.5-coder-32b-instruct-q4_k_m.gguf", note: "Top local coder; AirLLM can run it on low VRAM." },
+  { id: "om-1_5b", brand: "OpenMind AI Lite", name: "OpenMind AI 1.5B", kind: "Coder", params: "1.5B", quant: "Q4_K_M", minVramGb: 2, sizeGb: 1.1, repo: "Qwen/Qwen2.5-Coder-1.5B-Instruct-GGUF", file: "qwen2.5-coder-1.5b-instruct-q4_k_m.gguf", note: "Fast, low-VRAM coding assistant." },
+  { id: "om-3b", brand: "OpenMind AI Lite", name: "OpenMind AI 3B", kind: "Coder", params: "3B", quant: "Q4_K_M", minVramGb: 4, sizeGb: 2.0, repo: "Qwen/Qwen2.5-Coder-3B-Instruct-GGUF", file: "qwen2.5-coder-3b-instruct-q4_k_m.gguf", note: "Balanced small coder." },
+  { id: "om-4b", brand: "OpenMind AI Lite", name: "OpenMind AI 4B", kind: "Instruct", params: "4B", quant: "Q4_K_M", minVramGb: 4, sizeGb: 2.7, repo: "bartowski/Nemotron-Mini-4B-Instruct-GGUF", file: "Nemotron-Mini-4B-Instruct-Q4_K_M.gguf", note: "Compact general instruct model." },
+  { id: "om-7b", brand: "OpenMind AI Core", name: "OpenMind AI 7B", kind: "Coder", params: "7B", quant: "Q4_K_M", minVramGb: 6, sizeGb: 4.7, repo: "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF", file: "qwen2.5-coder-7b-instruct-q4_k_m.gguf", note: "Strong local coding model." },
+  { id: "om-6_7b", brand: "OpenMind AI Core", name: "OpenMind AI 6.7B", kind: "Coder", params: "6.7B", quant: "Q4_K_M", minVramGb: 6, sizeGb: 4.1, repo: "TheBloke/deepseek-coder-6.7B-instruct-GGUF", file: "deepseek-coder-6.7b-instruct.Q4_K_M.gguf", note: "Code-specialist model." },
+  { id: "om-7b-r", brand: "OpenMind AI Core", name: "OpenMind AI 7B R", kind: "Reasoning", params: "7B", quant: "Q4_K_M", minVramGb: 6, sizeGb: 4.7, repo: "bartowski/DeepSeek-R1-Distill-Qwen-7B-GGUF", file: "DeepSeek-R1-Distill-Qwen-7B-Q4_K_M.gguf", note: "Step-by-step reasoning model." },
+  { id: "om-8b", brand: "OpenMind AI Core", name: "OpenMind AI 8B", kind: "Instruct", params: "8B", quant: "Q4_K_M", minVramGb: 7, sizeGb: 4.9, repo: "bartowski/Llama-3.1-Nemotron-Nano-8B-v1-GGUF", file: "Llama-3.1-Nemotron-Nano-8B-v1-Q4_K_M.gguf", note: "General instruct model." },
+  { id: "om-14b", brand: "OpenMind AI Pro", name: "OpenMind AI 14B", kind: "Coder", params: "14B", quant: "Q4_K_M", minVramGb: 10, sizeGb: 9.0, repo: "Qwen/Qwen2.5-Coder-14B-Instruct-GGUF", file: "qwen2.5-coder-14b-instruct-q4_k_m.gguf", note: "High-accuracy coder." },
+  { id: "om-14b-r", brand: "OpenMind AI Pro", name: "OpenMind AI 14B R", kind: "Reasoning", params: "14B", quant: "Q4_K_M", minVramGb: 10, sizeGb: 9.0, repo: "bartowski/DeepSeek-R1-Distill-Qwen-14B-GGUF", file: "DeepSeek-R1-Distill-Qwen-14B-Q4_K_M.gguf", note: "Deeper reasoning." },
+  { id: "om-32b", brand: "OpenMind AI Pro", name: "OpenMind AI 32B", kind: "Coder", params: "32B", quant: "Q4_K_M", minVramGb: 20, sizeGb: 20.0, repo: "Qwen/Qwen2.5-Coder-32B-Instruct-GGUF", file: "qwen2.5-coder-32b-instruct-q4_k_m.gguf", note: "Top local coder; AirLLM runs it on low VRAM." },
 ];
 
 type Fit = { label: string; tone: "ok" | "warn" | "info" | "bad" };
@@ -106,7 +106,7 @@ export function SetupAgentPage() {
   async function download(m: CatalogModel) {
     try {
       await workspaceApi.downloadAgentModel(m.repo, m.file);
-      setToast({ tone: "success", message: `Downloading ${m.brand} · ${m.base} (${fmtGb(m.sizeGb)} GB). Progress shows below.` });
+      setToast({ tone: "success", message: `Downloading ${m.name} (${fmtGb(m.sizeGb)} GB). Progress shows below.` });
       void refreshModels();
     } catch (e) {
       setToast({ tone: "error", message: "Download could not start: " + String(e) });
@@ -163,10 +163,10 @@ export function SetupAgentPage() {
               return (
                 <div key={m.id} className="sa-card">
                   <div className="sa-card-head">
-                    <span className={`sa-fam sa-fam-${m.family.toLowerCase()}`}>{m.family}</span>
+                    <span className="sa-fam sa-kind">{m.kind}</span>
                     <span className={`sa-chip sa-${f.tone}`}>{f.label}</span>
                   </div>
-                  <strong className="sa-base">{m.base}</strong>
+                  <strong className="sa-base">{m.name}</strong>
                   <div className="sa-meta">{m.params} · {m.quant} · ~{fmtGb(m.sizeGb)} GB · needs {m.minVramGb} GB VRAM</div>
                   <p className="sa-note">{m.note}</p>
                   <div className="sa-actions">
@@ -177,7 +177,6 @@ export function SetupAgentPage() {
                     ) : (
                       <button className="ws-button ws-button-primary" onClick={() => void download(m)}><Icon name="deploy"/>Download</button>
                     )}
-                    <span className="mono sa-repo" title={`${m.repo}/${m.file}`}>{m.repo}</span>
                   </div>
                 </div>
               );
@@ -216,9 +215,7 @@ const AGENT_CSS = `
 .sa-dl{display:inline-flex;align-items:center;gap:7px;font-size:12px;opacity:.85}
 .sa-dl.sa-ready{color:#5ac878}
 .sa-fam{font-size:11px;padding:1px 8px;border-radius:999px;border:1px solid transparent}
-.sa-fam-nvidia{background:rgba(118,185,0,.16);border-color:rgba(118,185,0,.45);color:#8ec63f}
-.sa-fam-qwen{background:rgba(120,110,255,.16);border-color:rgba(120,110,255,.45);color:#9a8cff}
-.sa-fam-deepseek{background:rgba(90,150,255,.16);border-color:rgba(90,150,255,.45);color:#6ea8ff}
+.sa-kind{background:rgba(120,110,255,.16);border-color:rgba(120,110,255,.45);color:#9a8cff}
 .sa-chip{font-size:11px;padding:1px 8px;border-radius:999px;border:1px solid transparent}
 .sa-ok{background:rgba(90,200,120,.16);border-color:rgba(90,200,120,.45);color:#5ac878}
 .sa-warn{background:rgba(255,170,0,.16);border-color:rgba(255,170,0,.45);color:#f0a500}
