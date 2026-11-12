@@ -4,7 +4,6 @@
 //! and a fingerprint derived from a project-salted digest of the value.
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
     fs,
     path::{Path, PathBuf},
     time::{Instant, SystemTime, UNIX_EPOCH},
@@ -19,11 +18,11 @@ use walkdir::{DirEntry, WalkDir};
 
 use crate::{deterministic_id, normalize_relative_path, AnalysisStatus, Database};
 
+mod streaming;
+
 const ANALYZER_KEY: &str = "secret_scanning";
 const ANALYZER_VERSION: &str = "secret-scanning-v1";
-const MAX_FILES: usize = 50_000;
 const MAX_FILE_BYTES: u64 = 1024 * 1024;
-const MAX_DEPTH: usize = 24;
 const MAX_QUERY: usize = 1_000;
 
 #[derive(Debug, Error)]
@@ -88,20 +87,6 @@ pub struct SecretScanRunRecord {
     pub findings_resolved: usize,
 }
 
-struct Observed {
-    fingerprint: String,
-    relative_path: String,
-    observation: secret_scanner::SecretObservation,
-}
-
-struct Collection {
-    observed: Vec<Observed>,
-    coverage_complete: bool,
-    files_considered: usize,
-    files_scanned: usize,
-    files_skipped: usize,
-}
-
 pub struct SecretScanningService<'a> {
     database: &'a Database,
 }
@@ -124,7 +109,9 @@ impl<'a> SecretScanningService<'a> {
         let run_id = new_run_id(project_id);
         let configuration_json = json!({
             "ruleset_version": secret_scanner::RULESET_VERSION,
-            "max_files": MAX_FILES,
+            "max_files": null,
+            "max_directory_depth": null,
+            "scope": "eligible_repository_working_tree",
             "max_file_bytes": MAX_FILE_BYTES,
             "raw_secrets_persisted": false,
             "git_history_scanned": false,
@@ -137,21 +124,8 @@ impl<'a> SecretScanningService<'a> {
             params![run_id, project_id, ANALYZER_VERSION, configuration_json],
         )?;
 
-        let collection = match collect(project_id, &root) {
-            Ok(collection) => collection,
-            Err(error) => {
-                let _ = finish_run(
-                    connection,
-                    &run_id,
-                    AnalysisStatus::Failed,
-                    elapsed_ms(started),
-                );
-                return Err(error);
-            }
-        };
-        let duration_ms = elapsed_ms(started);
-        persist(connection, project_id, &run_id, collection, duration_ms).inspect_err(|_| {
-            let _ = finish_run(connection, &run_id, AnalysisStatus::Failed, duration_ms);
+        streaming::scan_streamed(connection, project_id, &root, &run_id, started).inspect_err(|_| {
+            let _ = finish_run(connection, &run_id, AnalysisStatus::Failed, elapsed_ms(started));
         })
     }
 
@@ -238,270 +212,6 @@ impl<'a> SecretScanningService<'a> {
         })?;
         rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
     }
-}
-
-fn collect(project_id: &str, root: &Path) -> Result<Collection, SecretScanError> {
-    let mut collection = Collection {
-        observed: Vec::new(),
-        coverage_complete: true,
-        files_considered: 0,
-        files_scanned: 0,
-        files_skipped: 0,
-    };
-    let walker = WalkDir::new(root)
-        .follow_links(false)
-        .max_depth(MAX_DEPTH)
-        .into_iter()
-        .filter_entry(|entry| !should_skip(entry));
-    for entry in walker {
-        let entry = match entry {
-            Ok(entry) => entry,
-            Err(_) => {
-                // An unreadable directory means we cannot prove its secrets are gone.
-                collection.coverage_complete = false;
-                continue;
-            }
-        };
-        if !entry.file_type().is_file() {
-            continue;
-        }
-        collection.files_considered += 1;
-        if collection.files_considered > MAX_FILES {
-            collection.coverage_complete = false;
-            break;
-        }
-        let Some(relative_path) = entry
-            .path()
-            .strip_prefix(root)
-            .ok()
-            .and_then(|path| path.to_str())
-            .and_then(|path| normalize_relative_path(path, false))
-        else {
-            collection.files_skipped += 1;
-            continue;
-        };
-        if entry
-            .metadata()
-            .map_or(true, |metadata| metadata.len() > MAX_FILE_BYTES)
-        {
-            collection.files_skipped += 1;
-            continue;
-        }
-        let bytes = match fs::read(entry.path()) {
-            Ok(bytes) => bytes,
-            Err(_) => {
-                collection.files_skipped += 1;
-                collection.coverage_complete = false;
-                continue;
-            }
-        };
-        if secret_scanner::looks_binary(&bytes) {
-            collection.files_skipped += 1;
-            continue;
-        }
-        let Ok(text) = String::from_utf8(bytes) else {
-            collection.files_skipped += 1;
-            continue;
-        };
-        collection.files_scanned += 1;
-        for observation in secret_scanner::scan_text(&relative_path, &text) {
-            let (start, end) = observation.secret_range;
-            let value_digest = salted_digest(project_id, &text[start..end]);
-            let fingerprint = deterministic_id(
-                "secret-finding",
-                &[
-                    project_id,
-                    observation.rule_id,
-                    &relative_path,
-                    &value_digest,
-                ],
-            );
-            collection.observed.push(Observed {
-                fingerprint,
-                relative_path: relative_path.clone(),
-                observation,
-            });
-        }
-    }
-    // The same value repeated on several lines of one file is one finding.
-    let mut seen = BTreeSet::new();
-    collection
-        .observed
-        .retain(|item| seen.insert(item.fingerprint.clone()));
-    Ok(collection)
-}
-
-fn persist(
-    connection: &Connection,
-    project_id: &str,
-    run_id: &str,
-    collection: Collection,
-    duration_ms: u64,
-) -> Result<SecretScanSummary, SecretScanError> {
-    let existing = existing_findings(connection, project_id)?;
-    let observed: BTreeSet<&str> = collection
-        .observed
-        .iter()
-        .map(|item| item.fingerprint.as_str())
-        .collect();
-    let findings_opened = collection
-        .observed
-        .iter()
-        .filter(|item| !existing.contains_key(item.fingerprint.as_str()))
-        .count();
-    let findings_refreshed = collection.observed.len() - findings_opened;
-    let findings_resolved = if collection.coverage_complete {
-        existing
-            .iter()
-            .filter(|(fingerprint, (_, status))| {
-                status == "open" && !observed.contains(fingerprint.as_str())
-            })
-            .count()
-    } else {
-        0
-    };
-    let in_test_paths = collection
-        .observed
-        .iter()
-        .filter(|item| item.observation.in_test_path)
-        .count();
-
-    let transaction = connection.unchecked_transaction()?;
-    if collection.coverage_complete {
-        transaction.execute(
-            "UPDATE findings SET status = 'resolved', resolved_at = CURRENT_TIMESTAMP, last_run_id = ?2 \
-             WHERE project_id = ?1 AND analyzer_key = ?3 AND status = 'open'",
-            params![project_id, run_id, ANALYZER_KEY],
-        )?;
-    }
-    for item in &collection.observed {
-        let observation = &item.observation;
-        let finding_id = existing.get(item.fingerprint.as_str()).map_or_else(
-            || deterministic_id("finding", &[project_id, ANALYZER_KEY, &item.fingerprint]),
-            |(id, _)| id.clone(),
-        );
-        let file_id: Option<String> = transaction
-            .query_row(
-                "SELECT id FROM files WHERE project_id = ?1 AND relative_path = ?2",
-                params![project_id, item.relative_path],
-                |row| row.get(0),
-            )
-            .optional()?;
-        let description = format!(
-            "{} in {} (line {}). Preview: {}.{}",
-            observation.title,
-            item.relative_path,
-            observation.line,
-            observation.redacted,
-            if observation.in_test_path {
-                " Found in a test/fixture/example path; confidence is reduced."
-            } else {
-                ""
-            }
-        );
-        transaction.execute(
-            "INSERT INTO findings( \
-               id, project_id, run_id, category, sub_category, severity, confidence, title, description, \
-               file_id, symbol_id, source_start_line, source_end_line, cwe, owasp, status, fingerprint, \
-               rule_version, first_seen, last_seen, analyzer_key, last_run_id, resolved_at \
-             ) VALUES (?1, ?2, ?3, 'secrets', ?4, ?5, ?6, ?7, ?8, ?9, NULL, ?10, ?10, 'CWE-798', \
-                       'A07:2021 Identification and Authentication Failures', 'open', ?11, ?12, \
-                       CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, ?13, ?3, NULL) \
-             ON CONFLICT(project_id, fingerprint) DO UPDATE SET \
-               run_id = excluded.run_id, severity = excluded.severity, confidence = excluded.confidence, \
-               title = excluded.title, description = excluded.description, file_id = excluded.file_id, \
-               source_start_line = excluded.source_start_line, source_end_line = excluded.source_end_line, \
-               status = 'open', rule_version = excluded.rule_version, last_seen = CURRENT_TIMESTAMP, \
-               last_run_id = excluded.last_run_id, resolved_at = NULL",
-            params![
-                finding_id,
-                project_id,
-                run_id,
-                observation.rule_id,
-                observation.severity.as_str(),
-                observation.confidence,
-                observation.title,
-                description,
-                file_id,
-                to_i64(observation.line),
-                item.fingerprint,
-                secret_scanner::RULESET_VERSION,
-                ANALYZER_KEY,
-            ],
-        )?;
-        transaction.execute(
-            "DELETE FROM finding_evidence WHERE finding_id = ?1",
-            [&finding_id],
-        )?;
-        transaction.execute(
-            "INSERT INTO finding_evidence(id, finding_id, evidence_type, uri, line_start, line_end, summary, metadata_json) \
-             VALUES (?1, ?2, 'secret_match', ?3, ?4, ?4, ?5, ?6)",
-            params![
-                deterministic_id("secret-evidence", &[&finding_id]),
-                finding_id,
-                item.relative_path,
-                to_i64(observation.line),
-                format!("Redacted value: {}", observation.redacted),
-                json!({
-                    "rule_id": observation.rule_id,
-                    "redacted": observation.redacted,
-                    "in_test_path": observation.in_test_path,
-                    "remediation": observation.remediation,
-                    "raw_value_persisted": false,
-                })
-                .to_string(),
-            ],
-        )?;
-    }
-    transaction.execute(
-        "INSERT INTO secret_scan_run_metrics( \
-           run_id, coverage_complete, files_considered, files_scanned, files_skipped, observations, \
-           observations_in_test_paths, findings_opened, findings_refreshed, findings_resolved \
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-        params![
-            run_id,
-            i64::from(collection.coverage_complete),
-            to_i64(collection.files_considered),
-            to_i64(collection.files_scanned),
-            to_i64(collection.files_skipped),
-            to_i64(collection.observed.len()),
-            to_i64(in_test_paths),
-            to_i64(findings_opened),
-            to_i64(findings_refreshed),
-            to_i64(findings_resolved),
-        ],
-    )?;
-    finish_run(&transaction, run_id, AnalysisStatus::Completed, duration_ms)?;
-    transaction.commit()?;
-
-    Ok(SecretScanSummary {
-        project_id: project_id.to_string(),
-        run_id: run_id.to_string(),
-        status: AnalysisStatus::Completed,
-        coverage_complete: collection.coverage_complete,
-        files_considered: collection.files_considered,
-        files_scanned: collection.files_scanned,
-        files_skipped: collection.files_skipped,
-        observations: collection.observed.len(),
-        observations_in_test_paths: in_test_paths,
-        findings_opened,
-        findings_refreshed,
-        findings_resolved,
-        duration_ms,
-    })
-}
-
-fn existing_findings(
-    connection: &Connection,
-    project_id: &str,
-) -> Result<BTreeMap<String, (String, String)>, rusqlite::Error> {
-    let mut statement = connection.prepare(
-        "SELECT fingerprint, id, status FROM findings WHERE project_id = ?1 AND analyzer_key = ?2",
-    )?;
-    let rows = statement.query_map(params![project_id, ANALYZER_KEY], |row| {
-        Ok((row.get(0)?, (row.get(1)?, row.get(2)?)))
-    })?;
-    rows.collect()
 }
 
 /// Project-salted digest so the same secret yields different fingerprints per project
