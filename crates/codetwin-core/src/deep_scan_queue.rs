@@ -43,6 +43,14 @@ pub struct ScanQueueStatus {
     pub message: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct DeepScanEvent {
+    pub seq: i64,
+    pub kind: String,
+    pub message: Option<String>,
+    pub created_at: String,
+}
+
 #[derive(Debug)]
 struct ScopeFile {
     id: String,
@@ -218,6 +226,7 @@ impl<'a> ScanQueue<'a> {
             params![run_id, ordinal],
         ).map_err(sql_error)?;
         tx.commit().map_err(sql_error)?;
+        let _ = self.event(&run_id, "planned", Some("All inventoried files assigned to native SAST chunks"));
         self.get(&run_id)
     }
 
@@ -251,6 +260,32 @@ impl<'a> ScanQueue<'a> {
         ).optional().map_err(sql_error)?.ok_or_else(|| "scan run not found".into())
     }
 
+    fn event(&self, id: &str, kind: &str, message: Option<&str>) -> Result<(), String> {
+        // A single INSERT serializes sequence assignment across connections,
+        // even if a UI cancellation event races a chunk-completion event.
+        self.database.connection().execute(
+            "INSERT INTO deep_scan_events(run_id,seq,kind,message)
+             VALUES(?1,(SELECT COALESCE(MAX(seq),0)+1
+                        FROM deep_scan_events WHERE run_id=?1),?2,?3)",
+            params![id,kind,message],
+        ).map_err(sql_error)?;
+        Ok(())
+    }
+
+    pub fn events(&self, id: &str, after_seq: i64) -> Result<Vec<DeepScanEvent>, String> {
+        let mut statement = self.database.connection().prepare(
+            "SELECT seq,kind,message,created_at FROM deep_scan_events
+             WHERE run_id=?1 AND seq>?2 ORDER BY seq LIMIT 200"
+        ).map_err(sql_error)?;
+        let rows = statement.query_map(
+            params![id,after_seq.max(0)], |row| Ok(DeepScanEvent {
+                seq: row.get(0)?, kind: row.get(1)?,
+                message: row.get(2)?, created_at: row.get(3)?,
+            }),
+        ).map_err(sql_error)?;
+        rows.collect::<Result<Vec<_>,_>>().map_err(sql_error)
+    }
+
     pub fn latest(&self, project_id: &str) -> Result<Option<ScanQueueStatus>, String> {
         let id: Option<String> = self.database.connection()
             .query_row(
@@ -270,6 +305,7 @@ impl<'a> ScanQueue<'a> {
         if changed != 1 {
             return Err("only a running scan can be paused".into());
         }
+        let _ = self.event(id, "paused", Some("Scan paused by user"));
         self.get(id)
     }
 
@@ -283,6 +319,7 @@ impl<'a> ScanQueue<'a> {
         if changed != 1 {
             return Err("scan is terminal, finalizing, or missing".into());
         }
+        let _ = self.event(id, "cancelled", Some("Scan cancelled by user"));
         self.get(id)
     }
 
@@ -321,6 +358,7 @@ impl<'a> ScanQueue<'a> {
         if claimed != 1 {
             return Err("scan is already running, finalizing or terminal".into());
         }
+        let _ = self.event(id, "started", Some("Native SAST worker started or resumed"));
         // Only this resumed worker may reclaim abandoned leases for this run.
         conn.execute(
             "UPDATE deep_scan_chunks SET status='queued',lease_owner=NULL,
@@ -345,6 +383,7 @@ impl<'a> ScanQueue<'a> {
                  WHERE id=?1 AND status IN ('running','finalizing')",
                 params![id, error],
             );
+            let _ = self.event(id, "worker_error", Some(error));
             let _ = conn.execute(
                 "UPDATE deep_scan_chunks SET status='queued',lease_owner=NULL,
                     lease_until_ms=NULL,updated_at=CURRENT_TIMESTAMP
@@ -385,6 +424,9 @@ impl<'a> ScanQueue<'a> {
             return Err("scan task lease changed during acquisition".into());
         }
         tx.commit().map_err(sql_error)?;
+        let _ = self.event(id, "chunk_assigned", Some(&format!(
+            "Native SAST leased chunk {}", chunk_id
+        )));
         self.work_chunk(id, &chunk_id, &owner)?;
         Ok(true)
     }
@@ -462,6 +504,9 @@ impl<'a> ScanQueue<'a> {
         if changed != 1 {
             return Err("scan chunk completion lost ownership".into());
         }
+        let _ = self.event(id, "chunk_completed", Some(&format!(
+            "Native SAST finished chunk {}", chunk_id
+        )));
         Ok(())
     }
 
@@ -530,6 +575,7 @@ impl<'a> ScanQueue<'a> {
              WHERE id=?1 AND status='finalizing'",
             params![id,outcome,sast.run_id,message],
         ).map_err(sql_error)?;
+        let _ = self.event(id, outcome, Some(message));
         self.get(id)
     }
 }
