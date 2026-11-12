@@ -451,6 +451,14 @@ export const workspaceApi = {
   indexHistory(projectId: string, limit = 20) {
     return invoke<import("./types").IndexRunRecord[]>("index_history", { projectId, limit });
   },
+  listIndexedFilePage(
+    projectId: string,
+    search: string | null = null,
+    cursor: import("./types").FilePageCursor | null = null,
+    pageSize = 250,
+  ) {
+    return invoke<import("./types").FilePage>("list_indexed_file_page", { projectId, search, cursor, pageSize });
+  },
   listFiles(projectId: string, search: string | null = null, limit = 500) {
     return invoke<SourceFileRecord[]>("list_project_files", { projectId, search, limit });
   },
