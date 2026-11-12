@@ -49,6 +49,8 @@ export function ScanProgressPanel({ projectId }: { projectId: string }) {
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     async function tick() {
+      let observedStatus: string | null = null;
+      let hasMore = false;
       try {
         const latest = await scanProgressApi.latestRun(projectId);
         if (cancelled || !mounted.current) return;
@@ -64,9 +66,11 @@ export function ScanProgressPanel({ projectId }: { projectId: string }) {
           setSnapshot(emptyScanSnapshot());
           cursor.current = 0;
         }
+        observedStatus = latest.status;
         setStatus(latest.status);
         const page = await scanProgressApi.page(projectId, latest.run_id, cursor.current);
         if (cancelled || !mounted.current) return;
+        hasMore = page.has_more;
         if (page.events.length) {
           cursor.current = page.next_cursor;
           setEvents((current) => appendEvents(current, page.events));
@@ -79,8 +83,8 @@ export function ScanProgressPanel({ projectId }: { projectId: string }) {
       // Poll faster while a scan is active, slower once it is terminal.
       // The current page, not a stale render closure, controls catch-up pacing.
       // Polling keeps tracking source-index status after terminal event replay.
-      const terminal = status === "completed" || status === "failed" || status === "cancelled";
-      timer = setTimeout(() => void tick(), terminal ? 4000 : 700);
+      const terminal = observedStatus === "completed" || observedStatus === "failed" || observedStatus === "cancelled";
+      timer = setTimeout(() => void tick(), hasMore ? 0 : terminal ? 4000 : 700);
     }
     void tick();
     return () => {
@@ -113,7 +117,7 @@ export function ScanProgressPanel({ projectId }: { projectId: string }) {
           : status ?? "Indexing…";
 
   return (
-    <Panel title="Live scan">
+    <Panel title="Live source indexing">
       {error && <p className="ws-error">{error}</p>}
       <dl className="ws-scan-meta">
         <div><dt>State</dt><dd className={`ws-scan-state ws-scan-${snap.state}`}>{stateLabel}</dd></div>
