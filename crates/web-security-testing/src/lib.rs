@@ -622,11 +622,26 @@ pub struct ObservedResponse {
     pub(crate) redaction_secrets: Vec<String>,
 }
 
+/// Observed-scope coverage only. Never interpreted as proof that hidden URLs do not exist.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ScanCoverage {
+    pub discovered_urls: usize,
+    pub visited_urls: usize,
+    pub failed_urls: usize,
+    pub skipped_urls: usize,
+    pub pending_urls: usize,
+    pub truncated_responses: usize,
+    pub request_budget_exhausted: bool,
+    pub coverage_complete: bool,
+    pub limitation_reason: Option<String>,
+}
+
 #[derive(Debug, Clone)]
 pub struct ScanOutcome {
     pub endpoints: Vec<EndpointObservation>,
     pub findings: Vec<FindingObservation>,
     pub requests_performed: usize,
+    pub coverage: ScanCoverage,
 }
 
 #[derive(Debug, Error)]
@@ -748,6 +763,29 @@ pub fn run_authorized_scan_with_seeds(
         findings_observed: findings.len(),
     });
     let findings = correlate_findings(findings);
+    let mut coverage = discovery.coverage;
+    let mut reasons = Vec::new();
+    if coverage.request_budget_exhausted || budget.used() >= policy.config().max_requests {
+        coverage.request_budget_exhausted = true;
+        reasons.push("HTTP request budget exhausted; eligible work may remain untested");
+    }
+    if coverage.pending_urls > 0 {
+        reasons.push("discovered URLs remain unvisited");
+    }
+    if coverage.failed_urls > 0 {
+        reasons.push("some discovered URLs could not be fetched");
+    }
+    if coverage.skipped_urls > 0 {
+        reasons.push("some discovered URLs were skipped by navigation or depth policy");
+    }
+    if coverage.truncated_responses > 0 {
+        reasons.push("some responses exceeded the inspection byte limit");
+    }
+    if source_seeds.len() > 1_000 {
+        reasons.push("source route seeds exceeded the 1000-entry discovery bound");
+    }
+    coverage.coverage_complete = reasons.is_empty();
+    coverage.limitation_reason = (!reasons.is_empty()).then(|| reasons.join("; "));
 
     on_progress(ScanProgress {
         phase: ScanPhase::Completed,
@@ -759,6 +797,7 @@ pub fn run_authorized_scan_with_seeds(
         endpoints: discovery.endpoints,
         findings,
         requests_performed: budget.used(),
+        coverage,
     })
 }
 
