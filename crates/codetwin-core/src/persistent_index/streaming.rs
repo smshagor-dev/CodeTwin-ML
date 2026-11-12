@@ -115,22 +115,27 @@ fn disposition(
 ) -> Result<StreamDisposition, String> {
     let identity = normalize_relative_path(relative_path, is_windows_path_identity(&project.path_identity))
         .ok_or_else(|| format!("unsafe relative path {relative_path}"))?;
-    let staged: Option<(Option<String>, String)> = connection.query_row(
+    let mut lookup = connection.prepare_cached(
         "SELECT content_hash, result_kind FROM source_index_stream_files
          WHERE project_id=?1 AND relative_path_identity=?2",
+    ).map_err(|e| e.to_string())?;
+    let staged: Option<(Option<String>, String)> = lookup.query_row(
         params![project.id, identity],
         |row| Ok((row.get(0)?, row.get(1)?)),
     ).optional().map_err(|e| e.to_string())?;
+    drop(lookup);
     if staged.is_some_and(|(hash, kind)| hash.as_deref() == Some(content_hash)
         && kind != "skipped")
     {
         return Ok(StreamDisposition::ReuseStaged);
     }
     if !full_rebuild {
-        let matched: bool = connection.query_row(
+        let mut lookup = connection.prepare_cached(
             "SELECT EXISTS(SELECT 1 FROM files
              WHERE project_id=?1 AND relative_path_identity=?2 AND is_active=1
                AND content_hash=?3 AND analysis_fingerprint=?4)",
+        ).map_err(|e| e.to_string())?;
+        let matched: bool = lookup.query_row(
             params![project.id, identity, content_hash, analysis_fingerprint],
             |row| row.get(0),
         ).map_err(|e| e.to_string())?;
@@ -154,7 +159,7 @@ fn flush_stage(
         if let StreamEntry::ReuseStaged { relative_path, content_hash } = entry {
             let identity = normalize_relative_path(&relative_path, case_insensitive)
                 .ok_or_else(|| IndexServiceError::UnsafeRelativePath(relative_path.clone()))?;
-            let count = tx.execute(
+            let count = cached_execute(&tx,
                 "UPDATE source_index_stream_files
                  SET generation=?3, relative_path=?4
                  WHERE project_id=?1 AND relative_path_identity=?2
@@ -188,7 +193,7 @@ fn flush_stage(
         };
         let identity = normalize_relative_path(&path, case_insensitive)
             .ok_or_else(|| IndexServiceError::UnsafeRelativePath(path.clone()))?;
-        tx.execute(
+        cached_execute(&tx,
             "INSERT INTO source_index_stream_files (
                project_id, relative_path_identity, relative_path, content_hash,
                result_kind, payload_json, reason, generation
