@@ -498,6 +498,9 @@ export const workspaceApi = {
   downloadAgentModel(repo: string, file: string) {
     return invoke<string>("download_agent_model", { repo, file });
   },
+  cancelAgentDownload(file: string) {
+    return invoke<void>("cancel_agent_download", { file });
+  },
   agentModelsStatus() {
     return invoke<string>("agent_models_status");
   },

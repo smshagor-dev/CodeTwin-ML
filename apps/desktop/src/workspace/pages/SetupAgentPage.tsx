@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { workspaceApi } from "../api";
 import { Icon } from "../Icon";
@@ -56,6 +56,11 @@ function fitFor(vramGb: number, ramGb: number, m: CatalogModel): Fit {
 
 const gb = (mb: number) => mb / 1024;
 const fmtGb = (n: number) => (n >= 10 ? n.toFixed(0) : n.toFixed(1));
+const bytesToGb = (b: number) => b / 1073741824;
+const fmtEta = (s: number) =>
+  s >= 3600 ? `${Math.floor(s / 3600)}h ${Math.round((s % 3600) / 60)}m`
+    : s >= 60 ? `${Math.floor(s / 60)}m ${Math.round(s % 60)}s`
+    : `${Math.round(s)}s`;
 
 export function SetupAgentPage() {
   const { setToast } = useWorkspace();
@@ -63,6 +68,8 @@ export function SetupAgentPage() {
   const [hwError, setHwError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [models, setModels] = useState<ModelFile[]>([]);
+  const [speed, setSpeed] = useState<Record<string, { mbps: number; etaSec: number }>>({});
+  const sampleRef = useRef<Record<string, { bytes: number; t: number }[]>>({});
 
   const detect = useCallback(async () => {
     setLoading(true);
@@ -79,14 +86,30 @@ export function SetupAgentPage() {
 
   const refreshModels = useCallback(async () => {
     try {
-      setModels(JSON.parse(await workspaceApi.agentModelsStatus()) as ModelFile[]);
+      const next = JSON.parse(await workspaceApi.agentModelsStatus()) as ModelFile[];
+      setModels(next);
+      const now = Date.now();
+      const nextSpeed: Record<string, { mbps: number; etaSec: number }> = {};
+      for (const f of next) {
+        if (!f.downloading) continue;
+        const hist = (sampleRef.current[f.file] ?? []).concat({ bytes: f.bytes, t: now }).slice(-8);
+        sampleRef.current[f.file] = hist;
+        const first = hist[0];
+        if (hist.length >= 2 && now > first.t && f.bytes >= first.bytes) {
+          const mbps = ((f.bytes - first.bytes) / 1048576) / ((now - first.t) / 1000);
+          const total = (CATALOG.find((c) => c.file === f.file)?.sizeGb ?? 0) * 1073741824;
+          const etaSec = mbps > 0.02 && total > f.bytes ? (total - f.bytes) / (mbps * 1048576) : 0;
+          nextSpeed[f.file] = { mbps, etaSec };
+        }
+      }
+      setSpeed(nextSpeed);
     } catch { /* models dir may not exist yet */ }
   }, []);
 
   useEffect(() => { void detect(); }, [detect]);
   useEffect(() => {
     void refreshModels();
-    const t = window.setInterval(() => void refreshModels(), 2500);
+    const t = window.setInterval(() => void refreshModels(), 1000);
     return () => window.clearInterval(t);
   }, [refreshModels]);
 
@@ -171,9 +194,16 @@ export function SetupAgentPage() {
                   <p className="sa-note">{m.note}</p>
                   <div className="sa-actions">
                     {d?.downloading ? (
-                      <span className="sa-dl"><span className="ws-spinner"/>Downloading… {fmtGb(gb(d.bytes / 1024))} / {fmtGb(m.sizeGb)} GB</span>
+                      <div className="sa-dl-live">
+                        <div className="sa-bar"><span style={{ width: `${Math.min(100, (d.bytes / (m.sizeGb * 1073741824)) * 100)}%` }}/></div>
+                        <div className="sa-dl-row">
+                          <span>{bytesToGb(d.bytes).toFixed(2)} / {fmtGb(m.sizeGb)} GB · {Math.min(100, (d.bytes / (m.sizeGb * 1073741824)) * 100).toFixed(0)}%</span>
+                          <span>{speed[m.file] ? `${speed[m.file].mbps.toFixed(1)} MB/s` : "connecting…"}{speed[m.file] && speed[m.file].etaSec > 0 ? ` · ${fmtEta(speed[m.file].etaSec)} left` : ""}</span>
+                        </div>
+                        <button className="ws-button ws-button-secondary" onClick={() => void workspaceApi.cancelAgentDownload(m.file).then(refreshModels).catch(() => {})}>Cancel</button>
+                      </div>
                     ) : d ? (
-                      <span className="sa-dl sa-ready"><Icon name="check" size={15}/>Downloaded ({fmtGb(gb(d.bytes / 1024))} GB)</span>
+                      <span className="sa-dl sa-ready"><Icon name="check" size={15}/>Downloaded ({bytesToGb(d.bytes).toFixed(2)} GB)</span>
                     ) : (
                       <button className="ws-button ws-button-primary" onClick={() => void download(m)}><Icon name="deploy"/>Download</button>
                     )}
@@ -213,6 +243,10 @@ const AGENT_CSS = `
 .sa-actions{display:flex;flex-direction:column;gap:6px;margin-top:auto}
 .sa-repo{font-size:10.5px;opacity:.55;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .sa-dl{display:inline-flex;align-items:center;gap:7px;font-size:12px;opacity:.85}
+.sa-dl-live{display:flex;flex-direction:column;gap:5px}
+.sa-bar{height:7px;border-radius:999px;background:rgba(128,128,128,.2);overflow:hidden}
+.sa-bar>span{display:block;height:100%;background:linear-gradient(90deg,#6ea8ff,#9a8cff);transition:width .4s}
+.sa-dl-row{display:flex;justify-content:space-between;gap:8px;font-size:11.5px;opacity:.8}
 .sa-dl.sa-ready{color:#5ac878}
 .sa-fam{font-size:11px;padding:1px 8px;border-radius:999px;border:1px solid transparent}
 .sa-kind{background:rgba(120,110,255,.16);border-color:rgba(120,110,255,.45);color:#9a8cff}

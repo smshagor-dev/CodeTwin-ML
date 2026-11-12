@@ -1365,8 +1365,10 @@ fn download_agent_model(repo: String, file: String, app: tauri::AppHandle) -> Re
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
+        let pidfile = models_dir.join(format!("{file}.pid"));
         let ps = format!(
-            "$ErrorActionPreference='Stop'; & curl.exe -L --fail --silent --show-error -o '{part}' '{url}'; if($LASTEXITCODE -eq 0){{ Move-Item -Force '{part}' '{dest}' }}",
+            "$ErrorActionPreference='Stop'; $PID | Out-File -Encoding ascii -NoNewline '{pid}'; try {{ & curl.exe -L --fail --silent --show-error -o '{part}' '{url}'; if($LASTEXITCODE -eq 0){{ Move-Item -Force '{part}' '{dest}' }} }} finally {{ Remove-Item -Force -ErrorAction SilentlyContinue '{pid}' }}",
+            pid = pidfile.display(),
             part = part.display(),
             url = url,
             dest = dest.display()
@@ -1411,7 +1413,17 @@ fn agent_models_status(app: tauri::AppHandle) -> Result<String, String> {
     if let Ok(entries) = std::fs::read_dir(&models_dir) {
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().to_string();
-            let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
+            if name.ends_with(".pid") {
+                continue;
+            }
+            // Read the size via an open handle: Windows caches the dir-entry size
+            // while another process (curl) is appending, so entry.metadata() reads
+            // stale and the UI can't compute a download speed.
+            let size = std::fs::File::open(entry.path())
+                .and_then(|f| f.metadata())
+                .map(|m| m.len())
+                .or_else(|_| entry.metadata().map(|m| m.len()))
+                .unwrap_or(0);
             let downloading = name.ends_with(".part");
             rows.push(serde_json::json!({
                 "file": name.trim_end_matches(".part"),
@@ -1421,6 +1433,40 @@ fn agent_models_status(app: tauri::AppHandle) -> Result<String, String> {
         }
     }
     serde_json::to_string(&rows).map_err(|e| e.to_string())
+}
+
+/// Cancel an in-progress model download: kill the downloader process tree (via
+/// the recorded PID) and remove the partial file. A completed model is untouched.
+#[tauri::command]
+fn cancel_agent_download(file: String, app: tauri::AppHandle) -> Result<(), String> {
+    let ok = !file.is_empty()
+        && file.len() < 200
+        && !file.contains("..")
+        && file.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
+    if !ok {
+        return Err("invalid file name".into());
+    }
+    let models_dir = app
+        .path()
+        .codetwin_data_dir()
+        .map_err(|e| e.to_string())?
+        .join("models");
+    let pidfile = models_dir.join(format!("{file}.pid"));
+    #[cfg(windows)]
+    if let Ok(pid) = std::fs::read_to_string(&pidfile) {
+        if let Ok(pid) = pid.trim().parse::<u32>() {
+            use std::os::windows::process::CommandExt;
+            let mut kill = std::process::Command::new("taskkill");
+            kill.args(["/F", "/T", "/PID", &pid.to_string()]);
+            kill.creation_flags(0x0800_0000);
+            kill.stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null());
+            let _ = kill.status();
+        }
+    }
+    let _ = std::fs::remove_file(models_dir.join(format!("{file}.part")));
+    let _ = std::fs::remove_file(&pidfile);
+    Ok(())
 }
 
 fn main() {
@@ -1626,6 +1672,7 @@ fn main() {
             detect_agent_hardware,
             download_agent_model,
             agent_models_status,
+            cancel_agent_download,
             list_file_symbols,
             search_symbols,
             get_symbol,
