@@ -423,8 +423,13 @@ fn list_security_tools(
 }
 
 #[tauri::command]
-fn discover_project(path: String) -> Result<ProjectProfile, String> {
-    project_discovery::discover_project(path).map_err(|error| error.to_string())
+async fn discover_project(path: String) -> Result<ProjectProfile, String> {
+    // A large source tree must never block Tauri's UI event loop during import.
+    tauri::async_runtime::spawn_blocking(move || {
+        project_discovery::discover_project(path).map_err(|error| error.to_string())
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
