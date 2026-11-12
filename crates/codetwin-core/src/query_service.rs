@@ -12,6 +12,19 @@ use crate::{
 const MAX_QUERY_LIMIT: usize = 500;
 const MAX_GRAPH_LIMIT: usize = 200;
 
+/** A stable keyset cursor. A page is bounded; the total project is not. */
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct FilePageCursor {
+    pub relative_path: String,
+    pub id: String,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct FilePage {
+    pub files: Vec<SourceFileRecord>,
+    pub next_cursor: Option<FilePageCursor>,
+}
+
 #[derive(Debug, Error)]
 pub enum QueryServiceError {
     #[error("sqlite error: {0}")]
@@ -62,6 +75,52 @@ impl<'a> ProjectQueryService<'a> {
             }
         }
         Ok(records)
+    }
+
+
+    /// Traverse every indexed file with fixed-memory pages rather than a 500-file
+    /// project-wide limit. The cursor is ordered by path and the stable file id.
+    /// A changed index requires a new traversal; callers must not treat a page
+    /// as an independently verified security assessment.
+    pub fn list_files_page(
+        &self,
+        project_id: &str,
+        search: Option<&str>,
+        cursor: Option<&FilePageCursor>,
+        page_size: usize,
+    ) -> Result<FilePage, QueryServiceError> {
+        let page_size = page_size.clamp(1, MAX_QUERY_LIMIT);
+        let pattern = search
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(|value| format!("%{}%", escape_like(value)));
+        let after_path = cursor.map(|c| c.relative_path.as_str());
+        let after_id = cursor.map(|c| c.id.as_str());
+        let mut statement = self.database.connection().prepare(
+            "SELECT id, project_id, relative_path, COALESCE(relative_path_identity, relative_path),                     language, content_hash, byte_size, ast_root_kind, parse_state, is_active              FROM files WHERE project_id = ?1 AND is_active = 1                AND (?2 IS NULL OR relative_path LIKE ?2 ESCAPE '\\')                AND (?3 IS NULL OR relative_path > ?3 OR (relative_path = ?3 AND id > ?4))              ORDER BY relative_path, id LIMIT ?5",
+        )?;
+        let rows = statement.query_map(
+            params![
+                project_id,
+                pattern,
+                after_path,
+                after_id,
+                i64::try_from(page_size + 1).unwrap_or(i64::MAX),
+            ],
+            map_file,
+        )?;
+        let mut files = rows.collect::<Result<Vec<_>, _>>()?;
+        let has_more = files.len() > page_size;
+        files.truncate(page_size);
+        let next_cursor = if has_more {
+            files.last().map(|file| FilePageCursor {
+                relative_path: file.relative_path.clone(),
+                id: file.id.clone(),
+            })
+        } else {
+            None
+        };
+        Ok(FilePage { files, next_cursor })
     }
 
     pub fn get_file(&self, file_id: &str) -> Result<Option<SourceFileRecord>, QueryServiceError> {
@@ -432,6 +491,41 @@ mod tests {
     use crate::{Database, ProjectIndexService, SymbolSearchMode, SymbolSearchQuery};
 
     use super::ProjectQueryService;
+
+    #[test]
+    fn indexed_file_paging_has_no_global_500_file_ceiling() {
+        let repository = tempdir().expect("repository");
+        for index in 0..517 {
+            fs::write(
+                repository.path().join(format!("module_{index:05}.ts")),
+                format!("export const value{index} = {index};"),
+            )
+            .expect("fixture");
+        }
+        let database = Database::open_in_memory().expect("database");
+        let summary = ProjectIndexService::new(&database)
+            .index_project(repository.path())
+            .expect("index");
+        let queries = ProjectQueryService::new(&database);
+
+        let first = queries
+            .list_files_page(&summary.project_id, None, None, 500)
+            .expect("first");
+        assert_eq!(first.files.len(), 500);
+        let second = queries
+            .list_files_page(&summary.project_id, None, first.next_cursor.as_ref(), 500)
+            .expect("second");
+        assert_eq!(second.files.len(), 17);
+        assert!(second.next_cursor.is_none());
+        assert_ne!(first.files.last().unwrap().id, second.files[0].id);
+
+        let filtered = queries
+            .list_files_page(&summary.project_id, Some("module_00516"), None, 25)
+            .expect("filtered");
+        assert_eq!(filtered.files.len(), 1);
+        assert_eq!(filtered.files[0].relative_path, "module_00516.ts");
+    }
+
 
     #[test]
     fn bounded_queries_return_real_persisted_index_data() {
