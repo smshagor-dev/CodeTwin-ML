@@ -10,6 +10,8 @@ use thiserror::Error;
 
 use crate::{deterministic_id, AnalysisStatus, Database};
 
+mod spooled;
+
 const ANALYZER_KEY: &str = "code_quality";
 const ANALYZER_VERSION: &str = "code-quality-v1";
 const QUERY_VERSION: &str = "persisted-index-quality-v1";
@@ -24,8 +26,10 @@ const DEEP_DECLARATION_DEPTH: usize = 5;
 const VERY_DEEP_DECLARATION_DEPTH: usize = 8;
 const HIGH_FAN_OUT: usize = 20;
 const VERY_HIGH_FAN_OUT: usize = 40;
-const MAX_SYMBOLS: usize = 200_000;
-const MAX_IMPORT_EDGES: usize = 50_000;
+// Only the small-graph path uses in-memory adjacency. Larger projects use
+// a SQLite-spooled, bounded-page correlation engine.
+const MAX_SYMBOLS: usize = 4_096;
+const MAX_IMPORT_EDGES: usize = 2_048;
 const MAX_CYCLE_EVIDENCE: usize = 100;
 const MAX_FINDINGS_QUERY: usize = 500;
 const MAX_EVIDENCE_QUERY: usize = 500;
@@ -156,6 +160,32 @@ impl<'a> CodeQualityService<'a> {
                 config_fingerprint,
             ],
         )?;
+
+        // Determine which engine to use before loading any project-sized
+        // vectors. The spooled path has no total symbol/edge count ceiling.
+        let symbol_count: i64 = self.database.connection().query_row(
+            "SELECT COUNT(*) FROM symbols s JOIN files f ON f.id=s.file_id
+             WHERE s.project_id=?1 AND s.is_active=1 AND f.is_active=1",
+            [project_id], |r| r.get(0),
+        )?;
+        let edge_count: i64 = self.database.connection().query_row(
+            "SELECT COUNT(*) FROM import_references i
+             JOIN files source ON source.id=i.source_file_id
+             JOIN files target ON target.id=i.resolved_target_file_id
+             WHERE i.project_id=?1 AND i.resolution_state='resolved_local'
+               AND source.is_active=1 AND target.is_active=1",
+            [project_id], |r| r.get(0),
+        )?;
+        if to_usize(symbol_count)>MAX_SYMBOLS || to_usize(edge_count)>MAX_IMPORT_EDGES {
+            return spooled::analyze_large(
+                self.database.connection(), project_id, &run_id, started
+            ).inspect_err(|_| {
+                let _ = finish_run(
+                    self.database.connection(), &run_id,
+                    AnalysisStatus::Failed, elapsed_ms(started),
+                );
+            });
+        }
 
         let collected = match collect_observations(self.database.connection(), project_id) {
             Ok(collected) => collected,
@@ -1118,8 +1148,12 @@ fn quality_configuration_json() -> String {
         "very_deep_declaration_depth": VERY_DEEP_DECLARATION_DEPTH,
         "high_fan_out": HIGH_FAN_OUT,
         "very_high_fan_out": VERY_HIGH_FAN_OUT,
-        "max_symbols": MAX_SYMBOLS,
-        "max_import_edges": MAX_IMPORT_EDGES,
+        "project_symbol_limit": null,
+        "project_import_edge_limit": null,
+        "memory_engine_symbols_up_to": MAX_SYMBOLS,
+        "memory_engine_edges_up_to": MAX_IMPORT_EDGES,
+        "large_graph_engine": "sqlite_spooled_scc",
+
         "rule_version": RULE_VERSION,
     })
     .to_string()
