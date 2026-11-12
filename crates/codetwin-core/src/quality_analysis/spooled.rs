@@ -500,6 +500,10 @@ fn emit_cycles(
 pub(super) fn analyze_large(
     connection:&Connection,project_id:&str,run_id:&str,started:Instant
 )->Result<QualityRunSummary,QualityAnalysisError> {
+    // Force temporary adjacency, DFS state and cross-file correlation onto
+    // SQLite's temporary file store, not an unbounded in-memory temp DB.
+    // This is set before BEGIN because temp_store changes reset temp tables.
+    connection.pragma_update(None, "temp_store", "FILE")?;
     let tx=connection.unchecked_transaction()?;
     let mut totals=Totals::default();
     scan_symbols(&tx,project_id,run_id,&mut totals)?;
