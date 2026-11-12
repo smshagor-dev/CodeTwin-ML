@@ -109,7 +109,12 @@ fn autonomous_chromium_discovers_spa_routes_and_persists_redacted_events() {
         },
     )
     .unwrap();
-    assert_eq!(report.status, "completed");
+    assert_eq!(
+        report.status, "completed",
+        "reason: {:?}\ncontexts: {:#?}",
+        report.status_reason, report.contexts
+    );
+    assert!(report.status_reason.is_none());
     assert!(report.cleaned_up);
     assert!(report.pages_visited >= 2);
     for (identity, status) in [
@@ -177,6 +182,121 @@ fn autonomous_chromium_discovers_spa_routes_and_persists_redacted_events() {
         assert!(!serialized.contains(secret));
     }
     assert!(events.iter().any(|e| e.kind == "state"));
+}
+
+#[test]
+#[ignore = "Executed explicitly by the mandatory Linux/Windows Chromium CI matrix"]
+fn browser_role_differences_become_verified_authorization_coverage() {
+    // The owner has not yet declared a policy for the audit API the frontend calls.
+    let secure = lab(true, false);
+    let mut a = contract(secure.1);
+    a.authorization.retain(|p| p.path != "/api/v2/admin/audit");
+    let observed = browser::explore_identities(
+        &config(&a),
+        &runtime(),
+        &a.identities,
+        "p22-coverage",
+        Arc::new(AtomicBool::new(false)),
+        &mut |_| Ok(()),
+    )
+    .unwrap();
+    let plan = adversarial::prepare(&a, Arc::new(AtomicBool::new(false))).unwrap();
+    let cov = adversarial::coverage(&a, &plan, None, None, &observed.observations, &[]);
+    let audit = cov
+        .routes
+        .iter()
+        .find(|r| r.path == "/api/v2/admin/audit" && r.method == "GET")
+        .expect("browser-observed audit API in coverage");
+    assert!(!audit.in_contract);
+    assert!(audit.sources.iter().any(|s| s == "browser_observed"));
+    for (who, status) in [
+        ("regular", 403),
+        ("admin", 200),
+        ("anonymous", 401),
+        ("logged-out", 401),
+    ] {
+        let cell = audit.cells.iter().find(|c| c.identity_id == who).unwrap();
+        assert_eq!(cell.observed_status, Some(status), "{who}");
+        assert_eq!(cell.state, "observed_only");
+    }
+    let proposal = cov
+        .proposals
+        .iter()
+        .find(|p| p.policy.path == "/api/v2/admin/audit")
+        .expect("observed role difference proposed");
+    assert_eq!(proposal.policy.allowed_roles, vec!["admin".to_string()]);
+    assert_eq!(proposal.status, "requires_owner_confirmation");
+
+    // Owner confirms; the adopted policy is verified against vulnerable and fixed backends.
+    let adopted = adversarial::adopt_proposals(&a, std::slice::from_ref(&proposal.policy));
+    for (admin_open, expect) in [(true, "failing"), (false, "passing")] {
+        let server = lab(true, admin_open);
+        let mut c = contract(server.1);
+        c.authorization = adopted.authorization.clone();
+        let plan = adversarial::prepare(&c, Arc::new(AtomicBool::new(false))).unwrap();
+        let approval = Approval {
+            digest: plan.digest.clone(),
+            expires_ms: adversarial::now_ms() + 300_000,
+            state_changes_approved: false,
+        };
+        let report = adversarial::execute(
+            &c,
+            &plan,
+            &approval,
+            &format!("p22-coverage-{admin_open}"),
+            Arc::new(AtomicBool::new(false)),
+        )
+        .unwrap();
+        let cov =
+            adversarial::coverage(&c, &plan, Some(&report), None, &observed.observations, &[]);
+        let audit = cov
+            .routes
+            .iter()
+            .find(|r| r.path == "/api/v2/admin/audit" && r.method == "GET")
+            .unwrap();
+        let regular = audit
+            .cells
+            .iter()
+            .find(|c| c.identity_id == "regular")
+            .unwrap();
+        assert_eq!(regular.state, expect, "admin_open={admin_open}: {audit:#?}");
+        assert_eq!(regular.expected.as_deref(), Some("deny"));
+    }
+}
+
+#[test]
+#[ignore = "Executed explicitly by the mandatory Linux/Windows Chromium CI matrix"]
+fn dom_shift_during_click_never_activates_an_unapproved_element() {
+    let server = lab(false, false);
+    let mut a = contract(server.1);
+    a.scope.target_url = format!("http://127.0.0.1:{}/shift", server.1);
+    let mut events = Vec::new();
+    let report = browser::explore(
+        &config(&a),
+        &runtime(),
+        AuthContext::default(),
+        "p22-dom-shift",
+        Arc::new(AtomicBool::new(false)),
+        &mut |e| {
+            events.push((e.kind.clone(), e.data.clone()));
+            Ok(())
+        },
+    )
+    .unwrap();
+    // "Delete account" is inserted under the pointer and excluded by policy; clicking the
+    // re-resolved index would activate it and consume page budget with an unplanned state.
+    assert!(
+        !events
+            .iter()
+            .any(|(_, d)| d.to_string().contains("/shift-deleted")),
+        "{events:#?}"
+    );
+    assert!(events
+        .iter()
+        .any(|(k, d)| k == "navigation"
+            && d["url"].as_str().is_some_and(|u| u.contains("/shift?menu"))));
+    assert_eq!(report.status, "completed", "{events:#?}");
+    assert!(report.cleaned_up);
 }
 
 #[test]
@@ -331,6 +451,12 @@ fn real_browser_state_budget_reports_partial_coverage() {
     assert_eq!(report.status, "partial");
     assert!(report.cleaned_up);
     assert_eq!(report.states.len(), 1);
+    let reason = report.status_reason.as_deref().unwrap_or_default();
+    assert!(reason.contains("state budget 1/1 reached"), "{reason}");
+    assert!(report
+        .uncertainty
+        .iter()
+        .any(|u| u.starts_with("Status partial:")));
 }
 
 #[test]

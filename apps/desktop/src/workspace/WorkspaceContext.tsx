@@ -8,6 +8,7 @@ import {
   type ReactNode,
 } from "react";
 import { isTauri } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 
 import {
   chooseProjectFolder,
@@ -21,13 +22,23 @@ import type {
   AppPreferences,
   GuidedSecuritySessionRecord,
   ProjectOverview,
+  ProjectIndexProgress,
   SystemStatusEntry,
   WebsiteRecord,
   WorkspaceActivity,
   WorkspaceSummary,
 } from "./types";
 
-type Operation = { kind: "project-import" | "security" | "testing"; stage: string } | null;
+export type Operation = {
+  kind: "project-import" | "security" | "testing";
+  stage: string;
+  importStage?: ImportStage | "persisting" | "completed";
+  percent?: number | null;
+  processed?: number;
+  total?: number | null;
+  discovered?: number;
+  currentFile?: string | null;
+} | null;
 type Toast = { tone: "success" | "error" | "info"; message: string } | null;
 export type TargetMode = "local" | "web";
 
@@ -119,6 +130,41 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const [activeProjectId, setActiveProjectIdState] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [operation, setOperation] = useState<Operation>(null);
+  useEffect(() => {
+    if (!DESKTOP_BACKEND) return;
+    let disposed = false;
+    let stop: (() => void) | null = null;
+    void listen<ProjectIndexProgress>("project-index://progress", (event) => {
+      const payload = event.payload;
+      setOperation((current) => {
+        if (!current || current.kind !== "project-import") return current;
+        if (current.importStage === "security" || current.importStage === "testing") return current;
+        const stage = payload.phase === "discovering"
+          ? "Discovering eligible source files…"
+          : payload.phase === "indexing"
+            ? "Indexing source files…"
+            : payload.phase === "persisting"
+              ? "Saving persistent project index…"
+              : "Project index saved";
+        return {
+          ...current, stage, importStage: payload.phase,
+          percent: payload.percent,
+          processed: payload.files_processed,
+          discovered: payload.files_discovered,
+          total: payload.files_total,
+          currentFile: payload.current_file,
+        };
+      });
+    }).then((unlisten) => {
+      if (disposed) unlisten();
+      else stop = unlisten;
+    }).catch((error) => {
+      // Indexing still runs if the display channel is unavailable.
+      // Do not fabricate a percentage to compensate.
+      console.warn("Project index progress stream unavailable", error);
+    });
+    return () => { disposed = true; stop?.(); };
+  }, []);
   const [toast, setToastState] = useState<Toast>(null);
   // Outside the Tauri window every command fails with the same "reading 'invoke'"
   // TypeError; the preview notice explains it once instead of repeating raw errors.
@@ -185,24 +231,30 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   }, [projects]);
 
   const pickAndImportProject = useCallback(async () => {
-    setOperation({ kind: "project-import", stage: stageLabel("selecting") });
+    setOperation({ kind: "project-import", stage: stageLabel("selecting"), importStage: "selecting", percent: null });
     try {
       const path = await chooseProjectFolder();
       if (!path) return;
       const result = await importProjectPath(path, preferences, (stage) => {
-        setOperation({ kind: "project-import", stage: stageLabel(stage) });
+        setOperation({ kind: "project-import", stage: stageLabel(stage), importStage: stage, percent: null });
       });
       await refreshWorkspace();
       setActiveProjectIdState(result.index.project_id);
+      const { files_scanned, skipped_files, parse_errors } = result.index.delta;
       setToast(result.postImportErrors.length
         ? {
             tone: "error",
             message: "Project indexed, but configured post-import work did not complete: " + result.postImportErrors.join("; "),
           }
-        : {
-            tone: "success",
-            message: "Project indexed successfully: " + result.index.delta.files_scanned + " files scanned.",
-          });
+        : skipped_files > 0 || parse_errors > 0
+          ? {
+              tone: "info",
+              message: `Project added: ${files_scanned.toLocaleString()} source files considered; ${skipped_files} skipped, ${parse_errors} parse errors. Inspect Index History for incomplete coverage.`,
+            }
+          : {
+              tone: "success",
+              message: `Project indexed successfully: ${files_scanned.toLocaleString()} eligible source files considered.`,
+            });
     } catch (error) {
       setToast({ tone: "error", message: "Project import failed: " + String(error) });
     } finally {
@@ -211,7 +263,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   }, [preferences, refreshWorkspace]);
 
   const reindexProject = useCallback(async (project: ProjectOverview, fullRebuild = false) => {
-    setOperation({ kind: "project-import", stage: (fullRebuild ? "Rebuilding " : "Re-indexing ") + project.display_name + "…" });
+    setOperation({ kind: "project-import", stage: (fullRebuild ? "Rebuilding " : "Re-indexing ") + project.display_name + "…", importStage: "indexing", percent: null });
     try {
       const result = await workspaceApi.indexProject(project.root_path, fullRebuild);
       await refreshWorkspace();

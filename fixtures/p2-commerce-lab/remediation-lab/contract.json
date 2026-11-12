@@ -1,0 +1,63 @@
+{
+  "scope": {
+    "target_url": "http://127.0.0.1:9088",
+    "allowed_hostnames": ["127.0.0.1"],
+    "allowed_subdomains": [],
+    "allowed_paths": ["/"],
+    "excluded_paths": [],
+    "max_crawl_depth": 1,
+    "max_requests": 400,
+    "concurrency": 1,
+    "timeout_ms": 2000,
+    "response_limit_bytes": 65536,
+    "redirect_limit": 0,
+    "retry_limit": 0,
+    "active_testing": true,
+    "allow_non_idempotent_methods": true,
+    "allow_private_networks": true,
+    "enable_timing_probes": false,
+    "authorization_confirmed": true
+  },
+  "project_id": null,
+  "source_seeds": [],
+  "browser_seeds": [],
+  "identities": [
+    {"id": "anonymous", "role": "anonymous", "tenant": "", "synthetic": true,
+     "auth": {"cookie_header": null, "bearer_token": null, "custom_headers": []}},
+    {"id": "regular", "role": "user", "tenant": "tenant-a", "synthetic": true,
+     "auth": {"cookie_header": null, "bearer_token": "synthetic-user-secret", "custom_headers": []}},
+    {"id": "admin", "role": "admin", "tenant": "tenant-a", "synthetic": true,
+     "auth": {"cookie_header": null, "bearer_token": "synthetic-admin-secret", "custom_headers": []}}
+  ],
+  "authorization": [],
+  "workflows": [
+    {
+      "id": "cashback",
+      "owner_tenant": "tenant-a",
+      "actor_id": "regular",
+      "state_path": "/state?case={{case_id}}",
+      "state_pointer": "/phase",
+      "transitions": [
+        {"id": "pay", "from": "created", "to": "settled", "method": "POST", "path": "/pay",
+         "body": {"tenant": "{{tenant}}", "transaction_id": "{{case_id}}"},
+         "prerequisites": [], "allowed_roles": ["user", "admin"]},
+        {"id": "cashback", "from": "settled", "to": "rewarded", "method": "POST", "path": "/cashback",
+         "body": {"tenant": "{{tenant}}", "transaction_id": "{{case_id}}"},
+         "prerequisites": ["pay"], "allowed_roles": ["user", "admin"]}
+      ],
+      "invariants": [
+        {"id": "payment_before_cashback", "description": "Cashback requires a settled synthetic payment",
+         "when": {"pointer": "/credits", "operator": "gt", "value": 0},
+         "must": {"pointer": "/paid", "operator": "eq", "value": true},
+         "impact": "Synthetic wallet credited without settled payment"},
+        {"id": "reward_once", "description": "One eligible transaction may be rewarded only once",
+         "when": {"pointer": "/credits", "operator": "gt", "value": 0},
+         "must": {"pointer": "/credits", "operator": "lte", "value": 1},
+         "impact": "Duplicate synthetic cashback credit"}
+      ]
+    }
+  ],
+  "sandbox_origin": "http://127.0.0.1:9088",
+  "synthetic_data_confirmed": true,
+  "environment": "local"
+}

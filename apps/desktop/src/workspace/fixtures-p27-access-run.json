@@ -1,0 +1,3511 @@
+{
+  "created_ms": 1793773836047,
+  "error": null,
+  "findings": 0,
+  "id": "ac-fixture",
+  "plan": {
+    "cases": [
+      {
+        "action": "read",
+        "basis": [
+          "identity:alice",
+          "ownership:folder",
+          "action:read",
+          "effective:allow"
+        ],
+        "expected": "allow",
+        "id": "access-1",
+        "identity_id": "alice",
+        "kind": "policy_matrix",
+        "method": "GET",
+        "operation": "read",
+        "path": "/api/docs/{{resource}}",
+        "relation": "owner",
+        "resource": "folder"
+      },
+      {
+        "action": "read",
+        "basis": [
+          "identity:bob",
+          "no ownership, grant or membership confers it",
+          "action:read",
+          "effective:deny"
+        ],
+        "expected": "deny",
+        "id": "access-2",
+        "identity_id": "bob",
+        "kind": "policy_matrix",
+        "method": "GET",
+        "operation": "read",
+        "path": "/api/docs/{{resource}}",
+        "relation": "same_tenant_non_owner",
+        "resource": "folder"
+      },
+      {
+        "action": "read",
+        "basis": [
+          "identity:cora",
+          "no ownership, grant or membership confers it",
+          "action:read",
+          "effective:deny"
+        ],
+        "expected": "deny",
+        "id": "access-3",
+        "identity_id": "cora",
+        "kind": "policy_matrix",
+        "method": "GET",
+        "operation": "read",
+        "path": "/api/docs/{{resource}}",
+        "relation": "organization_member",
+        "resource": "folder"
+      },
+      {
+        "action": "read",
+        "basis": [
+          "identity:eve",
+          "grant:g-folder@folder",
+          "action:read",
+          "effective:allow"
+        ],
+        "expected": "allow",
+        "id": "access-4",
+        "identity_id": "eve",
+        "kind": "policy_matrix",
+        "method": "GET",
+        "operation": "read",
+        "path": "/api/docs/{{resource}}",
+        "relation": "direct_share",
+        "resource": "folder"
+      },
+      {
+        "action": "read",
+        "basis": [
+          "identity:foreign",
+          "no ownership, grant or membership confers it",
+          "action:read",
+          "effective:deny"
+        ],
+        "expected": "deny",
+        "id": "access-5",
+        "identity_id": "foreign",
+        "kind": "policy_matrix",
+        "method": "GET",
+        "operation": "read",
+        "path": "/api/docs/{{resource}}",
+        "relation": "other_tenant",
+        "resource": "folder"
+      },
+      {
+        "action": "read",
+        "basis": [
+          "identity:anon",
+          "unauthenticated",
+          "action:read",
+          "effective:deny"
+        ],
+        "expected": "deny",
+        "id": "access-6",
+        "identity_id": "anon",
+        "kind": "policy_matrix",
+        "method": "GET",
+        "operation": "read",
+        "path": "/api/docs/{{resource}}",
+        "relation": "anonymous",
+        "resource": "folder"
+      },
+      {
+        "action": "read",
+        "basis": [
+          "identity:alice",
+          "ownership:shared",
+          "action:read",
+          "effective:allow"
+        ],
+        "expected": "allow",
+        "id": "access-7",
+        "identity_id": "alice",
+        "kind": "policy_matrix",
+        "method": "GET",
+        "operation": "read",
+        "path": "/api/docs/{{resource}}",
+        "relation": "co_owner",
+        "resource": "shared"
+      },
+      {
+        "action": "read",
+        "basis": [
+          "identity:cora",
+          "membership:acme(editor)",
+          "grant:g-org@shared",
+          "action:read",
+          "effective:allow"
+        ],
+        "expected": "allow",
+        "id": "access-8",
+        "identity_id": "cora",
+        "kind": "policy_matrix",
+        "method": "GET",
+        "operation": "read",
+        "path": "/api/docs/{{resource}}",
+        "relation": "organization_share",
+        "resource": "shared"
+      },
+      {
+        "action": "read",
+        "basis": [
+          "identity:eve",
+          "grant:g-folder@folder (inherited)",
+          "action:read",
+          "effective:allow"
+        ],
+        "expected": "allow",
+        "id": "access-9",
+        "identity_id": "eve",
+        "kind": "policy_matrix",
+        "method": "GET",
+        "operation": "read",
+        "path": "/api/docs/{{resource}}",
+        "relation": "inherited_share",
+        "resource": "shared"
+      },
+      {
+        "action": "read",
+        "basis": [
+          "identity:fay",
+          "grant:g-del@shared",
+          "delegated_by:bob",
+          "action:read",
+          "effective:allow"
+        ],
+        "expected": "allow",
+        "id": "access-10",
+        "identity_id": "fay",
+        "kind": "policy_matrix",
+        "method": "GET",
+        "operation": "read",
+        "path": "/api/docs/{{resource}}",
+        "relation": "delegate",
+        "resource": "shared"
+      },
+      {
+        "action": "read",
+        "basis": [
+          "identity:foreign",
+          "no ownership, grant or membership confers it",
+          "action:read",
+          "effective:deny"
+        ],
+        "expected": "deny",
+        "id": "access-11",
+        "identity_id": "foreign",
+        "kind": "policy_matrix",
+        "method": "GET",
+        "operation": "read",
+        "path": "/api/docs/{{resource}}",
+        "relation": "other_tenant",
+        "resource": "shared"
+      },
+      {
+        "action": "read",
+        "basis": [
+          "identity:anon",
+          "unauthenticated",
+          "action:read",
+          "effective:deny"
+        ],
+        "expected": "deny",
+        "id": "access-12",
+        "identity_id": "anon",
+        "kind": "policy_matrix",
+        "method": "GET",
+        "operation": "read",
+        "path": "/api/docs/{{resource}}",
+        "relation": "anonymous",
+        "resource": "shared"
+      },
+      {
+        "action": "read",
+        "basis": [
+          "identity:alice",
+          "ownership:secret",
+          "action:read",
+          "effective:allow"
+        ],
+        "expected": "allow",
+        "id": "access-13",
+        "identity_id": "alice",
+        "kind": "policy_matrix",
+        "method": "GET",
+        "operation": "read",
+        "path": "/api/docs/{{resource}}",
+        "relation": "owner",
+        "resource": "secret"
+      },
+      {
+        "action": "read",
+        "basis": [
+          "identity:bob",
+          "no ownership, grant or membership confers it",
+          "action:read",
+          "effective:deny"
+        ],
+        "expected": "deny",
+        "id": "access-14",
+        "identity_id": "bob",
+        "kind": "policy_matrix",
+        "method": "GET",
+        "operation": "read",
+        "path": "/api/docs/{{resource}}",
+        "relation": "same_tenant_non_owner",
+        "resource": "secret"
+      },
+      {
+        "action": "read",
+        "basis": [
+          "identity:cora",
+          "no ownership, grant or membership confers it",
+          "action:read",
+          "effective:deny"
+        ],
+        "expected": "deny",
+        "id": "access-15",
+        "identity_id": "cora",
+        "kind": "policy_matrix",
+        "method": "GET",
+        "operation": "read",
+        "path": "/api/docs/{{resource}}",
+        "relation": "organization_member",
+        "resource": "secret"
+      },
+      {
+        "action": "read",
+        "basis": [
+          "identity:dan",
+          "no ownership, grant or membership confers it",
+          "action:read",
+          "effective:deny"
+        ],
+        "expected": "deny",
+        "id": "access-16",
+        "identity_id": "dan",
+        "kind": "policy_matrix",
+        "method": "GET",
+        "operation": "read",
+        "path": "/api/docs/{{resource}}",
+        "reason": "grant g-old expired",
+        "relation": "expired_grant",
+        "resource": "secret"
+      },
+      {
+        "action": "read",
+        "basis": [
+          "identity:eve",
+          "deny:no-secret",
+          "action:read",
+          "effective:deny"
+        ],
+        "expected": "deny",
+        "id": "access-17",
+        "identity_id": "eve",
+        "kind": "policy_matrix",
+        "method": "GET",
+        "operation": "read",
+        "path": "/api/docs/{{resource}}",
+        "relation": "explicit_deny",
+        "resource": "secret"
+      },
+      {
+        "action": "read",
+        "basis": [
+          "identity:foreign",
+          "no ownership, grant or membership confers it",
+          "action:read",
+          "effective:deny"
+        ],
+        "expected": "deny",
+        "id": "access-18",
+        "identity_id": "foreign",
+        "kind": "policy_matrix",
+        "method": "GET",
+        "operation": "read",
+        "path": "/api/docs/{{resource}}",
+        "relation": "other_tenant",
+        "resource": "secret"
+      },
+      {
+        "action": "read",
+        "basis": [
+          "identity:anon",
+          "unauthenticated",
+          "action:read",
+          "effective:deny"
+        ],
+        "expected": "deny",
+        "id": "access-19",
+        "identity_id": "anon",
+        "kind": "policy_matrix",
+        "method": "GET",
+        "operation": "read",
+        "path": "/api/docs/{{resource}}",
+        "relation": "anonymous",
+        "resource": "secret"
+      },
+      {
+        "action": "read",
+        "basis": [
+          "identity:alice",
+          "ownership:team",
+          "action:read",
+          "effective:allow"
+        ],
+        "expected": "allow",
+        "id": "access-20",
+        "identity_id": "alice",
+        "kind": "policy_matrix",
+        "method": "GET",
+        "operation": "read",
+        "path": "/api/docs/{{resource}}",
+        "relation": "owner",
+        "resource": "team"
+      },
+      {
+        "action": "read",
+        "basis": [
+          "identity:bob",
+          "no ownership, grant or membership confers it",
+          "action:read",
+          "effective:deny"
+        ],
+        "expected": "deny",
+        "id": "access-21",
+        "identity_id": "bob",
+        "kind": "policy_matrix",
+        "method": "GET",
+        "operation": "read",
+        "path": "/api/docs/{{resource}}",
+        "relation": "same_tenant_non_owner",
+        "resource": "team"
+      },
+      {
+        "action": "read",
+        "basis": [
+          "identity:cora",
+          "membership:acme(editor)",
+          "role:editor",
+          "visibility:organization",
+          "action:read",
+          "effective:allow"
+        ],
+        "expected": "allow",
+        "id": "access-22",
+        "identity_id": "cora",
+        "kind": "policy_matrix",
+        "method": "GET",
+        "operation": "read",
+        "path": "/api/docs/{{resource}}",
+        "relation": "organization_member",
+        "resource": "team"
+      },
+      {
+        "action": "read",
+        "basis": [
+          "identity:foreign",
+          "no ownership, grant or membership confers it",
+          "action:read",
+          "effective:deny"
+        ],
+        "expected": "deny",
+        "id": "access-23",
+        "identity_id": "foreign",
+        "kind": "policy_matrix",
+        "method": "GET",
+        "operation": "read",
+        "path": "/api/docs/{{resource}}",
+        "relation": "other_tenant",
+        "resource": "team"
+      },
+      {
+        "action": "read",
+        "basis": [
+          "identity:anon",
+          "unauthenticated",
+          "action:read",
+          "effective:deny"
+        ],
+        "expected": "deny",
+        "id": "access-24",
+        "identity_id": "anon",
+        "kind": "policy_matrix",
+        "method": "GET",
+        "operation": "read",
+        "path": "/api/docs/{{resource}}",
+        "relation": "anonymous",
+        "resource": "team"
+      },
+      {
+        "action": "update",
+        "basis": [
+          "identity:alice",
+          "ownership:folder",
+          "action:update",
+          "effective:allow"
+        ],
+        "expected": "allow",
+        "id": "access-25",
+        "identity_id": "alice",
+        "kind": "policy_matrix",
+        "method": "PATCH",
+        "operation": "update",
+        "path": "/api/docs/{{resource}}",
+        "relation": "owner",
+        "resource": "folder"
+      },
+      {
+        "action": "update",
+        "basis": [
+          "identity:bob",
+          "no ownership, grant or membership confers it",
+          "action:update",
+          "effective:deny"
+        ],
+        "expected": "deny",
+        "id": "access-26",
+        "identity_id": "bob",
+        "kind": "policy_matrix",
+        "method": "PATCH",
+        "operation": "update",
+        "path": "/api/docs/{{resource}}",
+        "relation": "same_tenant_non_owner",
+        "resource": "folder"
+      },
+      {
+        "action": "update",
+        "basis": [
+          "identity:cora",
+          "no ownership, grant or membership confers it",
+          "action:update",
+          "effective:deny"
+        ],
+        "expected": "deny",
+        "id": "access-27",
+        "identity_id": "cora",
+        "kind": "policy_matrix",
+        "method": "PATCH",
+        "operation": "update",
+        "path": "/api/docs/{{resource}}",
+        "relation": "organization_member",
+        "resource": "folder"
+      },
+      {
+        "action": "update",
+        "basis": [
+          "identity:foreign",
+          "no ownership, grant or membership confers it",
+          "action:update",
+          "effective:deny"
+        ],
+        "expected": "deny",
+        "id": "access-28",
+        "identity_id": "foreign",
+        "kind": "policy_matrix",
+        "method": "PATCH",
+        "operation": "update",
+        "path": "/api/docs/{{resource}}",
+        "relation": "other_tenant",
+        "resource": "folder"
+      },
+      {
+        "action": "update",
+        "basis": [
+          "identity:anon",
+          "unauthenticated",
+          "action:update",
+          "effective:deny"
+        ],
+        "expected": "deny",
+        "id": "access-29",
+        "identity_id": "anon",
+        "kind": "policy_matrix",
+        "method": "PATCH",
+        "operation": "update",
+        "path": "/api/docs/{{resource}}",
+        "relation": "anonymous",
+        "resource": "folder"
+      },
+      {
+        "action": "update",
+        "basis": [
+          "identity:alice",
+          "ownership:shared",
+          "action:update",
+          "effective:allow"
+        ],
+        "expected": "allow",
+        "id": "access-30",
+        "identity_id": "alice",
+        "kind": "policy_matrix",
+        "method": "PATCH",
+        "operation": "update",
+        "path": "/api/docs/{{resource}}",
+        "relation": "co_owner",
+        "resource": "shared"
+      },
+      {
+        "action": "update",
+        "basis": [
+          "identity:cora",
+          "membership:acme(editor)",
+          "grant:g-org@shared",
+          "action:update",
+          "effective:allow"
+        ],
+        "expected": "allow",
+        "id": "access-31",
+        "identity_id": "cora",
+        "kind": "policy_matrix",
+        "method": "PATCH",
+        "operation": "update",
+        "path": "/api/docs/{{resource}}",
+        "relation": "organization_share",
+        "resource": "shared"
+      },
+      {
+        "action": "update",
+        "basis": [
+          "identity:dan",
+          "no ownership, grant or membership confers it",
+          "action:update",
+          "effective:deny"
+        ],
+        "expected": "deny",
+        "id": "access-32",
+        "identity_id": "dan",
+        "kind": "policy_matrix",
+        "method": "PATCH",
+        "operation": "update",
+        "path": "/api/docs/{{resource}}",
+        "reason": "role viewer lacks update on organization grants",
+        "relation": "organization_member",
+        "resource": "shared"
+      },
+      {
+        "action": "update",
+        "basis": [
+          "identity:eve",
+          "no ownership, grant or membership confers it",
+          "action:update",
+          "effective:deny"
+        ],
+        "expected": "deny",
+        "id": "access-33",
+        "identity_id": "eve",
+        "kind": "policy_matrix",
+        "method": "PATCH",
+        "operation": "update",
+        "path": "/api/docs/{{resource}}",
+        "relation": "same_tenant_non_owner",
+        "resource": "shared"
+      },
+      {
+        "action": "update",
+        "basis": [
+          "identity:fay",
+          "grant:g-del@shared",
+          "delegated_by:bob",
+          "action:update",
+          "effective:allow"
+        ],
+        "expected": "allow",
+        "id": "access-34",
+        "identity_id": "fay",
+        "kind": "policy_matrix",
+        "method": "PATCH",
+        "operation": "update",
+        "path": "/api/docs/{{resource}}",
+        "relation": "delegate",
+        "resource": "shared"
+      },
+      {
+        "action": "update",
+        "basis": [
+          "identity:foreign",
+          "no ownership, grant or membership confers it",
+          "action:update",
+          "effective:deny"
+        ],
+        "expected": "deny",
+        "id": "access-35",
+        "identity_id": "foreign",
+        "kind": "policy_matrix",
+        "method": "PATCH",
+        "operation": "update",
+        "path": "/api/docs/{{resource}}",
+        "relation": "other_tenant",
+        "resource": "shared"
+      },
+      {
+        "action": "update",
+        "basis": [
+          "identity:anon",
+          "unauthenticated",
+          "action:update",
+          "effective:deny"
+        ],
+        "expected": "deny",
+        "id": "access-36",
+        "identity_id": "anon",
+        "kind": "policy_matrix",
+        "method": "PATCH",
+        "operation": "update",
+        "path": "/api/docs/{{resource}}",
+        "relation": "anonymous",
+        "resource": "shared"
+      },
+      {
+        "action": "update",
+        "basis": [
+          "identity:alice",
+          "ownership:secret",
+          "action:update",
+          "effective:allow"
+        ],
+        "expected": "allow",
+        "id": "access-37",
+        "identity_id": "alice",
+        "kind": "policy_matrix",
+        "method": "PATCH",
+        "operation": "update",
+        "path": "/api/docs/{{resource}}",
+        "relation": "owner",
+        "resource": "secret"
+      },
+      {
+        "action": "update",
+        "basis": [
+          "identity:bob",
+          "no ownership, grant or membership confers it",
+          "action:update",
+          "effective:deny"
+        ],
+        "expected": "deny",
+        "id": "access-38",
+        "identity_id": "bob",
+        "kind": "policy_matrix",
+        "method": "PATCH",
+        "operation": "update",
+        "path": "/api/docs/{{resource}}",
+        "relation": "same_tenant_non_owner",
+        "resource": "secret"
+      },
+      {
+        "action": "update",
+        "basis": [
+          "identity:cora",
+          "no ownership, grant or membership confers it",
+          "action:update",
+          "effective:deny"
+        ],
+        "expected": "deny",
+        "id": "access-39",
+        "identity_id": "cora",
+        "kind": "policy_matrix",
+        "method": "PATCH",
+        "operation": "update",
+        "path": "/api/docs/{{resource}}",
+        "relation": "organization_member",
+        "resource": "secret"
+      },
+      {
+        "action": "update",
+        "basis": [
+          "identity:foreign",
+          "no ownership, grant or membership confers it",
+          "action:update",
+          "effective:deny"
+        ],
+        "expected": "deny",
+        "id": "access-40",
+        "identity_id": "foreign",
+        "kind": "policy_matrix",
+        "method": "PATCH",
+        "operation": "update",
+        "path": "/api/docs/{{resource}}",
+        "relation": "other_tenant",
+        "resource": "secret"
+      },
+      {
+        "action": "update",
+        "basis": [
+          "identity:anon",
+          "unauthenticated",
+          "action:update",
+          "effective:deny"
+        ],
+        "expected": "deny",
+        "id": "access-41",
+        "identity_id": "anon",
+        "kind": "policy_matrix",
+        "method": "PATCH",
+        "operation": "update",
+        "path": "/api/docs/{{resource}}",
+        "relation": "anonymous",
+        "resource": "secret"
+      },
+      {
+        "action": "update",
+        "basis": [
+          "identity:alice",
+          "ownership:team",
+          "action:update",
+          "effective:allow"
+        ],
+        "expected": "allow",
+        "id": "access-42",
+        "identity_id": "alice",
+        "kind": "policy_matrix",
+        "method": "PATCH",
+        "operation": "update",
+        "path": "/api/docs/{{resource}}",
+        "relation": "owner",
+        "resource": "team"
+      },
+      {
+        "action": "update",
+        "basis": [
+          "identity:bob",
+          "no ownership, grant or membership confers it",
+          "action:update",
+          "effective:deny"
+        ],
+        "expected": "deny",
+        "id": "access-43",
+        "identity_id": "bob",
+        "kind": "policy_matrix",
+        "method": "PATCH",
+        "operation": "update",
+        "path": "/api/docs/{{resource}}",
+        "relation": "same_tenant_non_owner",
+        "resource": "team"
+      },
+      {
+        "action": "update",
+        "basis": [
+          "identity:cora",
+          "membership:acme(editor)",
+          "role:editor",
+          "visibility:organization",
+          "action:update",
+          "effective:allow"
+        ],
+        "expected": "allow",
+        "id": "access-44",
+        "identity_id": "cora",
+        "kind": "policy_matrix",
+        "method": "PATCH",
+        "operation": "update",
+        "path": "/api/docs/{{resource}}",
+        "relation": "organization_member",
+        "resource": "team"
+      },
+      {
+        "action": "update",
+        "basis": [
+          "identity:dan",
+          "no ownership, grant or membership confers it",
+          "action:update",
+          "effective:deny"
+        ],
+        "expected": "deny",
+        "id": "access-45",
+        "identity_id": "dan",
+        "kind": "policy_matrix",
+        "method": "PATCH",
+        "operation": "update",
+        "path": "/api/docs/{{resource}}",
+        "reason": "organization role viewer confers no update",
+        "relation": "organization_member",
+        "resource": "team"
+      },
+      {
+        "action": "update",
+        "basis": [
+          "identity:foreign",
+          "no ownership, grant or membership confers it",
+          "action:update",
+          "effective:deny"
+        ],
+        "expected": "deny",
+        "id": "access-46",
+        "identity_id": "foreign",
+        "kind": "policy_matrix",
+        "method": "PATCH",
+        "operation": "update",
+        "path": "/api/docs/{{resource}}",
+        "relation": "other_tenant",
+        "resource": "team"
+      },
+      {
+        "action": "update",
+        "basis": [
+          "identity:anon",
+          "unauthenticated",
+          "action:update",
+          "effective:deny"
+        ],
+        "expected": "deny",
+        "id": "access-47",
+        "identity_id": "anon",
+        "kind": "policy_matrix",
+        "method": "PATCH",
+        "operation": "update",
+        "path": "/api/docs/{{resource}}",
+        "relation": "anonymous",
+        "resource": "team"
+      }
+    ],
+    "digest": "0b85b1f3a1767e7c0c3e9ebab4dde2cc3a924186b95afaabff8caea9de3d9a46",
+    "evaluated_ms": 1793773800787,
+    "graph": {
+      "edges": [
+        {
+          "from": "identity:cora",
+          "kind": "member_of",
+          "to": "membership:cora@acme"
+        },
+        {
+          "from": "membership:cora@acme",
+          "kind": "membership_in",
+          "to": "organization:acme"
+        },
+        {
+          "from": "membership:cora@acme",
+          "kind": "has_role",
+          "to": "role:acme/editor"
+        },
+        {
+          "from": "identity:dan",
+          "kind": "member_of",
+          "to": "membership:dan@acme"
+        },
+        {
+          "from": "membership:dan@acme",
+          "kind": "membership_in",
+          "to": "organization:acme"
+        },
+        {
+          "from": "membership:dan@acme",
+          "kind": "has_role",
+          "to": "role:acme/viewer"
+        },
+        {
+          "from": "identity:alice",
+          "kind": "owns",
+          "to": "resource:folder"
+        },
+        {
+          "from": "organization:acme",
+          "kind": "organization_resource",
+          "to": "resource:folder"
+        },
+        {
+          "from": "identity:alice",
+          "kind": "owns",
+          "to": "resource:shared"
+        },
+        {
+          "from": "identity:bob",
+          "kind": "owns",
+          "to": "resource:shared"
+        },
+        {
+          "from": "resource:folder",
+          "kind": "parent_of",
+          "to": "resource:shared"
+        },
+        {
+          "from": "organization:acme",
+          "kind": "organization_resource",
+          "to": "resource:shared"
+        },
+        {
+          "from": "identity:alice",
+          "kind": "owns",
+          "to": "resource:secret"
+        },
+        {
+          "from": "resource:folder",
+          "kind": "parent_of",
+          "to": "resource:secret"
+        },
+        {
+          "from": "organization:acme",
+          "kind": "organization_resource",
+          "to": "resource:secret"
+        },
+        {
+          "from": "identity:alice",
+          "kind": "owns",
+          "to": "resource:team"
+        },
+        {
+          "from": "organization:acme",
+          "kind": "organization_resource",
+          "to": "resource:team"
+        },
+        {
+          "from": "identity:eve",
+          "kind": "shared_with",
+          "to": "grant:g-folder"
+        },
+        {
+          "from": "grant:g-folder",
+          "kind": "grants_inherited",
+          "to": "resource:folder"
+        },
+        {
+          "from": "organization:acme",
+          "kind": "shared_with",
+          "to": "grant:g-org"
+        },
+        {
+          "from": "grant:g-org",
+          "kind": "grants",
+          "to": "resource:shared"
+        },
+        {
+          "from": "identity:dan",
+          "kind": "shared_with",
+          "to": "grant:g-old"
+        },
+        {
+          "from": "grant:g-old",
+          "kind": "grants",
+          "to": "resource:secret"
+        },
+        {
+          "from": "identity:fay",
+          "kind": "shared_with",
+          "to": "grant:g-del"
+        },
+        {
+          "from": "grant:g-del",
+          "kind": "grants",
+          "to": "resource:shared"
+        },
+        {
+          "from": "identity:bob",
+          "kind": "delegates",
+          "to": "grant:g-del"
+        },
+        {
+          "from": "identity:fay",
+          "kind": "shared_with",
+          "to": "grant:g-over"
+        },
+        {
+          "from": "grant:g-over",
+          "kind": "grants",
+          "to": "resource:secret"
+        },
+        {
+          "from": "identity:eve",
+          "kind": "delegates",
+          "to": "grant:g-over"
+        },
+        {
+          "from": "identity:eve",
+          "kind": "denied",
+          "to": "deny:no-secret"
+        },
+        {
+          "from": "deny:no-secret",
+          "kind": "denies",
+          "to": "resource:secret"
+        },
+        {
+          "from": "resource:folder",
+          "kind": "action",
+          "to": "action:folder#read"
+        },
+        {
+          "from": "identity:alice",
+          "kind": "effective_allow",
+          "to": "action:folder#read"
+        },
+        {
+          "from": "identity:eve",
+          "kind": "effective_allow",
+          "to": "action:folder#read"
+        },
+        {
+          "from": "resource:folder",
+          "kind": "action",
+          "to": "action:folder#update"
+        },
+        {
+          "from": "identity:alice",
+          "kind": "effective_allow",
+          "to": "action:folder#update"
+        },
+        {
+          "from": "resource:shared",
+          "kind": "action",
+          "to": "action:shared#read"
+        },
+        {
+          "from": "identity:alice",
+          "kind": "effective_allow",
+          "to": "action:shared#read"
+        },
+        {
+          "from": "identity:bob",
+          "kind": "effective_allow",
+          "to": "action:shared#read"
+        },
+        {
+          "from": "identity:cora",
+          "kind": "effective_allow",
+          "to": "action:shared#read"
+        },
+        {
+          "from": "identity:dan",
+          "kind": "effective_allow",
+          "to": "action:shared#read"
+        },
+        {
+          "from": "identity:eve",
+          "kind": "effective_allow",
+          "to": "action:shared#read"
+        },
+        {
+          "from": "identity:fay",
+          "kind": "effective_allow",
+          "to": "action:shared#read"
+        },
+        {
+          "from": "resource:shared",
+          "kind": "action",
+          "to": "action:shared#update"
+        },
+        {
+          "from": "identity:alice",
+          "kind": "effective_allow",
+          "to": "action:shared#update"
+        },
+        {
+          "from": "identity:bob",
+          "kind": "effective_allow",
+          "to": "action:shared#update"
+        },
+        {
+          "from": "identity:cora",
+          "kind": "effective_allow",
+          "to": "action:shared#update"
+        },
+        {
+          "from": "identity:fay",
+          "kind": "effective_allow",
+          "to": "action:shared#update"
+        },
+        {
+          "from": "resource:secret",
+          "kind": "action",
+          "to": "action:secret#read"
+        },
+        {
+          "from": "identity:alice",
+          "kind": "effective_allow",
+          "to": "action:secret#read"
+        },
+        {
+          "from": "resource:secret",
+          "kind": "action",
+          "to": "action:secret#update"
+        },
+        {
+          "from": "identity:alice",
+          "kind": "effective_allow",
+          "to": "action:secret#update"
+        },
+        {
+          "from": "resource:team",
+          "kind": "action",
+          "to": "action:team#read"
+        },
+        {
+          "from": "identity:alice",
+          "kind": "effective_allow",
+          "to": "action:team#read"
+        },
+        {
+          "from": "identity:cora",
+          "kind": "effective_allow",
+          "to": "action:team#read"
+        },
+        {
+          "from": "identity:dan",
+          "kind": "effective_allow",
+          "to": "action:team#read"
+        },
+        {
+          "from": "resource:team",
+          "kind": "action",
+          "to": "action:team#update"
+        },
+        {
+          "from": "identity:alice",
+          "kind": "effective_allow",
+          "to": "action:team#update"
+        },
+        {
+          "from": "identity:cora",
+          "kind": "effective_allow",
+          "to": "action:team#update"
+        }
+      ],
+      "nodes": [
+        {
+          "id": "identity:alice",
+          "kind": "identity",
+          "label": "alice (user, t1)"
+        },
+        {
+          "id": "identity:bob",
+          "kind": "identity",
+          "label": "bob (user, t1)"
+        },
+        {
+          "id": "identity:cora",
+          "kind": "identity",
+          "label": "cora (user, t1)"
+        },
+        {
+          "id": "identity:dan",
+          "kind": "identity",
+          "label": "dan (user, t1)"
+        },
+        {
+          "id": "identity:eve",
+          "kind": "identity",
+          "label": "eve (user, t1)"
+        },
+        {
+          "id": "identity:fay",
+          "kind": "identity",
+          "label": "fay (user, t1)"
+        },
+        {
+          "id": "identity:foreign",
+          "kind": "identity",
+          "label": "foreign (user, t2)"
+        },
+        {
+          "id": "identity:anon",
+          "kind": "identity",
+          "label": "anon (anonymous, t1)"
+        },
+        {
+          "id": "organization:acme",
+          "kind": "organization",
+          "label": "acme (t1)"
+        },
+        {
+          "id": "membership:cora@acme",
+          "kind": "membership",
+          "label": "cora in acme"
+        },
+        {
+          "id": "role:acme/editor",
+          "kind": "role",
+          "label": "editor"
+        },
+        {
+          "id": "membership:dan@acme",
+          "kind": "membership",
+          "label": "dan in acme"
+        },
+        {
+          "id": "role:acme/viewer",
+          "kind": "role",
+          "label": "viewer"
+        },
+        {
+          "id": "resource:folder",
+          "kind": "resource",
+          "label": "doc folder (private)"
+        },
+        {
+          "id": "resource:shared",
+          "kind": "resource",
+          "label": "doc shared (private)"
+        },
+        {
+          "id": "resource:secret",
+          "kind": "resource",
+          "label": "doc secret (private)"
+        },
+        {
+          "id": "resource:team",
+          "kind": "resource",
+          "label": "doc team (organization)"
+        },
+        {
+          "id": "grant:g-folder",
+          "kind": "grant",
+          "label": "identity:eve → read"
+        },
+        {
+          "id": "grant:g-org",
+          "kind": "grant",
+          "label": "organization:acme → read,update"
+        },
+        {
+          "id": "grant:g-old",
+          "kind": "grant",
+          "label": "identity:dan → read"
+        },
+        {
+          "id": "grant:g-del",
+          "kind": "grant",
+          "label": "identity:fay → read,update"
+        },
+        {
+          "id": "grant:g-over",
+          "kind": "grant",
+          "label": "identity:fay → read"
+        },
+        {
+          "id": "deny:no-secret",
+          "kind": "deny",
+          "label": "identity:eve ✕ read"
+        },
+        {
+          "id": "action:folder#read",
+          "kind": "action",
+          "label": "read on folder"
+        },
+        {
+          "id": "action:folder#update",
+          "kind": "action",
+          "label": "update on folder"
+        },
+        {
+          "id": "action:shared#read",
+          "kind": "action",
+          "label": "read on shared"
+        },
+        {
+          "id": "action:shared#update",
+          "kind": "action",
+          "label": "update on shared"
+        },
+        {
+          "id": "action:secret#read",
+          "kind": "action",
+          "label": "read on secret"
+        },
+        {
+          "id": "action:secret#update",
+          "kind": "action",
+          "label": "update on secret"
+        },
+        {
+          "id": "action:team#read",
+          "kind": "action",
+          "label": "read on team"
+        },
+        {
+          "id": "action:team#update",
+          "kind": "action",
+          "label": "update on team"
+        }
+      ]
+    },
+    "lifecycle": [
+      {
+        "change": "revoke-eve",
+        "effect": "revocation",
+        "id": "lifecycle-1",
+        "probes": [
+          {
+            "after": "deny",
+            "after_relation": "same_tenant_non_owner",
+            "before": "allow",
+            "before_relation": "direct_share",
+            "identity_id": "eve",
+            "operation": "read",
+            "resource": "folder"
+          },
+          {
+            "after": "deny",
+            "after_relation": "same_tenant_non_owner",
+            "before": "allow",
+            "before_relation": "inherited_share",
+            "identity_id": "eve",
+            "operation": "read",
+            "resource": "shared"
+          }
+        ]
+      },
+      {
+        "change": "give-team",
+        "effect": "ownership_transfer",
+        "id": "lifecycle-2",
+        "probes": [
+          {
+            "after": "deny",
+            "after_relation": "same_tenant_non_owner",
+            "before": "allow",
+            "before_relation": "owner",
+            "identity_id": "alice",
+            "operation": "read",
+            "resource": "team"
+          },
+          {
+            "after": "allow",
+            "after_relation": "owner",
+            "before": "deny",
+            "before_relation": "same_tenant_non_owner",
+            "identity_id": "bob",
+            "operation": "read",
+            "resource": "team"
+          }
+        ]
+      },
+      {
+        "change": "remove-dan",
+        "effect": "membership_removal",
+        "id": "lifecycle-3",
+        "probes": [
+          {
+            "after": "deny",
+            "after_relation": "same_tenant_non_owner",
+            "before": "allow",
+            "before_relation": "organization_share",
+            "identity_id": "dan",
+            "operation": "read",
+            "resource": "shared"
+          },
+          {
+            "after": "deny",
+            "after_relation": "same_tenant_non_owner",
+            "before": "allow",
+            "before_relation": "organization_member",
+            "identity_id": "dan",
+            "operation": "read",
+            "resource": "team"
+          }
+        ]
+      }
+    ],
+    "permissions": [
+      {
+        "action": "read",
+        "basis": [
+          "identity:alice",
+          "ownership:folder",
+          "action:read",
+          "effective:allow"
+        ],
+        "decision": "allow",
+        "identity": "alice",
+        "relation": "owner",
+        "resource": "folder"
+      },
+      {
+        "action": "read",
+        "basis": [
+          "identity:bob",
+          "no ownership, grant or membership confers it",
+          "action:read",
+          "effective:deny"
+        ],
+        "decision": "deny",
+        "identity": "bob",
+        "relation": "same_tenant_non_owner",
+        "resource": "folder"
+      },
+      {
+        "action": "read",
+        "basis": [
+          "identity:cora",
+          "no ownership, grant or membership confers it",
+          "action:read",
+          "effective:deny"
+        ],
+        "decision": "deny",
+        "identity": "cora",
+        "relation": "organization_member",
+        "resource": "folder"
+      },
+      {
+        "action": "read",
+        "basis": [
+          "identity:dan",
+          "no ownership, grant or membership confers it",
+          "action:read",
+          "effective:deny"
+        ],
+        "decision": "deny",
+        "identity": "dan",
+        "relation": "organization_member",
+        "resource": "folder"
+      },
+      {
+        "action": "read",
+        "basis": [
+          "identity:eve",
+          "grant:g-folder@folder",
+          "action:read",
+          "effective:allow"
+        ],
+        "decision": "allow",
+        "identity": "eve",
+        "relation": "direct_share",
+        "resource": "folder"
+      },
+      {
+        "action": "read",
+        "basis": [
+          "identity:fay",
+          "no ownership, grant or membership confers it",
+          "action:read",
+          "effective:deny"
+        ],
+        "decision": "deny",
+        "identity": "fay",
+        "relation": "same_tenant_non_owner",
+        "resource": "folder"
+      },
+      {
+        "action": "read",
+        "basis": [
+          "identity:foreign",
+          "no ownership, grant or membership confers it",
+          "action:read",
+          "effective:deny"
+        ],
+        "decision": "deny",
+        "identity": "foreign",
+        "relation": "other_tenant",
+        "resource": "folder"
+      },
+      {
+        "action": "read",
+        "basis": [
+          "identity:anon",
+          "unauthenticated",
+          "action:read",
+          "effective:deny"
+        ],
+        "decision": "deny",
+        "identity": "anon",
+        "relation": "anonymous",
+        "resource": "folder"
+      },
+      {
+        "action": "update",
+        "basis": [
+          "identity:alice",
+          "ownership:folder",
+          "action:update",
+          "effective:allow"
+        ],
+        "decision": "allow",
+        "identity": "alice",
+        "relation": "owner",
+        "resource": "folder"
+      },
+      {
+        "action": "update",
+        "basis": [
+          "identity:bob",
+          "no ownership, grant or membership confers it",
+          "action:update",
+          "effective:deny"
+        ],
+        "decision": "deny",
+        "identity": "bob",
+        "relation": "same_tenant_non_owner",
+        "resource": "folder"
+      },
+      {
+        "action": "update",
+        "basis": [
+          "identity:cora",
+          "no ownership, grant or membership confers it",
+          "action:update",
+          "effective:deny"
+        ],
+        "decision": "deny",
+        "identity": "cora",
+        "relation": "organization_member",
+        "resource": "folder"
+      },
+      {
+        "action": "update",
+        "basis": [
+          "identity:dan",
+          "no ownership, grant or membership confers it",
+          "action:update",
+          "effective:deny"
+        ],
+        "decision": "deny",
+        "identity": "dan",
+        "relation": "organization_member",
+        "resource": "folder"
+      },
+      {
+        "action": "update",
+        "basis": [
+          "identity:eve",
+          "no ownership, grant or membership confers it",
+          "action:update",
+          "effective:deny"
+        ],
+        "decision": "deny",
+        "identity": "eve",
+        "relation": "same_tenant_non_owner",
+        "resource": "folder"
+      },
+      {
+        "action": "update",
+        "basis": [
+          "identity:fay",
+          "no ownership, grant or membership confers it",
+          "action:update",
+          "effective:deny"
+        ],
+        "decision": "deny",
+        "identity": "fay",
+        "relation": "same_tenant_non_owner",
+        "resource": "folder"
+      },
+      {
+        "action": "update",
+        "basis": [
+          "identity:foreign",
+          "no ownership, grant or membership confers it",
+          "action:update",
+          "effective:deny"
+        ],
+        "decision": "deny",
+        "identity": "foreign",
+        "relation": "other_tenant",
+        "resource": "folder"
+      },
+      {
+        "action": "update",
+        "basis": [
+          "identity:anon",
+          "unauthenticated",
+          "action:update",
+          "effective:deny"
+        ],
+        "decision": "deny",
+        "identity": "anon",
+        "relation": "anonymous",
+        "resource": "folder"
+      },
+      {
+        "action": "read",
+        "basis": [
+          "identity:alice",
+          "ownership:shared",
+          "action:read",
+          "effective:allow"
+        ],
+        "decision": "allow",
+        "identity": "alice",
+        "relation": "co_owner",
+        "resource": "shared"
+      },
+      {
+        "action": "read",
+        "basis": [
+          "identity:bob",
+          "ownership:shared",
+          "action:read",
+          "effective:allow"
+        ],
+        "decision": "allow",
+        "identity": "bob",
+        "relation": "co_owner",
+        "resource": "shared"
+      },
+      {
+        "action": "read",
+        "basis": [
+          "identity:cora",
+          "membership:acme(editor)",
+          "grant:g-org@shared",
+          "action:read",
+          "effective:allow"
+        ],
+        "decision": "allow",
+        "identity": "cora",
+        "relation": "organization_share",
+        "resource": "shared"
+      },
+      {
+        "action": "read",
+        "basis": [
+          "identity:dan",
+          "membership:acme(viewer)",
+          "grant:g-org@shared",
+          "action:read",
+          "effective:allow"
+        ],
+        "decision": "allow",
+        "identity": "dan",
+        "relation": "organization_share",
+        "resource": "shared"
+      },
+      {
+        "action": "read",
+        "basis": [
+          "identity:eve",
+          "grant:g-folder@folder (inherited)",
+          "action:read",
+          "effective:allow"
+        ],
+        "decision": "allow",
+        "identity": "eve",
+        "relation": "inherited_share",
+        "resource": "shared"
+      },
+      {
+        "action": "read",
+        "basis": [
+          "identity:fay",
+          "grant:g-del@shared",
+          "delegated_by:bob",
+          "action:read",
+          "effective:allow"
+        ],
+        "decision": "allow",
+        "identity": "fay",
+        "relation": "delegate",
+        "resource": "shared"
+      },
+      {
+        "action": "read",
+        "basis": [
+          "identity:foreign",
+          "no ownership, grant or membership confers it",
+          "action:read",
+          "effective:deny"
+        ],
+        "decision": "deny",
+        "identity": "foreign",
+        "relation": "other_tenant",
+        "resource": "shared"
+      },
+      {
+        "action": "read",
+        "basis": [
+          "identity:anon",
+          "unauthenticated",
+          "action:read",
+          "effective:deny"
+        ],
+        "decision": "deny",
+        "identity": "anon",
+        "relation": "anonymous",
+        "resource": "shared"
+      },
+      {
+        "action": "update",
+        "basis": [
+          "identity:alice",
+          "ownership:shared",
+          "action:update",
+          "effective:allow"
+        ],
+        "decision": "allow",
+        "identity": "alice",
+        "relation": "co_owner",
+        "resource": "shared"
+      },
+      {
+        "action": "update",
+        "basis": [
+          "identity:bob",
+          "ownership:shared",
+          "action:update",
+          "effective:allow"
+        ],
+        "decision": "allow",
+        "identity": "bob",
+        "relation": "co_owner",
+        "resource": "shared"
+      },
+      {
+        "action": "update",
+        "basis": [
+          "identity:cora",
+          "membership:acme(editor)",
+          "grant:g-org@shared",
+          "action:update",
+          "effective:allow"
+        ],
+        "decision": "allow",
+        "identity": "cora",
+        "relation": "organization_share",
+        "resource": "shared"
+      },
+      {
+        "action": "update",
+        "basis": [
+          "identity:dan",
+          "no ownership, grant or membership confers it",
+          "action:update",
+          "effective:deny"
+        ],
+        "decision": "deny",
+        "identity": "dan",
+        "reason": "role viewer lacks update on organization grants",
+        "relation": "organization_member",
+        "resource": "shared"
+      },
+      {
+        "action": "update",
+        "basis": [
+          "identity:eve",
+          "no ownership, grant or membership confers it",
+          "action:update",
+          "effective:deny"
+        ],
+        "decision": "deny",
+        "identity": "eve",
+        "relation": "same_tenant_non_owner",
+        "resource": "shared"
+      },
+      {
+        "action": "update",
+        "basis": [
+          "identity:fay",
+          "grant:g-del@shared",
+          "delegated_by:bob",
+          "action:update",
+          "effective:allow"
+        ],
+        "decision": "allow",
+        "identity": "fay",
+        "relation": "delegate",
+        "resource": "shared"
+      },
+      {
+        "action": "update",
+        "basis": [
+          "identity:foreign",
+          "no ownership, grant or membership confers it",
+          "action:update",
+          "effective:deny"
+        ],
+        "decision": "deny",
+        "identity": "foreign",
+        "relation": "other_tenant",
+        "resource": "shared"
+      },
+      {
+        "action": "update",
+        "basis": [
+          "identity:anon",
+          "unauthenticated",
+          "action:update",
+          "effective:deny"
+        ],
+        "decision": "deny",
+        "identity": "anon",
+        "relation": "anonymous",
+        "resource": "shared"
+      },
+      {
+        "action": "read",
+        "basis": [
+          "identity:alice",
+          "ownership:secret",
+          "action:read",
+          "effective:allow"
+        ],
+        "decision": "allow",
+        "identity": "alice",
+        "relation": "owner",
+        "resource": "secret"
+      },
+      {
+        "action": "read",
+        "basis": [
+          "identity:bob",
+          "no ownership, grant or membership confers it",
+          "action:read",
+          "effective:deny"
+        ],
+        "decision": "deny",
+        "identity": "bob",
+        "relation": "same_tenant_non_owner",
+        "resource": "secret"
+      },
+      {
+        "action": "read",
+        "basis": [
+          "identity:cora",
+          "no ownership, grant or membership confers it",
+          "action:read",
+          "effective:deny"
+        ],
+        "decision": "deny",
+        "identity": "cora",
+        "relation": "organization_member",
+        "resource": "secret"
+      },
+      {
+        "action": "read",
+        "basis": [
+          "identity:dan",
+          "no ownership, grant or membership confers it",
+          "action:read",
+          "effective:deny"
+        ],
+        "decision": "deny",
+        "identity": "dan",
+        "reason": "grant g-old expired",
+        "relation": "expired_grant",
+        "resource": "secret"
+      },
+      {
+        "action": "read",
+        "basis": [
+          "identity:eve",
+          "deny:no-secret",
+          "action:read",
+          "effective:deny"
+        ],
+        "decision": "deny",
+        "identity": "eve",
+        "relation": "explicit_deny",
+        "resource": "secret"
+      },
+      {
+        "action": "read",
+        "basis": [
+          "identity:fay",
+          "no ownership, grant or membership confers it",
+          "action:read",
+          "effective:deny"
+        ],
+        "decision": "deny",
+        "identity": "fay",
+        "reason": "grant g-over exceeds what eve may delegate",
+        "relation": "same_tenant_non_owner",
+        "resource": "secret"
+      },
+      {
+        "action": "read",
+        "basis": [
+          "identity:foreign",
+          "no ownership, grant or membership confers it",
+          "action:read",
+          "effective:deny"
+        ],
+        "decision": "deny",
+        "identity": "foreign",
+        "relation": "other_tenant",
+        "resource": "secret"
+      },
+      {
+        "action": "read",
+        "basis": [
+          "identity:anon",
+          "unauthenticated",
+          "action:read",
+          "effective:deny"
+        ],
+        "decision": "deny",
+        "identity": "anon",
+        "relation": "anonymous",
+        "resource": "secret"
+      },
+      {
+        "action": "update",
+        "basis": [
+          "identity:alice",
+          "ownership:secret",
+          "action:update",
+          "effective:allow"
+        ],
+        "decision": "allow",
+        "identity": "alice",
+        "relation": "owner",
+        "resource": "secret"
+      },
+      {
+        "action": "update",
+        "basis": [
+          "identity:bob",
+          "no ownership, grant or membership confers it",
+          "action:update",
+          "effective:deny"
+        ],
+        "decision": "deny",
+        "identity": "bob",
+        "relation": "same_tenant_non_owner",
+        "resource": "secret"
+      },
+      {
+        "action": "update",
+        "basis": [
+          "identity:cora",
+          "no ownership, grant or membership confers it",
+          "action:update",
+          "effective:deny"
+        ],
+        "decision": "deny",
+        "identity": "cora",
+        "relation": "organization_member",
+        "resource": "secret"
+      },
+      {
+        "action": "update",
+        "basis": [
+          "identity:dan",
+          "no ownership, grant or membership confers it",
+          "action:update",
+          "effective:deny"
+        ],
+        "decision": "deny",
+        "identity": "dan",
+        "relation": "organization_member",
+        "resource": "secret"
+      },
+      {
+        "action": "update",
+        "basis": [
+          "identity:eve",
+          "no ownership, grant or membership confers it",
+          "action:update",
+          "effective:deny"
+        ],
+        "decision": "deny",
+        "identity": "eve",
+        "relation": "same_tenant_non_owner",
+        "resource": "secret"
+      },
+      {
+        "action": "update",
+        "basis": [
+          "identity:fay",
+          "no ownership, grant or membership confers it",
+          "action:update",
+          "effective:deny"
+        ],
+        "decision": "deny",
+        "identity": "fay",
+        "relation": "same_tenant_non_owner",
+        "resource": "secret"
+      },
+      {
+        "action": "update",
+        "basis": [
+          "identity:foreign",
+          "no ownership, grant or membership confers it",
+          "action:update",
+          "effective:deny"
+        ],
+        "decision": "deny",
+        "identity": "foreign",
+        "relation": "other_tenant",
+        "resource": "secret"
+      },
+      {
+        "action": "update",
+        "basis": [
+          "identity:anon",
+          "unauthenticated",
+          "action:update",
+          "effective:deny"
+        ],
+        "decision": "deny",
+        "identity": "anon",
+        "relation": "anonymous",
+        "resource": "secret"
+      },
+      {
+        "action": "read",
+        "basis": [
+          "identity:alice",
+          "ownership:team",
+          "action:read",
+          "effective:allow"
+        ],
+        "decision": "allow",
+        "identity": "alice",
+        "relation": "owner",
+        "resource": "team"
+      },
+      {
+        "action": "read",
+        "basis": [
+          "identity:bob",
+          "no ownership, grant or membership confers it",
+          "action:read",
+          "effective:deny"
+        ],
+        "decision": "deny",
+        "identity": "bob",
+        "relation": "same_tenant_non_owner",
+        "resource": "team"
+      },
+      {
+        "action": "read",
+        "basis": [
+          "identity:cora",
+          "membership:acme(editor)",
+          "role:editor",
+          "visibility:organization",
+          "action:read",
+          "effective:allow"
+        ],
+        "decision": "allow",
+        "identity": "cora",
+        "relation": "organization_member",
+        "resource": "team"
+      },
+      {
+        "action": "read",
+        "basis": [
+          "identity:dan",
+          "membership:acme(viewer)",
+          "role:viewer",
+          "visibility:organization",
+          "action:read",
+          "effective:allow"
+        ],
+        "decision": "allow",
+        "identity": "dan",
+        "relation": "organization_member",
+        "resource": "team"
+      },
+      {
+        "action": "read",
+        "basis": [
+          "identity:eve",
+          "no ownership, grant or membership confers it",
+          "action:read",
+          "effective:deny"
+        ],
+        "decision": "deny",
+        "identity": "eve",
+        "relation": "same_tenant_non_owner",
+        "resource": "team"
+      },
+      {
+        "action": "read",
+        "basis": [
+          "identity:fay",
+          "no ownership, grant or membership confers it",
+          "action:read",
+          "effective:deny"
+        ],
+        "decision": "deny",
+        "identity": "fay",
+        "relation": "same_tenant_non_owner",
+        "resource": "team"
+      },
+      {
+        "action": "read",
+        "basis": [
+          "identity:foreign",
+          "no ownership, grant or membership confers it",
+          "action:read",
+          "effective:deny"
+        ],
+        "decision": "deny",
+        "identity": "foreign",
+        "relation": "other_tenant",
+        "resource": "team"
+      },
+      {
+        "action": "read",
+        "basis": [
+          "identity:anon",
+          "unauthenticated",
+          "action:read",
+          "effective:deny"
+        ],
+        "decision": "deny",
+        "identity": "anon",
+        "relation": "anonymous",
+        "resource": "team"
+      },
+      {
+        "action": "update",
+        "basis": [
+          "identity:alice",
+          "ownership:team",
+          "action:update",
+          "effective:allow"
+        ],
+        "decision": "allow",
+        "identity": "alice",
+        "relation": "owner",
+        "resource": "team"
+      },
+      {
+        "action": "update",
+        "basis": [
+          "identity:bob",
+          "no ownership, grant or membership confers it",
+          "action:update",
+          "effective:deny"
+        ],
+        "decision": "deny",
+        "identity": "bob",
+        "relation": "same_tenant_non_owner",
+        "resource": "team"
+      },
+      {
+        "action": "update",
+        "basis": [
+          "identity:cora",
+          "membership:acme(editor)",
+          "role:editor",
+          "visibility:organization",
+          "action:update",
+          "effective:allow"
+        ],
+        "decision": "allow",
+        "identity": "cora",
+        "relation": "organization_member",
+        "resource": "team"
+      },
+      {
+        "action": "update",
+        "basis": [
+          "identity:dan",
+          "no ownership, grant or membership confers it",
+          "action:update",
+          "effective:deny"
+        ],
+        "decision": "deny",
+        "identity": "dan",
+        "reason": "organization role viewer confers no update",
+        "relation": "organization_member",
+        "resource": "team"
+      },
+      {
+        "action": "update",
+        "basis": [
+          "identity:eve",
+          "no ownership, grant or membership confers it",
+          "action:update",
+          "effective:deny"
+        ],
+        "decision": "deny",
+        "identity": "eve",
+        "relation": "same_tenant_non_owner",
+        "resource": "team"
+      },
+      {
+        "action": "update",
+        "basis": [
+          "identity:fay",
+          "no ownership, grant or membership confers it",
+          "action:update",
+          "effective:deny"
+        ],
+        "decision": "deny",
+        "identity": "fay",
+        "relation": "same_tenant_non_owner",
+        "resource": "team"
+      },
+      {
+        "action": "update",
+        "basis": [
+          "identity:foreign",
+          "no ownership, grant or membership confers it",
+          "action:update",
+          "effective:deny"
+        ],
+        "decision": "deny",
+        "identity": "foreign",
+        "relation": "other_tenant",
+        "resource": "team"
+      },
+      {
+        "action": "update",
+        "basis": [
+          "identity:anon",
+          "unauthenticated",
+          "action:update",
+          "effective:deny"
+        ],
+        "decision": "deny",
+        "identity": "anon",
+        "relation": "anonymous",
+        "resource": "team"
+      }
+    ],
+    "uncertainty": []
+  },
+  "report": {
+    "attestations": [
+      {
+        "detail": null,
+        "resource": "folder",
+        "status": "attested"
+      },
+      {
+        "detail": null,
+        "resource": "shared",
+        "status": "attested"
+      },
+      {
+        "detail": null,
+        "resource": "secret",
+        "status": "attested"
+      },
+      {
+        "detail": null,
+        "resource": "team",
+        "status": "attested"
+      }
+    ],
+    "coverage": {
+      "dimensions": {
+        "action": {
+          "read": {
+            "failed": 0,
+            "inconclusive": 0,
+            "passed": 24,
+            "planned": 24,
+            "skipped": 0,
+            "tested": 24,
+            "unsupported": 0
+          },
+          "update": {
+            "failed": 0,
+            "inconclusive": 0,
+            "passed": 23,
+            "planned": 23,
+            "skipped": 0,
+            "tested": 23,
+            "unsupported": 0
+          }
+        },
+        "identity": {
+          "alice": {
+            "failed": 0,
+            "inconclusive": 0,
+            "passed": 9,
+            "planned": 9,
+            "skipped": 0,
+            "tested": 9,
+            "unsupported": 0
+          },
+          "anon": {
+            "failed": 0,
+            "inconclusive": 0,
+            "passed": 8,
+            "planned": 8,
+            "skipped": 0,
+            "tested": 8,
+            "unsupported": 0
+          },
+          "bob": {
+            "failed": 0,
+            "inconclusive": 0,
+            "passed": 7,
+            "planned": 7,
+            "skipped": 0,
+            "tested": 7,
+            "unsupported": 0
+          },
+          "cora": {
+            "failed": 0,
+            "inconclusive": 0,
+            "passed": 8,
+            "planned": 8,
+            "skipped": 0,
+            "tested": 8,
+            "unsupported": 0
+          },
+          "dan": {
+            "failed": 0,
+            "inconclusive": 0,
+            "passed": 5,
+            "planned": 5,
+            "skipped": 0,
+            "tested": 5,
+            "unsupported": 0
+          },
+          "eve": {
+            "failed": 0,
+            "inconclusive": 0,
+            "passed": 6,
+            "planned": 6,
+            "skipped": 0,
+            "tested": 6,
+            "unsupported": 0
+          },
+          "fay": {
+            "failed": 0,
+            "inconclusive": 0,
+            "passed": 2,
+            "planned": 2,
+            "skipped": 0,
+            "tested": 2,
+            "unsupported": 0
+          },
+          "foreign": {
+            "failed": 0,
+            "inconclusive": 0,
+            "passed": 8,
+            "planned": 8,
+            "skipped": 0,
+            "tested": 8,
+            "unsupported": 0
+          }
+        },
+        "lifecycle": {
+          "membership_removal": {
+            "failed": 0,
+            "inconclusive": 0,
+            "passed": 2,
+            "planned": 2,
+            "skipped": 0,
+            "tested": 2,
+            "unsupported": 0
+          },
+          "ownership_transfer": {
+            "failed": 0,
+            "inconclusive": 0,
+            "passed": 2,
+            "planned": 2,
+            "skipped": 0,
+            "tested": 2,
+            "unsupported": 0
+          },
+          "revocation": {
+            "failed": 0,
+            "inconclusive": 0,
+            "passed": 2,
+            "planned": 2,
+            "skipped": 0,
+            "tested": 2,
+            "unsupported": 0
+          }
+        },
+        "relation": {
+          "anonymous": {
+            "failed": 0,
+            "inconclusive": 0,
+            "passed": 8,
+            "planned": 8,
+            "skipped": 0,
+            "tested": 8,
+            "unsupported": 0
+          },
+          "co_owner": {
+            "failed": 0,
+            "inconclusive": 0,
+            "passed": 2,
+            "planned": 2,
+            "skipped": 0,
+            "tested": 2,
+            "unsupported": 0
+          },
+          "delegate": {
+            "failed": 0,
+            "inconclusive": 0,
+            "passed": 2,
+            "planned": 2,
+            "skipped": 0,
+            "tested": 2,
+            "unsupported": 0
+          },
+          "direct_share": {
+            "failed": 0,
+            "inconclusive": 0,
+            "passed": 1,
+            "planned": 1,
+            "skipped": 0,
+            "tested": 1,
+            "unsupported": 0
+          },
+          "expired_grant": {
+            "failed": 0,
+            "inconclusive": 0,
+            "passed": 1,
+            "planned": 1,
+            "skipped": 0,
+            "tested": 1,
+            "unsupported": 0
+          },
+          "explicit_deny": {
+            "failed": 0,
+            "inconclusive": 0,
+            "passed": 1,
+            "planned": 1,
+            "skipped": 0,
+            "tested": 1,
+            "unsupported": 0
+          },
+          "inherited_share": {
+            "failed": 0,
+            "inconclusive": 0,
+            "passed": 1,
+            "planned": 1,
+            "skipped": 0,
+            "tested": 1,
+            "unsupported": 0
+          },
+          "organization_member": {
+            "failed": 0,
+            "inconclusive": 0,
+            "passed": 8,
+            "planned": 8,
+            "skipped": 0,
+            "tested": 8,
+            "unsupported": 0
+          },
+          "organization_share": {
+            "failed": 0,
+            "inconclusive": 0,
+            "passed": 2,
+            "planned": 2,
+            "skipped": 0,
+            "tested": 2,
+            "unsupported": 0
+          },
+          "other_tenant": {
+            "failed": 0,
+            "inconclusive": 0,
+            "passed": 8,
+            "planned": 8,
+            "skipped": 0,
+            "tested": 8,
+            "unsupported": 0
+          },
+          "owner": {
+            "failed": 0,
+            "inconclusive": 0,
+            "passed": 7,
+            "planned": 7,
+            "skipped": 0,
+            "tested": 7,
+            "unsupported": 0
+          },
+          "same_tenant_non_owner": {
+            "failed": 0,
+            "inconclusive": 0,
+            "passed": 12,
+            "planned": 12,
+            "skipped": 0,
+            "tested": 12,
+            "unsupported": 0
+          }
+        },
+        "resource": {
+          "folder": {
+            "failed": 0,
+            "inconclusive": 0,
+            "passed": 12,
+            "planned": 12,
+            "skipped": 0,
+            "tested": 12,
+            "unsupported": 0
+          },
+          "secret": {
+            "failed": 0,
+            "inconclusive": 0,
+            "passed": 12,
+            "planned": 12,
+            "skipped": 0,
+            "tested": 12,
+            "unsupported": 0
+          },
+          "shared": {
+            "failed": 0,
+            "inconclusive": 0,
+            "passed": 15,
+            "planned": 15,
+            "skipped": 0,
+            "tested": 15,
+            "unsupported": 0
+          },
+          "team": {
+            "failed": 0,
+            "inconclusive": 0,
+            "passed": 14,
+            "planned": 14,
+            "skipped": 0,
+            "tested": 14,
+            "unsupported": 0
+          }
+        },
+        "role": {
+          "anonymous": {
+            "failed": 0,
+            "inconclusive": 0,
+            "passed": 8,
+            "planned": 8,
+            "skipped": 0,
+            "tested": 8,
+            "unsupported": 0
+          },
+          "user": {
+            "failed": 0,
+            "inconclusive": 0,
+            "passed": 45,
+            "planned": 45,
+            "skipped": 0,
+            "tested": 45,
+            "unsupported": 0
+          }
+        },
+        "tenant": {
+          "cross_tenant": {
+            "failed": 0,
+            "inconclusive": 0,
+            "passed": 8,
+            "planned": 8,
+            "skipped": 0,
+            "tested": 8,
+            "unsupported": 0
+          },
+          "same_tenant": {
+            "failed": 0,
+            "inconclusive": 0,
+            "passed": 45,
+            "planned": 45,
+            "skipped": 0,
+            "tested": 45,
+            "unsupported": 0
+          }
+        }
+      },
+      "reasons": {}
+    },
+    "digest": "0b85b1f3a1767e7c0c3e9ebab4dde2cc3a924186b95afaabff8caea9de3d9a46",
+    "findings": [],
+    "finished_ms": 1793773836047,
+    "requests_used": 143,
+    "results": [
+      {
+        "action": "read",
+        "case_id": "access-1",
+        "expected": "allow",
+        "identity_id": "alice",
+        "kind": "policy_matrix",
+        "method": "GET",
+        "operation": "read",
+        "reason": null,
+        "relation": "owner",
+        "resource": "folder",
+        "response_status": 200,
+        "status": "passed",
+        "url": "/api/docs/f1"
+      },
+      {
+        "action": "read",
+        "case_id": "access-2",
+        "expected": "deny",
+        "identity_id": "bob",
+        "kind": "policy_matrix",
+        "method": "GET",
+        "operation": "read",
+        "reason": null,
+        "relation": "same_tenant_non_owner",
+        "resource": "folder",
+        "response_status": 403,
+        "status": "passed",
+        "url": "/api/docs/f1"
+      },
+      {
+        "action": "read",
+        "case_id": "access-3",
+        "expected": "deny",
+        "identity_id": "cora",
+        "kind": "policy_matrix",
+        "method": "GET",
+        "operation": "read",
+        "reason": null,
+        "relation": "organization_member",
+        "resource": "folder",
+        "response_status": 403,
+        "status": "passed",
+        "url": "/api/docs/f1"
+      },
+      {
+        "action": "read",
+        "case_id": "access-4",
+        "expected": "allow",
+        "identity_id": "eve",
+        "kind": "policy_matrix",
+        "method": "GET",
+        "operation": "read",
+        "reason": null,
+        "relation": "direct_share",
+        "resource": "folder",
+        "response_status": 200,
+        "status": "passed",
+        "url": "/api/docs/f1"
+      },
+      {
+        "action": "read",
+        "case_id": "access-5",
+        "expected": "deny",
+        "identity_id": "foreign",
+        "kind": "policy_matrix",
+        "method": "GET",
+        "operation": "read",
+        "reason": null,
+        "relation": "other_tenant",
+        "resource": "folder",
+        "response_status": 403,
+        "status": "passed",
+        "url": "/api/docs/f1"
+      },
+      {
+        "action": "read",
+        "case_id": "access-6",
+        "expected": "deny",
+        "identity_id": "anon",
+        "kind": "policy_matrix",
+        "method": "GET",
+        "operation": "read",
+        "reason": null,
+        "relation": "anonymous",
+        "resource": "folder",
+        "response_status": 401,
+        "status": "passed",
+        "url": "/api/docs/f1"
+      },
+      {
+        "action": "read",
+        "case_id": "access-7",
+        "expected": "allow",
+        "identity_id": "alice",
+        "kind": "policy_matrix",
+        "method": "GET",
+        "operation": "read",
+        "reason": null,
+        "relation": "co_owner",
+        "resource": "shared",
+        "response_status": 200,
+        "status": "passed",
+        "url": "/api/docs/d1"
+      },
+      {
+        "action": "read",
+        "case_id": "access-8",
+        "expected": "allow",
+        "identity_id": "cora",
+        "kind": "policy_matrix",
+        "method": "GET",
+        "operation": "read",
+        "reason": null,
+        "relation": "organization_share",
+        "resource": "shared",
+        "response_status": 200,
+        "status": "passed",
+        "url": "/api/docs/d1"
+      },
+      {
+        "action": "read",
+        "case_id": "access-9",
+        "expected": "allow",
+        "identity_id": "eve",
+        "kind": "policy_matrix",
+        "method": "GET",
+        "operation": "read",
+        "reason": null,
+        "relation": "inherited_share",
+        "resource": "shared",
+        "response_status": 200,
+        "status": "passed",
+        "url": "/api/docs/d1"
+      },
+      {
+        "action": "read",
+        "case_id": "access-10",
+        "expected": "allow",
+        "identity_id": "fay",
+        "kind": "policy_matrix",
+        "method": "GET",
+        "operation": "read",
+        "reason": null,
+        "relation": "delegate",
+        "resource": "shared",
+        "response_status": 200,
+        "status": "passed",
+        "url": "/api/docs/d1"
+      },
+      {
+        "action": "read",
+        "case_id": "access-11",
+        "expected": "deny",
+        "identity_id": "foreign",
+        "kind": "policy_matrix",
+        "method": "GET",
+        "operation": "read",
+        "reason": null,
+        "relation": "other_tenant",
+        "resource": "shared",
+        "response_status": 403,
+        "status": "passed",
+        "url": "/api/docs/d1"
+      },
+      {
+        "action": "read",
+        "case_id": "access-12",
+        "expected": "deny",
+        "identity_id": "anon",
+        "kind": "policy_matrix",
+        "method": "GET",
+        "operation": "read",
+        "reason": null,
+        "relation": "anonymous",
+        "resource": "shared",
+        "response_status": 401,
+        "status": "passed",
+        "url": "/api/docs/d1"
+      },
+      {
+        "action": "read",
+        "case_id": "access-13",
+        "expected": "allow",
+        "identity_id": "alice",
+        "kind": "policy_matrix",
+        "method": "GET",
+        "operation": "read",
+        "reason": null,
+        "relation": "owner",
+        "resource": "secret",
+        "response_status": 200,
+        "status": "passed",
+        "url": "/api/docs/d2"
+      },
+      {
+        "action": "read",
+        "case_id": "access-14",
+        "expected": "deny",
+        "identity_id": "bob",
+        "kind": "policy_matrix",
+        "method": "GET",
+        "operation": "read",
+        "reason": null,
+        "relation": "same_tenant_non_owner",
+        "resource": "secret",
+        "response_status": 403,
+        "status": "passed",
+        "url": "/api/docs/d2"
+      },
+      {
+        "action": "read",
+        "case_id": "access-15",
+        "expected": "deny",
+        "identity_id": "cora",
+        "kind": "policy_matrix",
+        "method": "GET",
+        "operation": "read",
+        "reason": null,
+        "relation": "organization_member",
+        "resource": "secret",
+        "response_status": 403,
+        "status": "passed",
+        "url": "/api/docs/d2"
+      },
+      {
+        "action": "read",
+        "case_id": "access-16",
+        "expected": "deny",
+        "identity_id": "dan",
+        "kind": "policy_matrix",
+        "method": "GET",
+        "operation": "read",
+        "reason": null,
+        "relation": "expired_grant",
+        "resource": "secret",
+        "response_status": 403,
+        "status": "passed",
+        "url": "/api/docs/d2"
+      },
+      {
+        "action": "read",
+        "case_id": "access-17",
+        "expected": "deny",
+        "identity_id": "eve",
+        "kind": "policy_matrix",
+        "method": "GET",
+        "operation": "read",
+        "reason": null,
+        "relation": "explicit_deny",
+        "resource": "secret",
+        "response_status": 403,
+        "status": "passed",
+        "url": "/api/docs/d2"
+      },
+      {
+        "action": "read",
+        "case_id": "access-18",
+        "expected": "deny",
+        "identity_id": "foreign",
+        "kind": "policy_matrix",
+        "method": "GET",
+        "operation": "read",
+        "reason": null,
+        "relation": "other_tenant",
+        "resource": "secret",
+        "response_status": 403,
+        "status": "passed",
+        "url": "/api/docs/d2"
+      },
+      {
+        "action": "read",
+        "case_id": "access-19",
+        "expected": "deny",
+        "identity_id": "anon",
+        "kind": "policy_matrix",
+        "method": "GET",
+        "operation": "read",
+        "reason": null,
+        "relation": "anonymous",
+        "resource": "secret",
+        "response_status": 401,
+        "status": "passed",
+        "url": "/api/docs/d2"
+      },
+      {
+        "action": "read",
+        "case_id": "access-20",
+        "expected": "allow",
+        "identity_id": "alice",
+        "kind": "policy_matrix",
+        "method": "GET",
+        "operation": "read",
+        "reason": null,
+        "relation": "owner",
+        "resource": "team",
+        "response_status": 200,
+        "status": "passed",
+        "url": "/api/docs/d3"
+      },
+      {
+        "action": "read",
+        "case_id": "access-21",
+        "expected": "deny",
+        "identity_id": "bob",
+        "kind": "policy_matrix",
+        "method": "GET",
+        "operation": "read",
+        "reason": null,
+        "relation": "same_tenant_non_owner",
+        "resource": "team",
+        "response_status": 403,
+        "status": "passed",
+        "url": "/api/docs/d3"
+      },
+      {
+        "action": "read",
+        "case_id": "access-22",
+        "expected": "allow",
+        "identity_id": "cora",
+        "kind": "policy_matrix",
+        "method": "GET",
+        "operation": "read",
+        "reason": null,
+        "relation": "organization_member",
+        "resource": "team",
+        "response_status": 200,
+        "status": "passed",
+        "url": "/api/docs/d3"
+      },
+      {
+        "action": "read",
+        "case_id": "access-23",
+        "expected": "deny",
+        "identity_id": "foreign",
+        "kind": "policy_matrix",
+        "method": "GET",
+        "operation": "read",
+        "reason": null,
+        "relation": "other_tenant",
+        "resource": "team",
+        "response_status": 403,
+        "status": "passed",
+        "url": "/api/docs/d3"
+      },
+      {
+        "action": "read",
+        "case_id": "access-24",
+        "expected": "deny",
+        "identity_id": "anon",
+        "kind": "policy_matrix",
+        "method": "GET",
+        "operation": "read",
+        "reason": null,
+        "relation": "anonymous",
+        "resource": "team",
+        "response_status": 401,
+        "status": "passed",
+        "url": "/api/docs/d3"
+      },
+      {
+        "action": "update",
+        "case_id": "access-25",
+        "expected": "allow",
+        "identity_id": "alice",
+        "kind": "policy_matrix",
+        "method": "PATCH",
+        "operation": "update",
+        "reason": null,
+        "relation": "owner",
+        "resource": "folder",
+        "response_status": 200,
+        "status": "passed",
+        "url": "/api/docs/f1"
+      },
+      {
+        "action": "update",
+        "case_id": "access-26",
+        "expected": "deny",
+        "identity_id": "bob",
+        "kind": "policy_matrix",
+        "method": "PATCH",
+        "operation": "update",
+        "reason": null,
+        "relation": "same_tenant_non_owner",
+        "resource": "folder",
+        "response_status": 403,
+        "status": "passed",
+        "url": "/api/docs/f1"
+      },
+      {
+        "action": "update",
+        "case_id": "access-27",
+        "expected": "deny",
+        "identity_id": "cora",
+        "kind": "policy_matrix",
+        "method": "PATCH",
+        "operation": "update",
+        "reason": null,
+        "relation": "organization_member",
+        "resource": "folder",
+        "response_status": 403,
+        "status": "passed",
+        "url": "/api/docs/f1"
+      },
+      {
+        "action": "update",
+        "case_id": "access-28",
+        "expected": "deny",
+        "identity_id": "foreign",
+        "kind": "policy_matrix",
+        "method": "PATCH",
+        "operation": "update",
+        "reason": null,
+        "relation": "other_tenant",
+        "resource": "folder",
+        "response_status": 403,
+        "status": "passed",
+        "url": "/api/docs/f1"
+      },
+      {
+        "action": "update",
+        "case_id": "access-29",
+        "expected": "deny",
+        "identity_id": "anon",
+        "kind": "policy_matrix",
+        "method": "PATCH",
+        "operation": "update",
+        "reason": null,
+        "relation": "anonymous",
+        "resource": "folder",
+        "response_status": 401,
+        "status": "passed",
+        "url": "/api/docs/f1"
+      },
+      {
+        "action": "update",
+        "case_id": "access-30",
+        "expected": "allow",
+        "identity_id": "alice",
+        "kind": "policy_matrix",
+        "method": "PATCH",
+        "operation": "update",
+        "reason": null,
+        "relation": "co_owner",
+        "resource": "shared",
+        "response_status": 200,
+        "status": "passed",
+        "url": "/api/docs/d1"
+      },
+      {
+        "action": "update",
+        "case_id": "access-31",
+        "expected": "allow",
+        "identity_id": "cora",
+        "kind": "policy_matrix",
+        "method": "PATCH",
+        "operation": "update",
+        "reason": null,
+        "relation": "organization_share",
+        "resource": "shared",
+        "response_status": 200,
+        "status": "passed",
+        "url": "/api/docs/d1"
+      },
+      {
+        "action": "update",
+        "case_id": "access-32",
+        "expected": "deny",
+        "identity_id": "dan",
+        "kind": "policy_matrix",
+        "method": "PATCH",
+        "operation": "update",
+        "reason": null,
+        "relation": "organization_member",
+        "resource": "shared",
+        "response_status": 403,
+        "status": "passed",
+        "url": "/api/docs/d1"
+      },
+      {
+        "action": "update",
+        "case_id": "access-33",
+        "expected": "deny",
+        "identity_id": "eve",
+        "kind": "policy_matrix",
+        "method": "PATCH",
+        "operation": "update",
+        "reason": null,
+        "relation": "same_tenant_non_owner",
+        "resource": "shared",
+        "response_status": 403,
+        "status": "passed",
+        "url": "/api/docs/d1"
+      },
+      {
+        "action": "update",
+        "case_id": "access-34",
+        "expected": "allow",
+        "identity_id": "fay",
+        "kind": "policy_matrix",
+        "method": "PATCH",
+        "operation": "update",
+        "reason": null,
+        "relation": "delegate",
+        "resource": "shared",
+        "response_status": 200,
+        "status": "passed",
+        "url": "/api/docs/d1"
+      },
+      {
+        "action": "update",
+        "case_id": "access-35",
+        "expected": "deny",
+        "identity_id": "foreign",
+        "kind": "policy_matrix",
+        "method": "PATCH",
+        "operation": "update",
+        "reason": null,
+        "relation": "other_tenant",
+        "resource": "shared",
+        "response_status": 403,
+        "status": "passed",
+        "url": "/api/docs/d1"
+      },
+      {
+        "action": "update",
+        "case_id": "access-36",
+        "expected": "deny",
+        "identity_id": "anon",
+        "kind": "policy_matrix",
+        "method": "PATCH",
+        "operation": "update",
+        "reason": null,
+        "relation": "anonymous",
+        "resource": "shared",
+        "response_status": 401,
+        "status": "passed",
+        "url": "/api/docs/d1"
+      },
+      {
+        "action": "update",
+        "case_id": "access-37",
+        "expected": "allow",
+        "identity_id": "alice",
+        "kind": "policy_matrix",
+        "method": "PATCH",
+        "operation": "update",
+        "reason": null,
+        "relation": "owner",
+        "resource": "secret",
+        "response_status": 200,
+        "status": "passed",
+        "url": "/api/docs/d2"
+      },
+      {
+        "action": "update",
+        "case_id": "access-38",
+        "expected": "deny",
+        "identity_id": "bob",
+        "kind": "policy_matrix",
+        "method": "PATCH",
+        "operation": "update",
+        "reason": null,
+        "relation": "same_tenant_non_owner",
+        "resource": "secret",
+        "response_status": 403,
+        "status": "passed",
+        "url": "/api/docs/d2"
+      },
+      {
+        "action": "update",
+        "case_id": "access-39",
+        "expected": "deny",
+        "identity_id": "cora",
+        "kind": "policy_matrix",
+        "method": "PATCH",
+        "operation": "update",
+        "reason": null,
+        "relation": "organization_member",
+        "resource": "secret",
+        "response_status": 403,
+        "status": "passed",
+        "url": "/api/docs/d2"
+      },
+      {
+        "action": "update",
+        "case_id": "access-40",
+        "expected": "deny",
+        "identity_id": "foreign",
+        "kind": "policy_matrix",
+        "method": "PATCH",
+        "operation": "update",
+        "reason": null,
+        "relation": "other_tenant",
+        "resource": "secret",
+        "response_status": 403,
+        "status": "passed",
+        "url": "/api/docs/d2"
+      },
+      {
+        "action": "update",
+        "case_id": "access-41",
+        "expected": "deny",
+        "identity_id": "anon",
+        "kind": "policy_matrix",
+        "method": "PATCH",
+        "operation": "update",
+        "reason": null,
+        "relation": "anonymous",
+        "resource": "secret",
+        "response_status": 401,
+        "status": "passed",
+        "url": "/api/docs/d2"
+      },
+      {
+        "action": "update",
+        "case_id": "access-42",
+        "expected": "allow",
+        "identity_id": "alice",
+        "kind": "policy_matrix",
+        "method": "PATCH",
+        "operation": "update",
+        "reason": null,
+        "relation": "owner",
+        "resource": "team",
+        "response_status": 200,
+        "status": "passed",
+        "url": "/api/docs/d3"
+      },
+      {
+        "action": "update",
+        "case_id": "access-43",
+        "expected": "deny",
+        "identity_id": "bob",
+        "kind": "policy_matrix",
+        "method": "PATCH",
+        "operation": "update",
+        "reason": null,
+        "relation": "same_tenant_non_owner",
+        "resource": "team",
+        "response_status": 403,
+        "status": "passed",
+        "url": "/api/docs/d3"
+      },
+      {
+        "action": "update",
+        "case_id": "access-44",
+        "expected": "allow",
+        "identity_id": "cora",
+        "kind": "policy_matrix",
+        "method": "PATCH",
+        "operation": "update",
+        "reason": null,
+        "relation": "organization_member",
+        "resource": "team",
+        "response_status": 200,
+        "status": "passed",
+        "url": "/api/docs/d3"
+      },
+      {
+        "action": "update",
+        "case_id": "access-45",
+        "expected": "deny",
+        "identity_id": "dan",
+        "kind": "policy_matrix",
+        "method": "PATCH",
+        "operation": "update",
+        "reason": null,
+        "relation": "organization_member",
+        "resource": "team",
+        "response_status": 403,
+        "status": "passed",
+        "url": "/api/docs/d3"
+      },
+      {
+        "action": "update",
+        "case_id": "access-46",
+        "expected": "deny",
+        "identity_id": "foreign",
+        "kind": "policy_matrix",
+        "method": "PATCH",
+        "operation": "update",
+        "reason": null,
+        "relation": "other_tenant",
+        "resource": "team",
+        "response_status": 403,
+        "status": "passed",
+        "url": "/api/docs/d3"
+      },
+      {
+        "action": "update",
+        "case_id": "access-47",
+        "expected": "deny",
+        "identity_id": "anon",
+        "kind": "policy_matrix",
+        "method": "PATCH",
+        "operation": "update",
+        "reason": null,
+        "relation": "anonymous",
+        "resource": "team",
+        "response_status": 401,
+        "status": "passed",
+        "url": "/api/docs/d3"
+      },
+      {
+        "action": "read",
+        "case_id": "lifecycle-1-before-eve-folder",
+        "change": "revoke-eve",
+        "expected": "allow",
+        "identity_id": "eve",
+        "kind": "lifecycle",
+        "method": "GET",
+        "operation": "read",
+        "phase": "before",
+        "reason": null,
+        "relation": "direct_share",
+        "resource": "folder",
+        "response_status": 200,
+        "status": "passed",
+        "url": "/api/docs/f1"
+      },
+      {
+        "action": "read",
+        "case_id": "lifecycle-1-before-eve-shared",
+        "change": "revoke-eve",
+        "expected": "allow",
+        "identity_id": "eve",
+        "kind": "lifecycle",
+        "method": "GET",
+        "operation": "read",
+        "phase": "before",
+        "reason": null,
+        "relation": "inherited_share",
+        "resource": "shared",
+        "response_status": 200,
+        "status": "passed",
+        "url": "/api/docs/d1"
+      },
+      {
+        "action": "read",
+        "case_id": "lifecycle-1-after-eve-folder",
+        "change": "revoke-eve",
+        "expected": "deny",
+        "identity_id": "eve",
+        "kind": "lifecycle",
+        "method": "GET",
+        "operation": "read",
+        "phase": "after",
+        "reason": null,
+        "relation": "same_tenant_non_owner",
+        "resource": "folder",
+        "response_status": 403,
+        "status": "passed",
+        "url": "/api/docs/f1"
+      },
+      {
+        "action": "read",
+        "case_id": "lifecycle-1-after-eve-shared",
+        "change": "revoke-eve",
+        "expected": "deny",
+        "identity_id": "eve",
+        "kind": "lifecycle",
+        "method": "GET",
+        "operation": "read",
+        "phase": "after",
+        "reason": null,
+        "relation": "same_tenant_non_owner",
+        "resource": "shared",
+        "response_status": 403,
+        "status": "passed",
+        "url": "/api/docs/d1"
+      },
+      {
+        "action": "read",
+        "case_id": "lifecycle-2-before-alice-team",
+        "change": "give-team",
+        "expected": "allow",
+        "identity_id": "alice",
+        "kind": "lifecycle",
+        "method": "GET",
+        "operation": "read",
+        "phase": "before",
+        "reason": null,
+        "relation": "owner",
+        "resource": "team",
+        "response_status": 200,
+        "status": "passed",
+        "url": "/api/docs/d3"
+      },
+      {
+        "action": "read",
+        "case_id": "lifecycle-2-before-bob-team",
+        "change": "give-team",
+        "expected": "deny",
+        "identity_id": "bob",
+        "kind": "lifecycle",
+        "method": "GET",
+        "operation": "read",
+        "phase": "before",
+        "reason": null,
+        "relation": "same_tenant_non_owner",
+        "resource": "team",
+        "response_status": 403,
+        "status": "passed",
+        "url": "/api/docs/d3"
+      },
+      {
+        "action": "read",
+        "case_id": "lifecycle-2-after-alice-team",
+        "change": "give-team",
+        "expected": "deny",
+        "identity_id": "alice",
+        "kind": "lifecycle",
+        "method": "GET",
+        "operation": "read",
+        "phase": "after",
+        "reason": null,
+        "relation": "same_tenant_non_owner",
+        "resource": "team",
+        "response_status": 403,
+        "status": "passed",
+        "url": "/api/docs/d3"
+      },
+      {
+        "action": "read",
+        "case_id": "lifecycle-2-after-bob-team",
+        "change": "give-team",
+        "expected": "allow",
+        "identity_id": "bob",
+        "kind": "lifecycle",
+        "method": "GET",
+        "operation": "read",
+        "phase": "after",
+        "reason": null,
+        "relation": "owner",
+        "resource": "team",
+        "response_status": 200,
+        "status": "passed",
+        "url": "/api/docs/d3"
+      },
+      {
+        "action": "read",
+        "case_id": "lifecycle-3-before-dan-shared",
+        "change": "remove-dan",
+        "expected": "allow",
+        "identity_id": "dan",
+        "kind": "lifecycle",
+        "method": "GET",
+        "operation": "read",
+        "phase": "before",
+        "reason": null,
+        "relation": "organization_share",
+        "resource": "shared",
+        "response_status": 200,
+        "status": "passed",
+        "url": "/api/docs/d1"
+      },
+      {
+        "action": "read",
+        "case_id": "lifecycle-3-before-dan-team",
+        "change": "remove-dan",
+        "expected": "allow",
+        "identity_id": "dan",
+        "kind": "lifecycle",
+        "method": "GET",
+        "operation": "read",
+        "phase": "before",
+        "reason": null,
+        "relation": "organization_member",
+        "resource": "team",
+        "response_status": 200,
+        "status": "passed",
+        "url": "/api/docs/d3"
+      },
+      {
+        "action": "read",
+        "case_id": "lifecycle-3-after-dan-shared",
+        "change": "remove-dan",
+        "expected": "deny",
+        "identity_id": "dan",
+        "kind": "lifecycle",
+        "method": "GET",
+        "operation": "read",
+        "phase": "after",
+        "reason": null,
+        "relation": "same_tenant_non_owner",
+        "resource": "shared",
+        "response_status": 403,
+        "status": "passed",
+        "url": "/api/docs/d1"
+      },
+      {
+        "action": "read",
+        "case_id": "lifecycle-3-after-dan-team",
+        "change": "remove-dan",
+        "expected": "deny",
+        "identity_id": "dan",
+        "kind": "lifecycle",
+        "method": "GET",
+        "operation": "read",
+        "phase": "after",
+        "reason": null,
+        "relation": "same_tenant_non_owner",
+        "resource": "team",
+        "response_status": 403,
+        "status": "passed",
+        "url": "/api/docs/d3"
+      }
+    ],
+    "session_id": "p27-access",
+    "started_ms": 1793773800793,
+    "status": "completed"
+  },
+  "status": "completed"
+}

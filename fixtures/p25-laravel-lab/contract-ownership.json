@@ -1,0 +1,571 @@
+{
+  "environment": "local",
+  "scope": {
+    "target_url": "http://127.0.0.1:9095/api/",
+    "allowed_hostnames": [
+      "127.0.0.1"
+    ],
+    "allowed_subdomains": [],
+    "allowed_paths": [
+      "/api/"
+    ],
+    "excluded_paths": [
+      "/api/login"
+    ],
+    "max_crawl_depth": 1,
+    "max_requests": 2500,
+    "concurrency": 4,
+    "timeout_ms": 10000,
+    "response_limit_bytes": 65536,
+    "redirect_limit": 0,
+    "retry_limit": 0,
+    "active_testing": true,
+    "allow_non_idempotent_methods": true,
+    "allow_private_networks": true,
+    "enable_timing_probes": false,
+    "authorization_confirmed": true
+  },
+  "project_id": null,
+  "source_seeds": [],
+  "browser_seeds": [],
+  "identities": [
+    {
+      "id": "anonymous",
+      "role": "anonymous",
+      "tenant": "",
+      "synthetic": true,
+      "auth": {
+        "cookie_header": null,
+        "bearer_token": null,
+        "custom_headers": []
+      }
+    },
+    {
+      "id": "regular",
+      "role": "user",
+      "tenant": "tenant-a",
+      "synthetic": true,
+      "auth": {
+        "cookie_header": null,
+        "bearer_token": "synthetic-user-secret",
+        "custom_headers": []
+      }
+    },
+    {
+      "id": "peer",
+      "role": "user",
+      "tenant": "tenant-a",
+      "synthetic": true,
+      "auth": {
+        "cookie_header": null,
+        "bearer_token": "synthetic-peer-secret",
+        "custom_headers": []
+      }
+    },
+    {
+      "id": "other",
+      "role": "user",
+      "tenant": "tenant-b",
+      "synthetic": true,
+      "auth": {
+        "cookie_header": null,
+        "bearer_token": "synthetic-other-secret",
+        "custom_headers": []
+      }
+    },
+    {
+      "id": "admin",
+      "role": "admin",
+      "tenant": "tenant-a",
+      "synthetic": true,
+      "auth": {
+        "cookie_header": null,
+        "bearer_token": "synthetic-admin-secret",
+        "custom_headers": []
+      }
+    },
+    {
+      "id": "expired",
+      "role": "expired_session",
+      "tenant": "tenant-a",
+      "synthetic": true,
+      "auth": {
+        "cookie_header": null,
+        "bearer_token": "synthetic-expired-secret",
+        "custom_headers": []
+      }
+    },
+    {
+      "id": "delegate",
+      "role": "user",
+      "tenant": "tenant-a",
+      "synthetic": true,
+      "auth": {
+        "cookie_header": null,
+        "bearer_token": "synthetic-delegate-secret",
+        "custom_headers": []
+      }
+    },
+    {
+      "id": "foreign_admin",
+      "role": "admin",
+      "tenant": "tenant-b",
+      "synthetic": true,
+      "auth": {
+        "cookie_header": null,
+        "bearer_token": "synthetic-foreign-admin-secret",
+        "custom_headers": []
+      }
+    }
+  ],
+  "authorization": [
+    {
+      "method": "GET",
+      "path": "/api/orders/{{case_id}}",
+      "allowed_roles": [
+        "user",
+        "admin"
+      ],
+      "tenant_isolated": true,
+      "owner_tenant": "tenant-a",
+      "owner_identity": "regular",
+      "read_only": true,
+      "setup": {
+        "workflow": "commerce",
+        "steps": [
+          "order"
+        ]
+      },
+      "delegates": [
+        "delegate"
+      ]
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/orders/{{case_id}}/note",
+      "allowed_roles": [
+        "user"
+      ],
+      "tenant_isolated": true,
+      "owner_tenant": "tenant-a",
+      "owner_identity": "regular",
+      "read_only": false,
+      "setup": {
+        "workflow": "commerce",
+        "steps": [
+          "order"
+        ]
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/api/admin/refunds/{{case_id}}/approve",
+      "allowed_roles": [
+        "admin"
+      ],
+      "tenant_isolated": true,
+      "owner_tenant": "tenant-a",
+      "read_only": false,
+      "setup": {
+        "workflow": "commerce",
+        "steps": [
+          "request_refund"
+        ]
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/api/admin/reports/revenue",
+      "allowed_roles": [
+        "admin"
+      ],
+      "tenant_isolated": false,
+      "read_only": true
+    },
+    {
+      "method": "GET",
+      "path": "/api/legacy/admin/users",
+      "allowed_roles": [
+        "admin"
+      ],
+      "tenant_isolated": false,
+      "read_only": true
+    },
+    {
+      "method": "GET",
+      "path": "/api/me",
+      "allowed_roles": [
+        "user",
+        "admin"
+      ],
+      "tenant_isolated": false,
+      "read_only": true
+    },
+    {
+      "method": "GET",
+      "path": "/api/orders",
+      "allowed_roles": [
+        "user",
+        "admin"
+      ],
+      "tenant_isolated": false,
+      "read_only": true
+    },
+    {
+      "method": "GET",
+      "path": "/api/workspaces/{{case_id}}",
+      "allowed_roles": [
+        "user"
+      ],
+      "tenant_isolated": true,
+      "owner_tenant": "tenant-a",
+      "owner_identity": "regular",
+      "read_only": true,
+      "setup": {
+        "workflow": "subscription",
+        "steps": [
+          "create"
+        ]
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/api/orders/{{case_id}}/cancel",
+      "allowed_roles": [
+        "user"
+      ],
+      "tenant_isolated": true,
+      "owner_tenant": "tenant-a",
+      "owner_identity": "regular",
+      "read_only": false,
+      "setup": {
+        "workflow": "commerce",
+        "steps": [
+          "order"
+        ]
+      }
+    }
+  ],
+  "workflows": [
+    {
+      "id": "commerce",
+      "owner_tenant": "tenant-a",
+      "actor_id": "regular",
+      "state_path": "/api/lab/state/orders/{{case_id}}",
+      "state_pointer": "/phase",
+      "transitions": [
+        {
+          "id": "order",
+          "from": "created",
+          "to": "ordered",
+          "method": "POST",
+          "path": "/api/orders",
+          "body": {
+            "reference": "{{case_id}}",
+            "sku": "SKU-BASIC",
+            "tenant": "{{tenant}}"
+          },
+          "prerequisites": [],
+          "allowed_roles": [
+            "user",
+            "admin"
+          ]
+        },
+        {
+          "id": "pay",
+          "from": "ordered",
+          "to": "paid",
+          "method": "POST",
+          "path": "/api/orders/{{case_id}}/pay",
+          "body": {
+            "method": "sandbox-card"
+          },
+          "prerequisites": [
+            "order"
+          ],
+          "allowed_roles": [
+            "user"
+          ]
+        },
+        {
+          "id": "cashback",
+          "from": "paid",
+          "to": "rewarded",
+          "method": "POST",
+          "path": "/api/orders/{{case_id}}/cashback",
+          "body": {},
+          "prerequisites": [
+            "pay"
+          ],
+          "allowed_roles": [
+            "user"
+          ]
+        },
+        {
+          "id": "request_refund",
+          "from": "paid",
+          "to": "refund_requested",
+          "method": "POST",
+          "path": "/api/orders/{{case_id}}/refunds",
+          "body": {},
+          "prerequisites": [
+            "pay"
+          ],
+          "allowed_roles": [
+            "user"
+          ]
+        },
+        {
+          "id": "express_refund",
+          "from": "paid",
+          "to": "refund_requested",
+          "method": "POST",
+          "path": "/api/orders/{{case_id}}/refunds",
+          "body": {
+            "express": true
+          },
+          "prerequisites": [
+            "pay"
+          ],
+          "allowed_roles": [
+            "user"
+          ]
+        }
+      ],
+      "invariants": [
+        {
+          "id": "payment_before_cashback",
+          "description": "Cashback requires a settled synthetic payment",
+          "when": {
+            "pointer": "/cashback_credits",
+            "operator": "gt",
+            "value": 0
+          },
+          "must": {
+            "pointer": "/settled",
+            "operator": "eq",
+            "value": true
+          },
+          "impact": "Synthetic wallet credited without a settled payment"
+        },
+        {
+          "id": "reward_once",
+          "description": "One eligible order may earn cashback only once",
+          "when": {
+            "pointer": "/cashback_credits",
+            "operator": "gt",
+            "value": 0
+          },
+          "must": {
+            "pointer": "/cashback_credits",
+            "operator": "lte",
+            "value": 1
+          },
+          "impact": "Duplicate synthetic cashback credit"
+        },
+        {
+          "id": "cancelled_orders_earn_nothing",
+          "description": "Cancelled orders never earn cashback",
+          "when": {
+            "pointer": "/cashback_credits",
+            "operator": "gt",
+            "value": 0
+          },
+          "must": {
+            "pointer": "/cancelled",
+            "operator": "eq",
+            "value": false
+          },
+          "impact": "Cashback credited for a cancelled order"
+        },
+        {
+          "id": "refund_requires_settlement",
+          "description": "Refund credits require a settled payment",
+          "when": {
+            "pointer": "/refund_credits",
+            "operator": "gt",
+            "value": 0
+          },
+          "must": {
+            "pointer": "/settled",
+            "operator": "eq",
+            "value": true
+          },
+          "impact": "Synthetic refund paid for an unsettled order"
+        }
+      ],
+      "object": {
+        "resource": "order",
+        "delegates": [
+          "delegate"
+        ],
+        "delegate_transitions": [],
+        "tenant_admin_access": false,
+        "global_admin_access": false,
+        "exists_pointer": "/exists"
+      }
+    },
+    {
+      "id": "subscription",
+      "owner_tenant": "tenant-a",
+      "actor_id": "regular",
+      "state_path": "/api/lab/state/workspaces/{{case_id}}",
+      "state_pointer": "/phase",
+      "transitions": [
+        {
+          "id": "create",
+          "from": "created",
+          "to": "free",
+          "method": "POST",
+          "path": "/api/workspaces",
+          "body": {
+            "reference": "{{case_id}}",
+            "tenant": "{{tenant}}"
+          },
+          "prerequisites": [],
+          "allowed_roles": [
+            "user",
+            "admin"
+          ]
+        },
+        {
+          "id": "subscribe",
+          "from": "free",
+          "to": "pro",
+          "method": "POST",
+          "path": "/api/workspaces/{{case_id}}/subscription",
+          "body": {
+            "plan": "pro",
+            "payment_method": "sandbox-card"
+          },
+          "prerequisites": [
+            "create"
+          ],
+          "allowed_roles": [
+            "user"
+          ]
+        },
+        {
+          "id": "export",
+          "from": "pro",
+          "to": "exported",
+          "method": "POST",
+          "path": "/api/workspaces/{{case_id}}/exports",
+          "body": {
+            "format": "csv"
+          },
+          "prerequisites": [
+            "subscribe"
+          ],
+          "allowed_roles": [
+            "user"
+          ]
+        }
+      ],
+      "invariants": [
+        {
+          "id": "export_requires_entitlement",
+          "description": "Exports require an active Pro subscription",
+          "when": {
+            "pointer": "/exports",
+            "operator": "gt",
+            "value": 0
+          },
+          "must": {
+            "pointer": "/entitled_exports",
+            "operator": "eq",
+            "value": true
+          },
+          "impact": "Pro feature used without an entitlement"
+        }
+      ],
+      "object": {
+        "resource": "workspace",
+        "delegates": [],
+        "delegate_transitions": [],
+        "tenant_admin_access": false,
+        "global_admin_access": false,
+        "exists_pointer": "/exists"
+      }
+    },
+    {
+      "id": "quota",
+      "owner_tenant": "tenant-a",
+      "actor_id": "regular",
+      "state_path": "/api/lab/state/workspaces/{{case_id}}",
+      "transitions": [
+        {
+          "id": "create",
+          "from": "created",
+          "to": "free",
+          "method": "POST",
+          "path": "/api/workspaces",
+          "body": {
+            "reference": "{{case_id}}",
+            "tenant": "{{tenant}}"
+          },
+          "prerequisites": [],
+          "allowed_roles": [
+            "user",
+            "admin"
+          ]
+        },
+        {
+          "id": "call_v2",
+          "from": "free",
+          "to": "free",
+          "method": "POST",
+          "path": "/api/v2/workspaces/{{case_id}}/usage",
+          "body": {},
+          "prerequisites": [
+            "create"
+          ],
+          "allowed_roles": [
+            "user"
+          ]
+        },
+        {
+          "id": "call_v1",
+          "from": "free",
+          "to": "free",
+          "method": "POST",
+          "path": "/api/v1/workspaces/{{case_id}}/usage",
+          "body": {},
+          "prerequisites": [
+            "create"
+          ],
+          "allowed_roles": [
+            "user"
+          ]
+        }
+      ],
+      "invariants": [
+        {
+          "id": "quota_respected",
+          "description": "API usage never exceeds the workspace quota",
+          "when": {
+            "pointer": "/usage",
+            "operator": "gt",
+            "value": 0
+          },
+          "must": {
+            "pointer": "/usage",
+            "operator": "lte_field",
+            "value": "/quota_limit"
+          },
+          "impact": "Usage quota bypassed"
+        }
+      ],
+      "object": {
+        "resource": "quota",
+        "delegates": [],
+        "delegate_transitions": [],
+        "tenant_admin_access": false,
+        "global_admin_access": false,
+        "exists_pointer": "/exists"
+      }
+    }
+  ],
+  "sandbox_origin": "http://127.0.0.1:9095",
+  "synthetic_data_confirmed": true
+}

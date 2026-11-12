@@ -5,6 +5,7 @@ import { Icon, type IconName } from "./Icon";
 import { navigate, parseRoute, routeHref, type WorkspaceRoute } from "./routes";
 import type { WorkspaceSearchResult } from "./types";
 import { LoadingState, Modal, StatusBadge, formatDate } from "./ui";
+import { ProjectImportProgress } from "./ProjectImportProgress";
 import { DESKTOP_BACKEND, useWorkspace, type TargetMode } from "./WorkspaceContext";
 import { DashboardPage } from "./pages/DashboardPage";
 import { ProjectsPage } from "./pages/ProjectsPage";
@@ -427,7 +428,9 @@ export function WorkspaceShell({ route }: { route: WorkspaceRoute }) {
           </div>
         </header>
 
-        {operation && <div className="ws-operation-banner" role="status"><span className="ws-spinner"/>{operation.stage}</div>}
+        {operation?.kind === "project-import"
+          ? <ProjectImportProgress operation={operation} compact/>
+          : operation && <div className="ws-operation-banner" role="status"><span className="ws-spinner"/>{operation.stage}</div>}
         {toast && <div className={"ws-toast ws-toast-" + toast.tone} role={toast.tone === "error" ? "alert" : "status"}><span>{toast.message}</span><button aria-label="Dismiss notification" onClick={() => setToast(null)}><Icon name="close" size={16}/></button></div>}
         <main className="ws-content">{loading ? <LoadingState label="Loading CodeTwin workspace…"/> : workspaceRoutePage(route)}</main>
       </section>

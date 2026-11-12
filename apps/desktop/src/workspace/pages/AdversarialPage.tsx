@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import {
+  adoptPolicies,
   adversarialApi,
   parseContract,
   type Contract,
@@ -8,6 +9,7 @@ import {
 } from "../adversarialApi";
 import { DESKTOP_BACKEND, useWorkspace } from "../WorkspaceContext";
 import { PageHeader } from "../ui";
+import { AdversarialIntelligence, P23Boundary } from "./AdversarialIntelligence";
 import "../adversarial.css";
 
 export function Graph({ workflow }: { workflow: Workflow }) {
@@ -76,6 +78,7 @@ export function AdversarialPage() {
   const selected = useRef<string | null>(null);
   const [pollError, setPollError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [authorized, setAuthorized] = useState(false);
   const [stateChanges, setStateChanges] = useState(false);
@@ -208,6 +211,7 @@ export function AdversarialPage() {
           {error}
         </p>
       )}
+      {notice && <p role="status">{notice}</p>}
       {pollError && (
         <p className="p2-error" role="alert">
           {pollError}
@@ -456,6 +460,26 @@ export function AdversarialPage() {
               </table>
             </div>
           </section>
+          <P23Boundary key={session.id} label="P2.3 intelligence">
+            <AdversarialIntelligence
+              session={session}
+              authorized={authorized}
+              contract={
+                preparedId.current === session.id
+                  ? preparedContract.current
+                  : null
+              }
+              onAdopt={(policies) => {
+                // Adopted policies change the contract: a fresh plan and approval are required.
+                setContract((c) => (c ? adoptPolicies(c, policies) : c));
+                preparedContract.current = null;
+                preparedId.current = null;
+                setNotice(
+                  `${policies.length} owner-confirmed polic${policies.length === 1 ? "y was" : "ies were"} added to the contract. Prepare a new plan to test them.`,
+                );
+              }}
+            />
+          </P23Boundary>
           <section className="p2-card">
             <h2>Verified findings</h2>
             {!report?.findings.length && (

@@ -41,18 +41,17 @@ use benchmark_commands::{
     run_dataset_benchmark,
 };
 use codetwin_core::{
-    AuthorizedWebSecurityStore, CodeQualityService, CodeSecurityService, Database,
-    FindingEvidenceRecord, GraphNeighborhood, GraphSummary, GuidedSecurityStore,
-    ImpactAnalysisService, ImpactReport, ImportReferenceRecord, IndexRunRecord, IndexSummary,
-    LanguageServerConfig, LanguageServerConfigService, LanguageServerKind, ProjectIndexService,
-    ProjectQueryService, QualityFindingRecord, QualityRuleRecord, QualityRunRecord,
-    QualityRunSummary, ReferenceRefreshSummary, RepairApplicationService, SecurityFindingRecord,
-    SecurityRuleRecord, SecurityRunRecord, SecurityRunSummary, SemanticEnrichmentRequest,
-    SemanticEnrichmentService, SemanticImportResolutionRecord, SemanticQueryService,
-    SemanticReferenceRecord, SemanticRelationDirection, SemanticRelationRecord,
-    SemanticResolutionSummary, SemanticRunRecord, SemanticRunSummary, SemanticSymbolResolver,
-    SemanticSymbolStateRecord, SourceFileRecord, SymbolRecord, SymbolReferenceObservationRecord,
-    SymbolReferenceService, SymbolSearchQuery, WorkspaceService,
+    CodeQualityService, CodeSecurityService, Database, FindingEvidenceRecord, GraphNeighborhood,
+    GraphSummary, ImpactAnalysisService, ImpactReport, ImportReferenceRecord, IndexRunRecord,
+    IndexSummary, LanguageServerConfig, LanguageServerConfigService, LanguageServerKind,
+    ProjectIndexService, ProjectQueryService, QualityFindingRecord, QualityRuleRecord,
+    QualityRunRecord, QualityRunSummary, ReferenceRefreshSummary, RepairApplicationService,
+    SecurityFindingRecord, SecurityRuleRecord, SecurityRunRecord, SecurityRunSummary,
+    SemanticEnrichmentRequest, SemanticEnrichmentService, SemanticImportResolutionRecord,
+    SemanticQueryService, SemanticReferenceRecord, SemanticRelationDirection,
+    SemanticRelationRecord, SemanticResolutionSummary, SemanticRunRecord, SemanticRunSummary,
+    SemanticSymbolResolver, SemanticSymbolStateRecord, SourceFileRecord, SymbolRecord,
+    SymbolReferenceObservationRecord, SymbolReferenceService, SymbolSearchQuery, WorkspaceService,
 };
 use database_commands::{
     database_history, list_database_artifacts, list_database_evidence, list_database_findings,
@@ -153,7 +152,7 @@ use supply_chain_commands::{
     run_dependency_audit, run_secret_history_scan, run_secret_scan, secret_history_runs,
     secret_scan_history,
 };
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 use web_security_commands::{
     cancel_web_security_scan, export_web_security_report, generate_web_security_report,
     get_web_security_scan, list_source_routes, list_web_security_endpoints,
@@ -440,8 +439,13 @@ fn list_security_tools(
 }
 
 #[tauri::command]
-fn discover_project(path: String) -> Result<ProjectProfile, String> {
-    project_discovery::discover_project(path).map_err(|error| error.to_string())
+async fn discover_project(path: String) -> Result<ProjectProfile, String> {
+    // A large source tree must never block Tauri's UI event loop during import.
+    tauri::async_runtime::spawn_blocking(move || {
+        project_discovery::discover_project(path).map_err(|error| error.to_string())
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
@@ -449,6 +453,7 @@ async fn index_project(
     path: String,
     full_rebuild: Option<bool>,
     state: tauri::State<'_, AppState>,
+    app: tauri::AppHandle,
 ) -> Result<IndexSummary, String> {
     if state.index_running.swap(true, Ordering::SeqCst) {
         return Err("project indexing is already running".to_string());
@@ -460,16 +465,32 @@ async fn index_project(
     let result = tauri::async_runtime::spawn_blocking(move || {
         let database = Database::open(database_path).map_err(|error| error.to_string())?;
         let service = ProjectIndexService::new(&database);
+        let report = |progress: codetwin_core::persistent_index::IndexProgress| {
+            // Index events only describe work actually performed, never a timer.
+            let _ = app.emit("project-index://progress", progress);
+        };
         let result = if full_rebuild.unwrap_or(false) {
-            service.rebuild_project_with_cancel(path, cancelled.as_ref())
+            service.rebuild_project_with_progress(path, cancelled.as_ref(), &report)
         } else {
-            service.index_project_with_cancel(path, cancelled.as_ref())
+            service.index_project_with_progress(path, cancelled.as_ref(), &report)
         };
         result.map_err(|error| error.to_string())
     })
     .await;
     running.store(false, Ordering::SeqCst);
     result.map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+fn project_index_checkpoint(
+    project_id: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<Option<codetwin_core::persistent_index::IndexCheckpoint>, String> {
+    with_database(&state, |database| {
+        ProjectIndexService::new(database)
+            .checkpoint(&project_id)
+            .map_err(|error| error.to_string())
+    })
 }
 
 #[tauri::command]
@@ -598,6 +619,22 @@ fn list_file_symbols(
     with_database(&state, |database| {
         ProjectQueryService::new(database)
             .list_file_symbols(&file_id, limit)
+            .map_err(|error| error.to_string())
+    })
+}
+
+/// Fixed-size keyset pages, with no ceiling on total indexed project files.
+#[tauri::command]
+fn list_indexed_file_page(
+    project_id: String,
+    search: Option<String>,
+    cursor: Option<codetwin_core::query_service::FilePageCursor>,
+    page_size: usize,
+    state: tauri::State<'_, AppState>,
+) -> Result<codetwin_core::query_service::FilePage, String> {
+    with_database(&state, |database| {
+        ProjectQueryService::new(database)
+            .list_files_page(&project_id, search.as_deref(), cursor.as_ref(), page_size)
             .map_err(|error| error.to_string())
     })
 }
@@ -1158,36 +1195,24 @@ fn main() {
             std::fs::create_dir_all(&app_data_dir)?;
             let database_path = app_data_dir.join("codetwin.sqlite3");
             let database = Database::open(&database_path)?;
-            codetwin_core::assessment_jobs::AssessmentJobs::new(&database)
-                .recover_interrupted()
-                .map_err(std::io::Error::other)?;
-            codetwin_core::native_agents::NativeAgents::new(&database)
-                .recover_interrupted()
-                .map_err(std::io::Error::other)?;
-            codetwin_core::native_flow_queue::NativeFlowQueue::new(&database)
-                .recover_interrupted()
-                .map_err(std::io::Error::other)?;
-            codetwin_core::network_assessment::NetworkAssessment::new(&database)
-                .recover_interrupted()
-                .map_err(std::io::Error::other)?;
-            codetwin_core::native_worker_audit::WorkerAudit::new(&database)
-                .recover_interrupted()
-                .map_err(std::io::Error::other)?;
+            // Reconcile every durable database-backed store left mid-run by a
+            // previous process in one audited place. `recover_all` is the single
+            // authority for which stores are recovered at startup, so a newly
+            // added store cannot silently miss recovery (see
+            // codetwin_core::startup_recovery). Recoveries needing non-database
+            // inputs stay explicit below.
+            codetwin_core::startup_recovery::recover_all(
+                &database,
+                web_security_testing::adversarial::now_ms(),
+            )
+            .map_err(std::io::Error::other)?;
             let repair_backup_root = app_data_dir.join("repair-backups");
             RepairApplicationService::new(&database)
                 .recover_interrupted_applications(&repair_backup_root)
                 .map_err(|error| std::io::Error::other(error.to_string()))?;
-            AuthorizedWebSecurityStore::new(&database)
-                .recover_interrupted_scans()
-                .map_err(|error| std::io::Error::other(error.to_string()))?;
-            GuidedSecurityStore::new(&database)
-                .recover_interrupted_sessions()
-                .map_err(|error| std::io::Error::other(error.to_string()))?;
-            // Index jobs cut off by a shutdown are marked interrupted; the
-            // indexing itself is incremental, so a re-run resumes.
-            codetwin_core::knowledge_memory::KnowledgeMemory::new(&database)
-                .recover_interrupted_jobs()
-                .map_err(std::io::Error::other)?;
+            // Reconcile interrupted workflow runs: stale leases are released,
+            // uncertain side effects blocked and running runs paused.
+            workflow_commands::recover_workflows(&database_path).map_err(std::io::Error::other)?;
             // Cross-language / FFI analysis records left `running`/`pending` by
             // an interrupted process are transitioned to `failed` so they never
             // masquerade as completed analyses.
@@ -1201,18 +1226,9 @@ fn main() {
                 .map_err(std::io::Error::other)?;
             codetwin_core::authz_analysis::recover_interrupted(database.connection())
                 .map_err(std::io::Error::other)?;
-            // Reconcile interrupted workflow runs: stale leases are released,
-            // uncertain side effects blocked and running runs paused.
-            workflow_commands::recover_workflows(&database_path).map_err(std::io::Error::other)?;
             // Endpoint security: built-in rules, monitor tasks, stale agents and
             // responses interrupted mid-execution.
             soc_commands::bootstrap(database.connection()).map_err(std::io::Error::other)?;
-            codetwin_core::autonomous_store::AutonomousStore(&database)
-                .recover(web_security_testing::adversarial::now_ms())
-                .map_err(std::io::Error::other)?;
-            codetwin_core::adversarial_store::AdversarialStore::new(&database)
-                .recover(web_security_testing::adversarial::now_ms())
-                .map_err(std::io::Error::other)?;
             app.manage(AppState {
                 database: Mutex::new(database),
                 database_path,
@@ -1241,6 +1257,26 @@ fn main() {
             adversarial_commands::p2_sessions,
             adversarial_commands::p2_session,
             adversarial_commands::p2_cancel,
+            adversarial_commands::p23_verify,
+            adversarial_commands::p23_intelligence,
+            adversarial_commands::p23_events,
+            adversarial_commands::p23_concurrency,
+            adversarial_commands::p23_model_hypotheses,
+            adversarial_commands::p23_coverage,
+            adversarial_commands::p27_access_plan,
+            adversarial_commands::p27_access_run,
+            adversarial_commands::p27_access_runs,
+            adversarial_commands::p23_browser_sessions,
+            adversarial_commands::p23_patch_preview,
+            adversarial_commands::p23_patch_apply_verify,
+            adversarial_commands::p23_remediations,
+            adversarial_commands::p24_remediation_audit,
+            adversarial_commands::p24_trace_refresh,
+            adversarial_commands::p24_trace_cancel,
+            adversarial_commands::p24_traces,
+            adversarial_commands::p24_investigate,
+            adversarial_commands::p25_assurance,
+            adversarial_commands::p24_remediation_plan,
             prepare_network_assessment,
             approve_network_assessment,
             run_network_assessment,
@@ -1329,7 +1365,9 @@ fn main() {
             scan_progress_page,
             security_graph,
             security_graph_runs,
+            project_index_checkpoint,
             list_project_files,
+            list_indexed_file_page,
             get_file,
             list_file_symbols,
             search_symbols,

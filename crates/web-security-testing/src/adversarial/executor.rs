@@ -39,6 +39,47 @@ pub fn execute_with_progress(
     cancelled: Arc<AtomicBool>,
     on_result: &mut impl FnMut(&TestResult, &[Finding], usize) -> Result<(), String>,
 ) -> Result<Report, String> {
+    run(a, plan, approval, session_id, cancelled, None, on_result)
+}
+
+/// Independent re-execution of approved plan cases under a fresh synthetic case namespace.
+pub fn execute_selected(
+    a: &Assessment,
+    plan: &Plan,
+    approval: &Approval,
+    session_id: &str,
+    cancelled: Arc<AtomicBool>,
+    test_ids: &BTreeSet<String>,
+) -> Result<Report, String> {
+    if test_ids.is_empty() {
+        return Err("no cases selected for retest".into());
+    }
+    if test_ids
+        .iter()
+        .any(|id| !plan.tests.iter().any(|t| &t.id == id))
+    {
+        return Err("retest selection contains a case outside the approved plan".into());
+    }
+    run(
+        a,
+        plan,
+        approval,
+        session_id,
+        cancelled,
+        Some(test_ids),
+        &mut |_, _, _| Ok(()),
+    )
+}
+
+fn run(
+    a: &Assessment,
+    plan: &Plan,
+    approval: &Approval,
+    session_id: &str,
+    cancelled: Arc<AtomicBool>,
+    only: Option<&BTreeSet<String>>,
+    on_result: &mut impl FnMut(&TestResult, &[Finding], usize) -> Result<(), String>,
+) -> Result<Report, String> {
     let policy = validate(a)?;
     let digest = hash(&serde_json::to_string(a).map_err(|e| e.to_string())?);
     if digest != plan.digest
@@ -69,6 +110,9 @@ pub fn execute_with_progress(
     let mut results = Vec::new();
     let mut findings = Vec::new();
     for test in &plan.tests {
+        if only.is_some_and(|ids| !ids.contains(&test.id)) {
+            continue;
+        }
         let timestamp_ms = now_ms();
         let mut result = TestResult {
             test_id: test.id.clone(),
@@ -116,9 +160,12 @@ pub fn execute_with_progress(
             cancelled.clone(),
         );
         let case_id = format!("{session_id}-{}", test.id);
+        // Authorization cases with an object setup borrow the workflow's actor, state oracle
+        // and invariants, but have no transition of their own.
         let workflow = test
             .workflow_id
             .as_ref()
+            .or(test.setup_workflow_id.as_ref())
             .and_then(|id| a.workflows.iter().find(|w| &w.id == id));
         let actor = workflow.and_then(|w| a.identities.iter().find(|i| i.id == w.actor_id));
         let oracle = ScopedRequester::new(
@@ -141,6 +188,8 @@ pub fn execute_with_progress(
         result.url = crate::redact_url(&u);
         let before = workflow.map(|w| state(&oracle, &policy, w, &case_id));
         if let Some(Err(e)) = &before {
+            // Missing state evidence can never be read as a pass.
+            result.status = "inconclusive".into();
             result.reason = Some(e.clone());
             results.push(result);
             continue;
@@ -158,6 +207,7 @@ pub fn execute_with_progress(
                 r.when.evaluate(baseline) == Some(true) && r.must.evaluate(baseline) == Some(false)
             });
             if incomplete || invalid {
+                result.status = "inconclusive".into();
                 result.reason = Some(
                     if incomplete {
                         "synthetic state oracle lacks required fields"
@@ -184,7 +234,9 @@ pub fn execute_with_progress(
                     if approval.expires_ms < now_ms() {
                         return Err("approval expired during prerequisite setup".into());
                     }
-                    let r = requester
+                    // Prerequisites belong to the owning actor; only the target operation runs
+                    // as the identity under test.
+                    let r = oracle
                         .send(
                             Method::from_bytes(t.method.as_bytes()).map_err(|e| e.to_string())?,
                             &url,
@@ -244,12 +296,28 @@ pub fn execute_with_progress(
                 result.response_status = Some(response.status);
                 result.response_sha256 = Some(hash(&response.body));
                 let allowed = (200..300).contains(&response.status);
+                // Business-rule refusals: invalid request/state, payment or plan required
+                // (402), or quota/rate exhausted (429). State readback still decides findings.
+                let rule_refusal = [400, 402, 409, 422, 429].contains(&response.status);
+                // A 404 hides an object only if its owner prepared it and the oracle attests
+                // that it exists; otherwise it is a missing fixture, never a denial.
+                let object_exists = test.object_bound
+                    && !test.setup.is_empty()
+                    && workflow
+                        .and_then(|w| w.object.as_ref())
+                        .and_then(|o| o.exists_pointer.as_deref())
+                        .zip(before.as_ref())
+                        .is_some_and(|(p, v)| v.pointer(p) == Some(&Value::Bool(true)));
                 let denied = [401, 403].contains(&response.status)
-                    || (["skip_prerequisites", "invalid_state_transition"]
-                        .contains(&test.kind.as_str())
-                        && [400, 409, 422].contains(&response.status));
-                let replay_rejected =
-                    test.kind == "duplicate_replay" && [400, 409, 422].contains(&response.status);
+                    || (response.status == 404 && object_exists)
+                    || ([
+                        "skip_prerequisites",
+                        "skip_single_prerequisite",
+                        "invalid_state_transition",
+                    ]
+                    .contains(&test.kind.as_str())
+                        && rule_refusal);
+                let replay_rejected = test.kind == "duplicate_replay" && rule_refusal;
                 result.status = if (test.expected_allowed && (allowed || replay_rejected))
                     || (!test.expected_allowed && denied)
                 {
@@ -282,14 +350,18 @@ pub fn execute_with_progress(
                         }
                         Ok(after) => {
                             result.state_after_sha256 = Some(hash(after.to_string()));
-                            if test.kind == "cross_route_access"
+                            if (test.kind == "cross_route_access"
+                                || (test.kind == "authorization_matrix"
+                                    && test.setup_workflow_id.is_some()))
                                 && !test.expected_allowed
                                 && before.as_ref() != Some(&after)
                             {
                                 result.status = "failed".into();
                                 findings.push(Finding{id:hash(format!("{session_id}:{}:unauthorized-state",test.id)),rule:"unauthorized_state_change".into(),test_id:test.id.clone(),timestamp_ms,confidence:"verified_backend_state".into(),impact:"A forbidden identity changed synthetic backend state".into(),expected:"Forbidden requests must leave backend state unchanged".into(),actual:"Independent state readback changed after the forbidden request".into()});
                             }
-                            if let Some(pointer) = &w.state_pointer {
+                            if let (Some(pointer), Some(_)) =
+                                (&w.state_pointer, &test.transition_id)
+                            {
                                 let transition = w
                                     .transitions
                                     .iter()
@@ -358,6 +430,15 @@ pub fn execute_with_progress(
                             }
                         }
                     }
+                }
+                if result.status == "inconclusive"
+                    && result.reason.is_none()
+                    && test.expected_allowed
+                    && [401, 403].contains(&response.status)
+                    && test.relation == Some(Relation::SameTenantNonOwner)
+                    && !test.object_bound
+                {
+                    result.reason = Some("a same-tenant non-owner was refused, but the contract declares no object ownership for this workflow; declare an object model to judge ownership".into());
                 }
                 if result.status == "inconclusive" && result.reason.is_none() {
                     result.reason =

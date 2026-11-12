@@ -113,5 +113,17 @@ pub fn prepare(a: &Assessment, cancelled: Arc<AtomicBool>) -> Result<Plan, Strin
         }
     }
     let digest = hash(&serde_json::to_string(a).map_err(|e| e.to_string())?);
-    Ok(Plan{digest,created_ms:now_ms(),routes:inventory.into_values().collect(),workflows:a.workflows.clone(),tests,coverage,uncertainty:vec!["Coverage is bounded, not proof that every hidden API was discovered.".into(),"Route names are hints; privilege and business-rule findings require observed enforcement evidence.".into(),"Browser seeds are owner-captured navigation/network observations, not a built-in browser recorder.".into()]})
+    let mut uncertainty: Vec<String> = vec!["Coverage is bounded, not proof that every hidden API was discovered.".into(),"Route names are hints; privilege and business-rule findings require observed enforcement evidence.".into(),"Browser seeds are owner-captured navigation/network observations, not a built-in browser recorder.".into()];
+    for w in a.workflows.iter().filter(|w| w.object.is_none()) {
+        uncertainty.push(format!("Workflow '{}' declares no object model: its cross-identity cases judge roles and tenants, not resource ownership.", w.id));
+    }
+    Ok(Plan {
+        digest,
+        created_ms: now_ms(),
+        routes: inventory.into_values().collect(),
+        workflows: a.workflows.clone(),
+        tests,
+        coverage,
+        uncertainty,
+    })
 }

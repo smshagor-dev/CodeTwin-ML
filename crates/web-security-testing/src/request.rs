@@ -176,6 +176,19 @@ impl ScopedRequester {
         self.send_with_redaction_secrets(method, url, body, extra_headers, &[])
     }
 
+    /// Same scope, budget and pinning checks as `send`, but the request leaves only at
+    /// `start_at`, after client setup, so bounded concurrent checks start together.
+    pub fn send_at(
+        &self,
+        method: Method,
+        url: &Url,
+        body: Option<&str>,
+        extra_headers: &[(&str, &str)],
+        start_at: Instant,
+    ) -> Result<ObservedResponse, RequestError> {
+        self.send_inner(method, url, body, extra_headers, &[], Some(start_at))
+    }
+
     pub(crate) fn send_with_redaction_secrets(
         &self,
         method: Method,
@@ -183,6 +196,25 @@ impl ScopedRequester {
         body: Option<&str>,
         extra_headers: &[(&str, &str)],
         additional_redaction_secrets: &[String],
+    ) -> Result<ObservedResponse, RequestError> {
+        self.send_inner(
+            method,
+            url,
+            body,
+            extra_headers,
+            additional_redaction_secrets,
+            None,
+        )
+    }
+
+    fn send_inner(
+        &self,
+        method: Method,
+        url: &Url,
+        body: Option<&str>,
+        extra_headers: &[(&str, &str)],
+        additional_redaction_secrets: &[String],
+        start_at: Option<Instant>,
     ) -> Result<ObservedResponse, RequestError> {
         self.policy.assert_url(url)?;
         let attach_credentials = self.policy.credentials_allowed_for(url);
@@ -237,6 +269,12 @@ impl ScopedRequester {
                 &custom_headers,
                 &extra_headers,
             );
+            if let Some(at) = start_at {
+                thread::sleep(at.saturating_duration_since(Instant::now()));
+                if self.cancelled.load(Ordering::SeqCst) {
+                    return Err(RequestError::Cancelled);
+                }
+            }
 
             let started = Instant::now();
             let response = match request.send() {

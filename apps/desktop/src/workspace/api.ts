@@ -448,11 +448,25 @@ export const workspaceApi = {
   cancelIndex() {
     return invoke<boolean>("cancel_project_index");
   },
+  indexCheckpoint(projectId: string) {
+    return invoke<import("./types").IndexCheckpoint | null>("project_index_checkpoint", { projectId });
+  },
   indexHistory(projectId: string, limit = 20) {
     return invoke<import("./types").IndexRunRecord[]>("index_history", { projectId, limit });
   },
+  listIndexedFilePage(
+    projectId: string,
+    search: string | null = null,
+    cursor: import("./types").FilePageCursor | null = null,
+    pageSize = 250,
+  ) {
+    return invoke<import("./types").FilePage>("list_indexed_file_page", { projectId, search, cursor, pageSize });
+  },
   listFiles(projectId: string, search: string | null = null, limit = 500) {
     return invoke<SourceFileRecord[]>("list_project_files", { projectId, search, limit });
+  },
+  listFileSymbols(fileId: string, limit = 500) {
+    return invoke<SymbolRecord[]>("list_file_symbols", { fileId, limit });
   },
   searchSymbols(projectId: string, query: string, kind: string | null = null, limit = 500) {
     return invoke<SymbolRecord[]>("search_symbols", {

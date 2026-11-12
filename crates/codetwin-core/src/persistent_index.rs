@@ -9,6 +9,7 @@ use std::{
 use rusqlite::{params, Connection, OptionalExtension, Params};
 use serde_json::{json, Value};
 use source_indexer::{IndexResult, IndexedFile, IndexedImportBinding, IndexedSymbol, ParseState};
+pub use source_indexer::IndexProgress;
 use thiserror::Error;
 
 use crate::{
@@ -17,6 +18,8 @@ use crate::{
     symbol_fingerprint, AnalysisStatus, Database, GraphSummary, IndexDelta, IndexSummary,
     PhpPsr4Root, ProjectRecord,
 };
+
+mod streaming;
 
 const DEFAULT_CONFIG_JSON: &str = "{}";
 const MAX_COMPOSER_JSON_BYTES: u64 = 1024 * 1024;
@@ -105,6 +108,17 @@ pub enum IndexServiceError {
     UnsafeRelativePath(String),
     #[error("coverage integrity error: {0}")]
     CoverageIntegrity(String),
+    #[error("source file changed after staging: {0}")]
+    SourceChanged(String),
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct IndexCheckpoint {
+    pub project_id: String,
+    pub run_id: String,
+    pub staged_files: usize,
+    pub updated_at: String,
+    pub status: String,
 }
 
 pub struct ProjectIndexService<'a> {
@@ -116,12 +130,32 @@ impl<'a> ProjectIndexService<'a> {
         Self { database }
     }
 
+    /// A persisted incomplete source import can resume with the same project path.
+    pub fn checkpoint(&self, project_id: &str) -> Result<Option<IndexCheckpoint>, IndexServiceError> {
+        self.database.connection().query_row(
+            "SELECT r.project_id, r.run_id, COUNT(f.relative_path_identity),
+                    r.updated_at, r.status
+             FROM source_index_stream_runs r
+             LEFT JOIN source_index_stream_files f ON f.project_id = r.project_id
+             WHERE r.project_id = ?1
+             GROUP BY r.project_id, r.run_id, r.updated_at, r.status",
+            [project_id],
+            |row| Ok(IndexCheckpoint {
+                project_id: row.get(0)?,
+                run_id: row.get(1)?,
+                staged_files: to_usize(row.get::<_, i64>(2)?),
+                updated_at: row.get(3)?,
+                status: row.get(4)?,
+            }),
+        ).optional().map_err(Into::into)
+    }
+
     pub fn open_project(&self, root: impl AsRef<Path>) -> Result<ProjectRecord, IndexServiceError> {
         open_project(self.database.connection(), root.as_ref())
     }
 
     pub fn index_project(&self, root: impl AsRef<Path>) -> Result<IndexSummary, IndexServiceError> {
-        self.index_project_internal(root.as_ref(), None, false)
+        self.index_project_internal(root.as_ref(), None, false, None)
     }
 
     pub fn index_project_with_cancel(
@@ -129,14 +163,14 @@ impl<'a> ProjectIndexService<'a> {
         root: impl AsRef<Path>,
         cancelled: &AtomicBool,
     ) -> Result<IndexSummary, IndexServiceError> {
-        self.index_project_internal(root.as_ref(), Some(cancelled), false)
+        self.index_project_internal(root.as_ref(), Some(cancelled), false, None)
     }
 
     pub fn rebuild_project(
         &self,
         root: impl AsRef<Path>,
     ) -> Result<IndexSummary, IndexServiceError> {
-        self.index_project_internal(root.as_ref(), None, true)
+        self.index_project_internal(root.as_ref(), None, true, None)
     }
 
     pub fn rebuild_project_with_cancel(
@@ -144,7 +178,25 @@ impl<'a> ProjectIndexService<'a> {
         root: impl AsRef<Path>,
         cancelled: &AtomicBool,
     ) -> Result<IndexSummary, IndexServiceError> {
-        self.index_project_internal(root.as_ref(), Some(cancelled), true)
+        self.index_project_internal(root.as_ref(), Some(cancelled), true, None)
+    }
+
+    pub fn index_project_with_progress(
+        &self,
+        root: impl AsRef<Path>,
+        cancelled: &AtomicBool,
+        progress: &dyn Fn(IndexProgress),
+    ) -> Result<IndexSummary, IndexServiceError> {
+        self.index_project_internal(root.as_ref(), Some(cancelled), false, Some(progress))
+    }
+
+    pub fn rebuild_project_with_progress(
+        &self,
+        root: impl AsRef<Path>,
+        cancelled: &AtomicBool,
+        progress: &dyn Fn(IndexProgress),
+    ) -> Result<IndexSummary, IndexServiceError> {
+        self.index_project_internal(root.as_ref(), Some(cancelled), true, Some(progress))
     }
 
     fn index_project_internal(
@@ -152,7 +204,13 @@ impl<'a> ProjectIndexService<'a> {
         root: &Path,
         cancelled: Option<&AtomicBool>,
         full_rebuild: bool,
+        progress: Option<&dyn Fn(IndexProgress)>,
     ) -> Result<IndexSummary, IndexServiceError> {
+        if let (Some(cancelled), Some(notify)) = (cancelled, progress) {
+            // A streamed import establishes an index snapshot; it does not
+            // certify full security/coverage analysis across all source files.
+            return streaming::index_streamed(self, root, cancelled, full_rebuild, notify);
+        }
         let started = Instant::now();
         let project = self.open_project(root)?;
         let root = PathBuf::from(&project.root_path);
@@ -3440,6 +3498,36 @@ fn validate_run_integrity(
             "run {run_id}: {unaccounted} ledgered file(s) have unaccounted lines"
         )));
     }
+    Ok(())
+}
+
+fn finish_run(
+    connection: &Connection,
+    run_id: &str,
+    delta: &IndexDelta,
+    duration_ms: u64,
+) -> Result<(), rusqlite::Error> {
+    cached_execute(connection,
+        "UPDATE analysis_runs SET \
+           status = 'completed', finished_at = CURRENT_TIMESTAMP, \
+           files_scanned = ?2, files_added = ?3, files_modified = ?4, files_unchanged = ?5, files_deleted = ?6, \
+           symbols_added = ?7, symbols_updated = ?8, symbols_removed = ?9, parse_errors = ?10, skipped_files = ?11, \
+           duration_ms = ?12 WHERE id = ?1",
+        params![
+            run_id,
+            to_i64(delta.files_scanned),
+            to_i64(delta.files_added),
+            to_i64(delta.files_modified),
+            to_i64(delta.files_unchanged),
+            to_i64(delta.files_deleted),
+            to_i64(delta.symbols_added),
+            to_i64(delta.symbols_updated),
+            to_i64(delta.symbols_removed),
+            to_i64(delta.parse_errors),
+            to_i64(delta.skipped_files),
+            i64::try_from(duration_ms).unwrap_or(i64::MAX),
+        ],
+    )?;
     Ok(())
 }
 

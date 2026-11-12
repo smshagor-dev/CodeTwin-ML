@@ -343,3 +343,22 @@
 .aw .aw-term-bar .aw-term-title { flex: 1 1 auto; }
 .aw .aw-term-bar .aw-spacer { display: none; }
 .aw .aw-term-badge, .aw .aw-term-btn { white-space: nowrap; }
+
+
+/* The Workspace scope view pages its results; it never renders an entire
+   multi-million-file index into browser memory. */
+.aw .aw-scope { padding: 12px 16px; border-bottom: 1px solid var(--aw-border); background: var(--aw-surface, transparent); }
+.aw .aw-scope-heading, .aw .aw-scope-footer { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px; }
+.aw .aw-scope-heading strong { color: var(--aw-text); }
+.aw .aw-scope-heading p, .aw .aw-scope-footer span { color: var(--aw-muted); font-size: 12px; margin: 3px 0 0; }
+.aw .aw-scope-search { display: flex; flex-wrap: wrap; gap: 6px; }
+.aw .aw-scope-search input { background: var(--aw-bg, #101625); color: var(--aw-text); border: 1px solid var(--aw-border); border-radius: 6px; padding: 7px 10px; width: min(280px, 68vw); }
+.aw .aw-scope-items { margin: 9px 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(260px, 100%), 1fr)); gap: 4px 12px; max-height: 140px; overflow: auto; }
+.aw .aw-scope-items > span { display: flex; flex-direction: column; min-width: 0; padding: 3px 5px; border: 1px solid var(--aw-border); border-radius: 5px; font-size: 11px; }
+.aw .aw-scope-items b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; color: var(--aw-text); }
+.aw .aw-scope-items small { font-size: 10px; color: var(--aw-muted); }
+.aw .aw-scope-footer > div { display: flex; gap: 6px; }
+@media (max-width: 640px) {
+  .aw .aw-scope-heading, .aw .aw-scope-search { width: 100%; }
+  .aw .aw-scope-search input { flex: 1 1 auto; }
+}

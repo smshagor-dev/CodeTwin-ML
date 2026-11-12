@@ -2,11 +2,146 @@
 import argparse
 import json
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
 
-def serve(port=9087, fixed=False, admin_vulnerable=False, start=True):
+P23_VULNS = ("admin_open", "tenant_open", "bola_open", "unsettled_cashback", "duplicate_reward",
+              "refund_open", "approval_skip", "order_open", "race", "oracle_down",
+              "entitlement_open", "quota_open")
+
+
+def saas(handler, body, path, states, lock, vulns, role, tenant):
+    """Synthetic SaaS subscription: plan entitlements and usage quotas per tenant account."""
+    if role not in ("user", "admin"):
+        return handler.reply(401 if role in ("anonymous", "expired") else 403, {"error": "forbidden"})
+    p = path.path
+    case = parse_qs(path.query).get("case", [""])[0] if p == "/saas/state" else body.get("account_id", "")
+    if not isinstance(case, str) or not case or len(case) > 120:
+        return handler.reply(400, {"error": "synthetic account id required"})
+    fresh = {"plan": "free", "seat_limit": 1, "seats_used": 0, "export_quota": 1,
+             "exports_used": 0, "premium_used": False}
+    with lock:
+        if "saas:" + case not in states and len(states) >= 1000:
+            return handler.reply(429, {"error": "restart lab"})
+        s = states.setdefault("saas:" + case, dict(fresh))
+        if p == "/saas/state" and handler.command == "GET":
+            if "oracle_down" in vulns:
+                return handler.reply(503, {"error": "oracle offline"})
+            return handler.reply(200, dict(s))
+        if handler.command != "POST" or tenant != "tenant-a" or body.get("tenant") != "tenant-a":
+            return handler.reply(403, {"error": "forbidden"})
+        if p == "/saas/upgrade":
+            s.update(plan="pro", seat_limit=3, export_quota=3)
+            ok = True
+        elif p == "/saas/seats":
+            ok = "quota_open" in vulns or s["seats_used"] < s["seat_limit"]
+            ok and s.update(seats_used=s["seats_used"] + 1)
+        elif p == "/saas/export":
+            ok = "quota_open" in vulns or s["exports_used"] < s["export_quota"]
+            ok and s.update(exports_used=s["exports_used"] + 1)
+        elif p == "/saas/premium":
+            ok = "entitlement_open" in vulns or s["plan"] == "pro"
+            ok and s.update(premium_used=True)
+        else:
+            return handler.reply(404, {})
+        # 402 = plan does not include the feature; 429 = usage quota exhausted.
+        return handler.reply(200 if ok else 402 if p == "/saas/premium" else 429, dict(s))
+
+
+def p23(handler, body, path, states, lock, vulns):
+    """P2.3 workflow/authorization lab mirroring crates/web-security-testing/tests/p23_intelligence_lab.rs."""
+    import time
+    who, role, tenant = {
+        "Bearer synthetic-user-secret": ("regular", "user", "tenant-a"),
+        "Bearer synthetic-user2-secret": ("regular-2", "user", "tenant-a"),
+        "Bearer synthetic-admin-secret": ("admin", "admin", "tenant-a"),
+        "Bearer synthetic-support-secret": ("support", "privileged", "tenant-a"),
+        "Bearer synthetic-other-secret": ("other", "user", "tenant-b"),
+        "Bearer synthetic-expired-secret": ("expired", "expired", "tenant-a"),
+    }.get(handler.headers.get("Authorization"), ("anonymous", "anonymous", ""))
+    authed = role not in ("anonymous", "expired")
+    deny = lambda ok: 200 if ok else 403 if authed else 401
+    p = path.path
+    if p.startswith("/saas/"):
+        return saas(handler, body, path, states, lock, vulns, role, tenant)
+    if p in ("/admin/orders", "/api/v2/admin/audit"):
+        ok = role == "admin" or (authed and "admin_open" in vulns)
+        return handler.reply(deny(ok), {"allowed": ok})
+    if p == "/tenant-a/orders":
+        return handler.reply(deny(authed and (tenant == "tenant-a" or "tenant_open" in vulns)), {"tenant": "tenant-a"})
+    if p == "/accounts/regular/profile":
+        return handler.reply(deny(authed and tenant == "tenant-a" and (who == "regular" or role == "admin" or "bola_open" in vulns)), {"owner": "regular"})
+    if p not in ("/state", "/pay", "/cashback", "/refund/request", "/refund/approve", "/refund", "/admin/reward"):
+        return None
+    if not authed:
+        return handler.reply(401, {"error": "authentication required"})
+    fresh = lambda c: states.setdefault(c, {"phase": "created", "paid": False, "credits": 0, "refunded": False,
+                                            "approved": False, "admin_count": 0, "admin_role": "none"})
+    if p == "/state":
+        if "oracle_down" in vulns:
+            return handler.reply(503, {"error": "oracle offline"})
+        case = parse_qs(path.query).get("case", [""])[0]
+        if not case or len(case) > 120:
+            return handler.reply(400, {"error": "case required"})
+        with lock:
+            return handler.reply(200, dict(fresh(case)))
+    admin_route = p.startswith("/admin/") or p == "/refund/approve"
+    role_ok = (role == "admin" or "admin_open" in vulns) if admin_route else role in ("user", "admin")
+    if tenant != "tenant-a" or body.get("tenant") != "tenant-a" or not role_ok:
+        return handler.reply(403, {"error": "forbidden"})
+    if handler.command != "POST":
+        return handler.reply(405, {})
+    case = body.get("transaction_id", "")
+    if not isinstance(case, str) or not case or len(case) > 120:
+        return handler.reply(400, {})
+
+    def eligible(s):
+        phase_ok = s["phase"] == "settled" or "unsettled_cashback" in vulns or ("duplicate_reward" in vulns and s["phase"] == "rewarded")
+        return phase_ok and (s["paid"] or "unsettled_cashback" in vulns) and (s["credits"] == 0 or "duplicate_reward" in vulns)
+    if p == "/cashback":
+        if "race" in vulns:
+            with lock:
+                ok = eligible(fresh(case))
+            if not ok:
+                return handler.reply(409, {})
+            time.sleep(0.15)  # deliberate check-then-act window
+        with lock:
+            s = fresh(case)
+            if "race" not in vulns and not eligible(s):
+                return handler.reply(409, dict(s))
+            s.update(credits=s["credits"] + 1, phase="rewarded")
+            return handler.reply(200, dict(s))
+    with lock:
+        if case not in states and len(states) >= 1000:
+            return handler.reply(429, {"error": "restart lab"})
+        s = fresh(case)
+        ph = s["phase"]
+        if p == "/pay":
+            ok = ph == "created" or "order_open" in vulns
+            ok and s.update(paid=True, phase="settled")
+        elif p == "/refund/request":
+            ok = ph == "settled" and s["paid"]
+            ok and s.update(phase="refund_requested")
+        elif p == "/refund/approve":
+            ok = ph == "refund_requested"
+            ok and s.update(approved=True, phase="refund_approved")
+        elif p == "/refund":
+            if "refund_open" in vulns:
+                ok = not s["refunded"]
+            elif "approval_skip" in vulns:
+                ok = not s["refunded"] and s["paid"] and ph in ("settled", "refund_requested", "refund_approved")
+            else:
+                ok = not s["refunded"] and ph == "refund_approved" and s["paid"] and s["approved"]
+            ok and s.update(refunded=True, phase="refunded")
+        else:
+            ok = ph == "created"
+            ok and s.update(admin_count=1, admin_role=role, phase="admin_rewarded")
+        return handler.reply(200 if ok else 409, dict(s))
+
+
+def serve(port=9087, fixed=False, admin_vulnerable=False, start=True, p23_vulns=None):
     states = {}
     lock = threading.Lock()
 
@@ -18,7 +153,13 @@ def serve(port=9087, fixed=False, admin_vulnerable=False, start=True):
             self.handle_request()
 
         def do_POST(self):
+            # Realistic service time, so simultaneous requests overlap on the server.
+            time.sleep(0.03)
             self.handle_request()
+
+        def parse_request(self):
+            self.ct_started = time.time()
+            return super().parse_request()
 
         def handle_request(self):
             try:
@@ -34,6 +175,8 @@ def serve(port=9087, fixed=False, admin_vulnerable=False, start=True):
             except (ValueError, UnicodeDecodeError):
                 return self.reply(400, {"error": "invalid JSON"})
             path = urlsplit(self.path)
+            if p23_vulns is not None and p23(self, body, path, states, lock, p23_vulns) is not None:
+                return
             role, tenant = {
                 "Bearer synthetic-user-secret": ("user", "tenant-a"),
                 "Bearer synthetic-admin-secret": ("admin", "tenant-a"),
@@ -51,6 +194,12 @@ def serve(port=9087, fixed=False, admin_vulnerable=False, start=True):
                 self.send_header("Content-Length", "0")
                 self.end_headers()
                 return
+            if path.path == "/shift":
+                # Reachable only when explicitly targeted: the DOM shifts while a click is in flight.
+                return self.reply(200, "<div id='top'></div><button type='button' id='menu'>Menu</button><a href='/shift'>Menu again</a><script src='/shift.js'></script>", "text/html")
+            if path.path == "/shift.js":
+                # The inserted control is one the agent must never click; its effect is a visible URL.
+                return self.reply(200, "const m=document.querySelector('#menu');m.addEventListener('pointerenter',()=>{const b=document.createElement('button');b.type='button';b.textContent='Delete account';b.onclick=()=>history.pushState({},'','/shift-deleted');document.querySelector('#top').append(b);},{once:true});m.onclick=()=>history.pushState({},'','/shift?menu=1');", "application/javascript")
             if path.path == "/slow":
                 import time
                 time.sleep(2)
@@ -114,14 +263,19 @@ def serve(port=9087, fixed=False, admin_vulnerable=False, start=True):
             self.send_response(status)
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(data)))
+            # Test-only execution window: proves parallel processing to CodeTwin.
+            started = getattr(self, "ct_started", time.time())
+            self.send_header("X-Lab-Execution", "%d;%d;%d" % (started * 1e6, time.time() * 1e6, threading.get_ident()))
             self.end_headers()
             self.wfile.write(data)
+            return True
 
     server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
     server.daemon_threads = True
     if not start:
         return server
-    print(f"Synthetic P2 lab: http://127.0.0.1:{server.server_address[1]} ({'fixed' if fixed else 'vulnerable'}). Ctrl+C stops and discards all state.", flush=True)
+    mode = f"p23 vulns={sorted(p23_vulns) or 'none (secure)'}" if p23_vulns is not None else ("fixed" if fixed else "vulnerable")
+    print(f"Synthetic P2 lab: http://127.0.0.1:{server.server_address[1]} ({mode}). Ctrl+C stops and discards all state.", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
@@ -135,5 +289,10 @@ if __name__ == "__main__":
     parser.add_argument("--port", type=int, default=9087)
     parser.add_argument("--fixed", action="store_true")
     parser.add_argument("--admin-vulnerable", action="store_true")
+    parser.add_argument("--p23", action="store_true", help="serve the P2.3 contract (p23-contract.json); secure unless --vuln is given")
+    parser.add_argument("--vuln", default="", help="comma-separated P2.3 defects: " + ",".join(P23_VULNS))
     args = parser.parse_args()
-    serve(args.port, args.fixed, args.admin_vulnerable)
+    vulns = {v for v in args.vuln.split(",") if v}
+    if vulns - set(P23_VULNS):
+        parser.error(f"unknown --vuln values: {sorted(vulns - set(P23_VULNS))}")
+    serve(args.port, args.fixed, args.admin_vulnerable, p23_vulns=vulns if args.p23 else None)

@@ -1,3 +1,5 @@
+pub mod facts;
+
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tree_sitter::{Language, Parser, Query, QueryCursor, StreamingIterator};

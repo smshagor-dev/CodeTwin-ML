@@ -10,6 +10,8 @@ pub enum DiscoveryError {
     MissingRoot(String),
     #[error("project root is not a directory: {0}")]
     NotDirectory(String),
+    #[error("project discovery could not enumerate all directories: {0}")]
+    Traversal(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -42,16 +44,18 @@ pub fn discover_project(root: impl AsRef<Path>) -> Result<ProjectProfile, Discov
     let mut ci_providers = BTreeSet::new();
     let mut project_kinds = BTreeSet::new();
 
+    // Traverse the entire source tree, not an arbitrary five-directory depth.
+    // Prune generated folders before descent to avoid enumerating vendor trees.
     for entry in WalkDir::new(root)
-        .max_depth(5)
         .follow_links(false)
         .into_iter()
-        .filter_map(Result::ok)
+        .filter_entry(|entry| {
+            let relative = entry.path().strip_prefix(root).unwrap_or(entry.path());
+            !should_skip(relative)
+        })
     {
+        let entry = entry.map_err(|error| DiscoveryError::Traversal(error.to_string()))?;
         let path = entry.path();
-        if should_skip(path) {
-            continue;
-        }
         if path.is_file() {
             detect_language(path, &mut languages);
             detect_marker(
@@ -206,6 +210,19 @@ mod tests {
     use super::discover_project;
     use std::fs;
     use tempfile::tempdir;
+
+    #[test]
+    fn detects_source_beyond_legacy_five_directory_depth() {
+        let dir = tempdir().expect("directory");
+        let mut nested = dir.path().to_path_buf();
+        for _ in 0..7 {
+            nested.push("nested");
+            fs::create_dir_all(&nested).expect("nested");
+        }
+        fs::write(nested.join("service.py"), "print('hello')").expect("source");
+        let profile = discover_project(dir.path()).expect("discover");
+        assert!(profile.languages.iter().any(|language| language == "Python"));
+    }
 
     #[test]
     fn discovers_stack_from_real_files() {
