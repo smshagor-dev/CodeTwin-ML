@@ -438,11 +438,13 @@ fn run_scan_background(
                 if cancelled.load(Ordering::SeqCst) {
                     return Err("scan cancelled before completion was committed".to_string());
                 }
-                // Write the independent coverage receipt before terminal status so
-                // persistence failure cannot produce an apparently verified scan.
+                // Terminal status and coverage are one SQLite transaction.
                 store
-                    .record_coverage(
+                    .complete_with_coverage(
                         scan_id,
+                        endpoints_total,
+                        requests_total,
+                        persisted_findings,
                         &WebScanCoverageRecord {
                             scan_id: scan_id.to_string(),
                             execution_finished: true,
@@ -456,16 +458,6 @@ fn run_scan_background(
                             request_budget_exhausted: outcome.coverage.request_budget_exhausted,
                             limitation_reason: outcome.coverage.limitation_reason.clone(),
                         },
-                    )
-                    .map_err(|error| error.to_string())?;
-                store
-                    .update_progress(
-                        scan_id,
-                        "completed",
-                        "completed",
-                        endpoints_total,
-                        requests_total,
-                        persisted_findings,
                     )
                     .map_err(|error| error.to_string())?;
                 Ok(persisted_findings)
