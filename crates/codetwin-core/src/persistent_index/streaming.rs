@@ -31,6 +31,7 @@ struct StagedFile {
     content_hash: Option<String>,
     kind: String,
     payload: Option<String>,
+    reason: Option<String>,
 }
 
 /// Resume only staged data matching this exact project path, mode and parser
@@ -189,6 +190,9 @@ fn flush_stage(
             StreamEntry::Skipped(file) => {
                 (file.relative_path, None, "skipped", None, Some(file.reason))
             }
+            StreamEntry::Unparsed(file) => {
+                (file.relative_path, None, "unparsed", None, Some(file.reason))
+            }
             StreamEntry::ReuseStaged { .. } => unreachable!(),
         };
         let identity = normalize_relative_path(&path, case_insensitive)
@@ -233,6 +237,7 @@ fn page(
         |row| Ok(StagedFile {
             identity: row.get(0)?, relative_path: row.get(1)?,
             content_hash: row.get(2)?, kind: row.get(3)?, payload: row.get(4)?,
+            reason: row.get(5)?,
         }),
     )?;
     Ok(rows.collect::<Result<Vec<_>, _>>()?)
@@ -242,7 +247,7 @@ fn ensure_source_unchanged(
     root: &Path,
     entry: &StagedFile,
 ) -> Result<(), IndexServiceError> {
-    if entry.kind == "skipped" { return Ok(()); }
+    if entry.kind == "skipped" || entry.kind == "unparsed" { return Ok(()); }
     let expected = entry.content_hash.as_deref().ok_or_else(|| {
         IndexServiceError::Io(std::io::Error::other("missing staged content digest"))
     })?;
