@@ -562,7 +562,7 @@ pub fn index_project_to_sink(
             progress(IndexProgress {
                 phase: "indexing".into(), files_discovered: total,
                 files_processed: processed, files_total: Some(total),
-                percent: Some((processed.saturating_mul(99) / total.max(1)).min(99) as u8),
+                percent: Some((processed.saturating_mul(80) / total.max(1)).min(80) as u8),
                 current_file: Some(relative_path),
             });
         }
@@ -574,7 +574,7 @@ pub fn index_project_to_sink(
     }
     progress(IndexProgress {
         phase: "indexing".into(), files_discovered: total, files_processed: processed,
-        files_total: Some(total), percent: Some(99), current_file: None,
+        files_total: Some(total), percent: Some(80), current_file: None,
     });
     Ok(processed)
 }
