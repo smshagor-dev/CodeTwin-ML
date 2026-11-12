@@ -788,11 +788,48 @@ pub(super) fn index_streamed(
     );
     let connection = service.database.connection();
     let session = begin_stream(connection, &project, &fingerprint, full_rebuild)?;
+    // A resumed run must append after its previous persisted events. The
+    // streaming importer reports real progress, but its callbacks alone are
+    // ephemeral; persist them so a second Workspace view can poll during work.
+    let last_seq: i64 = connection.query_row(
+        "SELECT COALESCE(MAX(seq), 0) FROM scan_progress_events
+         WHERE project_id=?1 AND run_id=?2",
+        params![project.id, session.run_id],
+        |row| row.get(0),
+    )?;
+    let next_seq = std::cell::Cell::new(last_seq);
+    let persist_progress = |event: IndexProgress| {
+        let seq = next_seq.get().saturating_add(1);
+        next_seq.set(seq);
+        let phase = match event.phase.as_str() {
+            "discovering" => "stream_discovering",
+            "indexing" => "stream_indexing",
+            "persisting" => "stream_persisting",
+            "completed" => crate::scan_progress::PHASE_COMPLETED,
+            _ => "stream_progress",
+        };
+        let detail = serde_json::json!({
+            "stage": event.phase,
+            "percent": event.percent,
+            "files_total": event.files_total,
+            "files_discovered": event.files_discovered,
+            "current_file": event.current_file,
+        }).to_string();
+        // Telemetry is durable and run scoped; a failed write is not itself
+        // evidence of a completed scan. The Tauri progress event is still sent.
+        if let Err(error) = crate::scan_progress::record_phase_event(
+            connection, &project.id, &session.run_id, seq, phase,
+            Some(&detail), event.files_processed as u64,
+        ) {
+            eprintln!("CodeTwin scan progress persistence failed: {error}");
+        }
+        notify(event);
+    };
     let mut pending = Vec::<StreamEntry>::with_capacity(STAGE_BATCH_FILES);
     let result = source_indexer::index_project_to_sink(
         &project.root_path,
         cancelled,
-        notify,
+        &persist_progress,
         &|relative_path, digest| disposition(
             connection, &project, &fingerprint, full_rebuild, relative_path, digest,
         ),
@@ -817,6 +854,12 @@ pub(super) fn index_streamed(
                  WHERE id=?1",
                 [&session.run_id],
             );
+            let seq = next_seq.get().saturating_add(1);
+            next_seq.set(seq);
+            let _ = crate::scan_progress::record_phase_event(
+                connection, &project.id, &session.run_id, seq,
+                "stream_interrupted", Some(&error.to_string()), 0,
+            );
             return Err(error.into());
         }
     };
@@ -831,13 +874,13 @@ pub(super) fn index_streamed(
             "staged scope mismatch: {count} persisted, {processed} encountered"
         ))));
     }
-    notify(IndexProgress {
+    persist_progress(IndexProgress {
         phase: "persisting".into(), files_discovered: processed,
         files_processed: 0, files_total: Some(processed),
         percent: Some(80), current_file: None,
     });
     let output = promote(connection, &project, &session, &fingerprint, started, cancelled,
-        processed, notify);
+        processed, &persist_progress);
     if output.is_err() {
         let _ = connection.execute(
             "UPDATE analysis_runs SET status='interrupted', finished_at=CURRENT_TIMESTAMP
@@ -846,7 +889,7 @@ pub(super) fn index_streamed(
         );
     }
     if let Ok(summary) = &output {
-        notify(IndexProgress {
+        persist_progress(IndexProgress {
             phase: "completed".into(), files_discovered: processed,
             files_processed: processed, files_total: Some(processed),
             percent: Some(100), current_file: None,
