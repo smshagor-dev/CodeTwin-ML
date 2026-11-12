@@ -630,8 +630,24 @@ fn promote(
                 return Err(IndexServiceError::Index(source_indexer::IndexError::Cancelled));
             }
             delta.files_scanned += 1;
+            // Per-file inventory and verified line ledger, without a
+            // project-wide IndexResult allocation.
+            let mut coverage_unit = IndexResult::default();
+            let mut current_hash = BTreeMap::<String, String>::new();
             match row.kind.as_str() {
-                "skipped" => { delta.skipped_files += 1; }
+                "skipped" => {
+                    delta.skipped_files += 1;
+                    coverage_unit.skipped_files.push(source_indexer::SkippedFile {
+                        relative_path: row.relative_path.clone(),
+                        reason: row.reason.clone().unwrap_or_else(|| "skipped".into()),
+                    });
+                }
+                "unparsed" => {
+                    coverage_unit.inventoried_unparsed.push(source_indexer::SkippedFile {
+                        relative_path: row.relative_path.clone(),
+                        reason: row.reason.clone().unwrap_or_else(|| "no_native_parser".into()),
+                    });
+                }
                 "unchanged" => {
                     ensure_source_unchanged(&root, row)?;
                     let matching_live: bool = tx.query_row(
@@ -645,6 +661,10 @@ fn promote(
                         return Err(IndexServiceError::SourceChanged(row.relative_path.clone()));
                     }
                     delta.files_unchanged += 1;
+                    coverage_unit.unchanged_files.push(row.relative_path.clone());
+                    if let Some(hash) = row.content_hash.as_ref() {
+                        current_hash.insert(row.relative_path.clone(), hash.clone());
+                    }
                 }
                 "indexed" => {
                     ensure_source_unchanged(&root, row)?;
@@ -687,11 +707,14 @@ fn promote(
                     persist_routes(&tx, &project.id, &stable_id, &session.run_id, &file)?;
                     persist_route_mounts(&tx, &project.id, &stable_id, &session.run_id, &file)?;
                     persist_imports(&tx, &project.id, &stable_id, &session.run_id, &file)?;
+                    coverage_unit.indexed_files.push(file);
                 }
                 other => return Err(IndexServiceError::Io(std::io::Error::other(
                     format!("unknown staged index kind: {other}")
                 ))),
             }
+            build_scan_inventory(&tx, project, &session.run_id, &coverage_unit)?;
+            record_coverage_ledger(&tx, project, &session.run_id, &coverage_unit, &current_hash)?;
         }
         cursor = batch.last().map(|row| row.identity.clone());
         if delta.files_scanned % 128 < batch.len() || delta.files_scanned == total {
@@ -751,6 +774,9 @@ fn promote(
     resolve_imports_paged(&tx, project, cancelled)?;
     resolve_route_handlers_paged(&tx, &project.id, cancelled)?;
     materialize_graph_paged(&tx, &project.id, &session.run_id, cancelled)?;
+    // Completion is gated by per-line ledger integrity. Missing or unsupported
+    // source is retained as a coverage gap, never silently certified as audited.
+    validate_run_integrity(&tx, &project.id, &session.run_id)?;
     let graph = graph_summary(&tx, &project.id)?;
     let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     tx.execute(
