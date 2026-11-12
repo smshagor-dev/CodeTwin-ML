@@ -5,7 +5,7 @@ CREATE TABLE deep_scan_runs (
     project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
     index_run_id TEXT NOT NULL REFERENCES analysis_runs(id),
     root_path TEXT NOT NULL,
-    status TEXT NOT NULL CHECK(status IN ('planned','running','paused','cancelled','partial','verified','failed')),
+    status TEXT NOT NULL CHECK(status IN ('planned','running','paused','finalizing','cancelled','partial','verified','failed')),
     total_files INTEGER NOT NULL DEFAULT 0 CHECK(total_files >= 0),
     total_chunks INTEGER NOT NULL DEFAULT 0 CHECK(total_chunks >= 0),
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -16,7 +16,7 @@ CREATE TABLE deep_scan_runs (
 );
 CREATE INDEX idx_deep_scan_runs_project ON deep_scan_runs(project_id, created_at DESC);
 CREATE UNIQUE INDEX idx_deep_scan_project_active ON deep_scan_runs(project_id)
-    WHERE status IN ('planned','running','paused');
+    WHERE status IN ('planned','running','paused','finalizing');
 
 CREATE TABLE deep_scan_chunks (
     id TEXT PRIMARY KEY,
