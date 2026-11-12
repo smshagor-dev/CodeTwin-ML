@@ -936,6 +936,38 @@ mod tests {
     use tempfile::tempdir;
 
     #[test]
+    fn streamed_import_keeps_unsupported_files_in_the_coverage_inventory() {
+        let root = tempdir().expect("fixture");
+        fs::write(root.path().join("app.js"), "export const ok = 1;").expect("source");
+        fs::write(root.path().join("helper.lua"), "local ok = true").expect("unparsed");
+        let database = Database::open_in_memory().expect("database");
+        let service = ProjectIndexService::new(&database);
+        let indexed = index_streamed(
+            &service, root.path(), &AtomicBool::new(false), false, &|_| {}
+        ).expect("streamed index");
+        assert_eq!(indexed.delta.files_scanned, 2);
+        let total: i64 = database.connection().query_row(
+            "SELECT COUNT(*) FROM scan_file_inventory WHERE run_id=?1",
+            [&indexed.run_id], |row| row.get(0),
+        ).expect("inventory");
+        assert_eq!(total, 2);
+        let unparsed: i64 = database.connection().query_row(
+            "SELECT COUNT(*) FROM scan_file_inventory
+             WHERE run_id=?1 AND discovery_status='inventoried_unparsed'",
+            [&indexed.run_id], |row| row.get(0),
+        ).expect("unparsed inventory");
+        assert_eq!(unparsed, 1);
+        let verified = crate::security_analysis::CodeSecurityService::new(&database)
+            .analyze_project(&indexed.project_id).expect("security");
+        assert!(!verified.coverage_complete,
+            "a native SAST audit cannot claim unknown-language coverage");
+        let terminal = crate::scan_progress::latest(
+            database.connection(), &indexed.project_id, &indexed.run_id,
+        ).expect("progress").expect("terminal event");
+        assert_eq!(terminal.phase, crate::scan_progress::PHASE_COMPLETED);
+    }
+
+    #[test]
     fn staged_files_survive_a_stopped_attempt_and_do_not_replace_live_index() {
         let dir = tempdir().expect("fixture");
         for number in 0..45 {
