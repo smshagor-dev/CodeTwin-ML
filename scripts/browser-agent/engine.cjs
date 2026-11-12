@@ -127,10 +127,10 @@ async function run(c) {
     !/^p22-[a-zA-Z0-9-]+$/.test(c.session_id) ||
     !Number.isInteger(c.max_pages) ||
     c.max_pages < 1 ||
-    c.max_pages > 50 ||
+    c.max_pages > 100000 ||
     !Number.isInteger(c.max_states) ||
     c.max_states < 1 ||
-    c.max_states > 150
+    c.max_states > 100000
   )
     throw new Error("invalid configuration");
   if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(c.proxy_server))
@@ -266,7 +266,7 @@ async function run(c) {
     }
     for (
       let depth = 0;
-      depth < 8 && !stopped && states.size < c.max_states;
+      depth < 64 && !stopped && states.size < c.max_states;
       depth++
     ) {
       const elements = await page

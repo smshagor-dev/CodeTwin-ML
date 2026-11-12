@@ -480,6 +480,24 @@ export const workspaceApi = {
   securityFindings(projectId: string, status: string | null = null, limit = 500) {
     return invoke<SecurityFindingRecord[]>("list_security_findings", { projectId, status, limit });
   },
+  readSourceFile(projectId: string, relativePath: string) {
+    return invoke<{ relative_path: string; text: string; line_count: number; byte_size: number; truncated: boolean }>(
+      "read_source_file",
+      { projectId, relativePath },
+    );
+  },
+  listFileFindings(projectId: string, relativePath: string) {
+    return invoke<{ line_start: number; line_end: number; severity: string; category: string; title: string; description: string; cwe: string | null; status: string }[]>(
+      "list_file_findings",
+      { projectId, relativePath },
+    );
+  },
+  flaggedFiles(projectId: string) {
+    return invoke<{ relative_path: string; findings: number; top_severity: string }[]>(
+      "list_flagged_files",
+      { projectId },
+    );
+  },
   securityHistory(projectId: string, limit = 50) {
     return invoke<SecurityRunRecord[]>("security_history", { projectId, limit });
   },

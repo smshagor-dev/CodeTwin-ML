@@ -78,13 +78,27 @@ struct GoHealth {
     functions: Vec<String>,
 }
 
+/// Suppress the console window a console-subsystem child process (the Go security
+/// sidecar) would otherwise flash when spawned from the windowless desktop GUI.
+/// No-op off Windows.
+#[cfg(windows)]
+fn hide_console(command: &mut Command) {
+    use std::os::windows::process::CommandExt;
+    command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+}
+#[cfg(not(windows))]
+fn hide_console(_command: &mut Command) {}
+
 /// A bounded handshake prevents accidentally dispatching to an unrelated program.
 fn probe_binary(binary: &Path) -> Result<(), String> {
-    let mut child = Command::new(binary)
+    let mut command = Command::new(binary);
+    command
         .arg("--health")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::null());
+    hide_console(&mut command);
+    let mut child = command
         .spawn()
         .map_err(|_| "Cannot launch Go security engine for health check")?;
     let start = Instant::now();
@@ -167,10 +181,13 @@ fn local_plan(
         history,
     })
     .map_err(|_| "Cannot encode Go security plan request")?;
-    let mut child = Command::new(binary)
+    let mut command = Command::new(binary);
+    command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::null());
+    hide_console(&mut command);
+    let mut child = command
         .spawn()
         .map_err(|_| "Cannot start configured Go security engine")?;
     let write_result = child
@@ -268,11 +285,14 @@ fn local_refine(
     if body.len() > 8192 {
         return Err("Go refinement request exceeds the size budget".into());
     }
-    let mut child = Command::new(binary)
+    let mut command = Command::new(binary);
+    command
         .arg("--refine")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::null());
+    hide_console(&mut command);
+    let mut child = command
         .spawn()
         .map_err(|_| "Cannot start Go subtask refinement")?;
     let write_result = child
@@ -367,11 +387,14 @@ fn local_dispatch(binary: &Path, request: &serde_json::Value) -> Result<GoDispat
     if body.len() > 8192 {
         return Err("Approved task graph exceeds protocol limit".into());
     }
-    let mut child = Command::new(binary)
+    let mut command = Command::new(binary);
+    command
         .arg("--dispatch")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::null());
+    hide_console(&mut command);
+    let mut child = command
         .spawn()
         .map_err(|_| "Cannot start local Go scheduler")?;
     let write_result = child
@@ -838,11 +861,14 @@ fn local_adaptive_followup(binary: &Path, run: &AgentRun) -> Result<Option<TaskP
     if body.len() > 4096 {
         return Err("Adaptive follow-up metadata exceeded the size limit".into());
     }
-    let mut child = Command::new(binary)
+    let mut command = Command::new(binary);
+    command
         .arg("--followup")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::null());
+    hide_console(&mut command);
+    let mut child = command
         .spawn()
         .map_err(|_| "Could not start Go adaptive follow-up")?;
     let write_result = child

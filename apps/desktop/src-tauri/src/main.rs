@@ -593,6 +593,175 @@ fn get_file(
     })
 }
 
+/// One source file's text, read fresh from disk for the annotated code viewer.
+#[derive(serde::Serialize)]
+struct SourceFileContent {
+    relative_path: String,
+    text: String,
+    line_count: usize,
+    byte_size: u64,
+    truncated: bool,
+}
+
+/// Read one project file's source for the line-by-line annotated viewer.
+/// Traversal-safe (the canonicalized target must stay inside the canonicalized
+/// project root) and size-bounded so a huge file cannot stall the UI. Read-only.
+#[tauri::command]
+fn read_source_file(
+    project_id: String,
+    relative_path: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<SourceFileContent, String> {
+    const MAX_VIEW_BYTES: u64 = 4 * 1024 * 1024;
+    with_database(&state, |database| {
+        let root: String = database
+            .connection()
+            .query_row(
+                "SELECT root_path FROM projects WHERE id = ?1",
+                [&project_id],
+                |row| row.get(0),
+            )
+            .map_err(|error| format!("unknown project: {error}"))?;
+        let root = std::path::Path::new(&root)
+            .canonicalize()
+            .map_err(|error| format!("project root unavailable: {error}"))?;
+        let resolved = root
+            .join(&relative_path)
+            .canonicalize()
+            .map_err(|error| format!("file unavailable: {error}"))?;
+        if !resolved.starts_with(&root) {
+            return Err("path escapes the project root".into());
+        }
+        let byte_size = std::fs::metadata(&resolved)
+            .map_err(|error| error.to_string())?
+            .len();
+        let truncated = byte_size > MAX_VIEW_BYTES;
+        let mut bytes = std::fs::read(&resolved).map_err(|error| error.to_string())?;
+        bytes.truncate(byte_size.min(MAX_VIEW_BYTES) as usize);
+        let text = String::from_utf8_lossy(&bytes).into_owned();
+        let line_count = text.lines().count();
+        Ok(SourceFileContent {
+            relative_path,
+            text,
+            line_count,
+            byte_size,
+            truncated,
+        })
+    })
+}
+
+/// A security finding anchored to a line range of one file, for the viewer.
+#[derive(serde::Serialize)]
+struct FileFinding {
+    line_start: i64,
+    line_end: i64,
+    severity: String,
+    category: String,
+    title: String,
+    description: String,
+    cwe: Option<String>,
+    status: String,
+}
+
+/// Line-anchored findings for ONE file, joined via `finding_evidence.uri` (the
+/// file's relative path). This covers findings whose `file_id` is null (lexical /
+/// taint / crypto leads anchor by evidence path, not file id). Read-only.
+#[tauri::command]
+fn list_file_findings(
+    project_id: String,
+    relative_path: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<Vec<FileFinding>, String> {
+    with_database(&state, |database| {
+        let connection = database.connection();
+        let mut statement = connection
+            .prepare(
+                "SELECT ev.line_start, ev.line_end, fi.severity, fi.category, fi.title, \
+                        fi.description, fi.cwe, fi.status \
+                 FROM findings fi \
+                 JOIN finding_evidence ev ON ev.finding_id = fi.id \
+                 WHERE fi.project_id = ?1 AND ev.uri = ?2 \
+                   AND ev.line_start IS NOT NULL AND ev.line_start > 0 \
+                 ORDER BY ev.line_start, ev.line_end",
+            )
+            .map_err(|error| error.to_string())?;
+        let rows = statement
+            .query_map([project_id.as_str(), relative_path.as_str()], |row| {
+                let line_start: i64 = row.get::<_, Option<i64>>(0)?.unwrap_or(0);
+                Ok(FileFinding {
+                    line_start,
+                    line_end: row.get::<_, Option<i64>>(1)?.unwrap_or(line_start),
+                    severity: row.get::<_, Option<String>>(2)?.unwrap_or_default(),
+                    category: row.get::<_, Option<String>>(3)?.unwrap_or_default(),
+                    title: row.get::<_, Option<String>>(4)?.unwrap_or_default(),
+                    description: row.get::<_, Option<String>>(5)?.unwrap_or_default(),
+                    cwe: row.get::<_, Option<String>>(6)?,
+                    status: row.get::<_, Option<String>>(7)?.unwrap_or_default(),
+                })
+            })
+            .map_err(|error| error.to_string())?;
+        let mut findings = Vec::new();
+        for row in rows {
+            findings.push(row.map_err(|error| error.to_string())?);
+        }
+        Ok(findings)
+    })
+}
+
+/// A file that has at least one line-anchored finding, for the viewer's picker.
+#[derive(serde::Serialize)]
+struct FlaggedFile {
+    relative_path: String,
+    findings: i64,
+    top_severity: String,
+}
+
+/// Files with line-anchored findings (via `finding_evidence.uri`), ranked by
+/// worst severity then count — the entry points for the annotated viewer. These
+/// include non-code files (docs/config) that carry lexical findings but are not
+/// in the parser-indexed file list. Read-only.
+#[tauri::command]
+fn list_flagged_files(
+    project_id: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<Vec<FlaggedFile>, String> {
+    with_database(&state, |database| {
+        let connection = database.connection();
+        let mut statement = connection
+            .prepare(
+                "SELECT ev.uri, COUNT(*) AS n, \
+                        MIN(CASE fi.severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 \
+                            WHEN 'medium' THEN 2 WHEN 'low' THEN 3 ELSE 4 END) AS sev \
+                 FROM findings fi \
+                 JOIN finding_evidence ev ON ev.finding_id = fi.id \
+                 WHERE fi.project_id = ?1 AND ev.uri IS NOT NULL AND ev.line_start > 0 \
+                 GROUP BY ev.uri ORDER BY sev ASC, n DESC LIMIT 500",
+            )
+            .map_err(|error| error.to_string())?;
+        let rows = statement
+            .query_map([project_id.as_str()], |row| {
+                let severity = match row.get::<_, Option<i64>>(2)?.unwrap_or(4) {
+                    0 => "critical",
+                    1 => "high",
+                    2 => "medium",
+                    3 => "low",
+                    _ => "info",
+                };
+                Ok(FlaggedFile {
+                    relative_path: row.get::<_, Option<String>>(0)?.unwrap_or_default(),
+                    findings: row.get::<_, Option<i64>>(1)?.unwrap_or(0),
+                    top_severity: severity.to_string(),
+                })
+            })
+            .map_err(|error| error.to_string())?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(|error| error.to_string())?);
+        }
+        Ok(out)
+    })
+}
+
 #[tauri::command]
 fn list_file_symbols(
     file_id: String,
@@ -1335,6 +1504,9 @@ fn main() {
             security_graph_runs,
             list_project_files,
             get_file,
+            read_source_file,
+            list_file_findings,
+            list_flagged_files,
             list_file_symbols,
             search_symbols,
             get_symbol,

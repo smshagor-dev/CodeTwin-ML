@@ -2,6 +2,8 @@ import { useEffect, useMemo, useState } from "react";
 
 import { workspaceApi } from "../api";
 import { Icon } from "../Icon";
+import { AnnotatedFileViewer } from "../AnnotatedFileViewer";
+import { ScanProgressPanel } from "../ScanProgressPanel";
 import type { SourceFileRecord, SymbolRecord } from "../types";
 import { EmptyState, PageHeader, Panel, ProjectSelect, StatusBadge, shortPath } from "../ui";
 import { useWorkspace } from "../WorkspaceContext";
@@ -21,18 +23,23 @@ export function CodeAnalysisPage() {
 
   const [kind, setKind] = useState("all");
   const [selectedFileId, setSelectedFileId] = useState<string | null>(null);
+  const [flagged, setFlagged] = useState<{ relative_path: string; findings: number; top_severity: string }[]>([]);
+  const [viewerPath, setViewerPath] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
   async function load(projectId: string) {
     setLoading(true);
     try {
-      const [nextFiles, nextSymbols] = await Promise.all([
+      const [nextFiles, nextSymbols, nextFlagged] = await Promise.all([
         workspaceApi.listFiles(projectId, null, 500),
         workspaceApi.searchSymbols(projectId, "", null, 500),
+        workspaceApi.flaggedFiles(projectId).catch(() => []),
       ]);
       setFiles(nextFiles);
       setSymbols(nextSymbols);
+      setFlagged(nextFlagged);
       setSelectedFileId((current) => current && nextFiles.some((file) => file.id === current) ? current : nextFiles[0]?.id ?? null);
+      setViewerPath(nextFlagged[0]?.relative_path ?? nextFiles[0]?.relative_path ?? null);
     } catch (error) {
       setToast({ tone: "error", message: "Could not load code index: " + String(error) });
     } finally {
@@ -68,6 +75,7 @@ export function CodeAnalysisPage() {
 
   const kindCount = (value: string) => symbols.filter((symbol) => symbol.kind === value).length;
   const selectedFile = files.find((file) => file.id === selectedFileId) ?? null;
+  const currentPath = viewerPath ?? selectedFile?.relative_path ?? null;
 
   if (!projects.length) {
     return <><PageHeader eyebrow="PERSISTED SOURCE INDEX" title="Code Analysis" description="Browse Tree-sitter files and symbols from the existing CodeTwin index."/>
@@ -80,8 +88,34 @@ export function CodeAnalysisPage() {
         eyebrow="PERSISTED SOURCE INDEX"
         title="Code Analysis"
         description="Browse indexed files and symbols. Search by name, path or symbol type."
-        actions={<div className="ws-header-tools"><ProjectSelect projects={projects} value={activeProjectId} onChange={setActiveProjectId}/>{activeProject && <button className="ws-button ws-button-secondary" disabled={operation !== null} onClick={() => void reindexProject(activeProject).then(() => (activeProjectId ? load(activeProjectId) : undefined))}><Icon name="refresh"/>Re-index</button>}</div>}
+        actions={<div className="ws-header-tools"><ProjectSelect projects={projects} value={activeProjectId} onChange={setActiveProjectId}/>{activeProject && <button className="ws-button ws-button-secondary" disabled={operation !== null} onClick={() => void reindexProject(activeProject).then(() => (activeProjectId ? load(activeProjectId) : undefined))}><Icon name="refresh"/>Re-index</button>}{activeProject && <button className="ws-button ws-button-secondary" disabled={operation !== null} title="Re-scan every file and every line, ignoring the content-hash reuse cache" onClick={() => void reindexProject(activeProject, true).then(() => (activeProjectId ? load(activeProjectId) : undefined))}>Full rebuild</button>}</div>}
       />
+
+      {activeProjectId && <ScanProgressPanel projectId={activeProjectId} />}
+
+      {activeProjectId && flagged.length > 0 && (
+        <Panel title="Flagged files" action={<span className="ws-count">{flagged.length} with findings</span>}>
+          <div style={{ display: "flex", flexWrap: "wrap", gap: "8px" }}>
+            {flagged.map((f) => (
+              <button
+                key={f.relative_path}
+                className={`ws-button ws-button-secondary${currentPath === f.relative_path ? " selected" : ""}`}
+                title={`${f.relative_path} — ${f.findings} finding${f.findings === 1 ? "" : "s"} (${f.top_severity})`}
+                onClick={() => setViewerPath(f.relative_path)}
+              >
+                {f.relative_path.split("/").pop()} · {f.findings}
+              </button>
+            ))}
+          </div>
+        </Panel>
+      )}
+
+      {activeProjectId && currentPath && (
+        <AnnotatedFileViewer
+          projectId={activeProjectId}
+          relativePath={currentPath}
+        />
+      )}
 
       <section className="ws-analysis-metrics">
         <div><span><Icon name="file"/></span><strong>{files.length}</strong><small>Indexed files</small></div>
@@ -96,7 +130,7 @@ export function CodeAnalysisPage() {
           <div className="ws-language-strip">{languages.slice(0, 8).map(([language, count]) => <span key={language}>{language}<b>{count}</b></span>)}</div>
           <div className="ws-file-list">
             {files.filter((file) => !query.trim() || file.relative_path.toLowerCase().includes(query.trim().toLowerCase()) || symbols.some((symbol) => symbol.file_id === file.id && symbol.name.toLowerCase().includes(query.trim().toLowerCase()))).map((file) => (
-              <button key={file.id} className={file.id === selectedFileId ? "selected" : ""} onClick={() => setSelectedFileId(file.id)}>
+              <button key={file.id} className={file.id === selectedFileId ? "selected" : ""} onClick={() => { setSelectedFileId(file.id); setViewerPath(file.relative_path); }}>
                 <Icon name="file" size={17}/><span><strong title={file.relative_path}>{shortPath(file.relative_path, 46)}</strong><small>{file.language ?? "Unknown"} · {file.parse_state ?? "state unavailable"}</small></span>
               </button>
             ))}

@@ -215,8 +215,10 @@ impl Drop for Process {
             }
             #[cfg(windows)]
             {
+                use std::os::windows::process::CommandExt;
                 let _ = Command::new("taskkill")
                     .args(["/F", "/T", "/PID", &self.0.id().to_string()])
+                    .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
                     .stdout(Stdio::null())
                     .stderr(Stdio::null())
                     .status();
@@ -456,12 +458,17 @@ pub fn explore(
     scope.response_limit_bytes = scope.response_limit_bytes.min(2_097_152);
     scope.retry_limit = 0;
     let policy = ScopePolicy::new(scope).map_err(|e| e.to_string())?;
+    // Page/state/duration ceilings are deliberately high, not tight: an authorized
+    // crawl must be able to visit *every* reachable page (it stops naturally when
+    // the link queue drains), so these only guard against a pathological
+    // infinite-URL target, never cap a real full scan. Authorization and scope
+    // remain hard, non-negotiable gates above.
     if !config.scope.authorization_confirmed
         || config.max_pages == 0
-        || config.max_pages > 50
+        || config.max_pages > 100_000
         || config.max_states == 0
-        || config.max_states > 150
-        || !(1000..=300_000).contains(&config.duration_ms)
+        || config.max_states > 100_000
+        || !(1000..=86_400_000).contains(&config.duration_ms)
         || config.identity_id.len() > 128
         || !session_id.starts_with("p22-")
         || !session_id
@@ -515,6 +522,13 @@ pub fn explore(
     {
         use std::os::unix::process::CommandExt;
         command.process_group(0);
+    }
+    // Suppress the console window the Node sidecar would otherwise flash when
+    // spawned from the windowless desktop GUI on Windows.
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
     let mut child = Process(
         command
@@ -888,7 +902,7 @@ mod tests {
         )
         .is_err());
         config.scope.authorization_confirmed = true;
-        config.max_states = 151;
+        config.max_states = 100_001;
         assert!(explore(
             &config,
             &runtime,
