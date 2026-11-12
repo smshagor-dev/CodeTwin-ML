@@ -40,8 +40,10 @@ fn capped_decl_depth(
     while let Some(id) = parent {
         if !seen.insert(id.clone()) { break; }
         let next: Option<Option<String>> = conn.query_row(
-            "SELECT parent_symbol_id FROM symbols
-             WHERE id=?1 AND project_id=?2 AND is_active=1",
+            "SELECT s.parent_symbol_id FROM symbols s
+             JOIN files f ON f.id=s.file_id
+             WHERE s.id=?1 AND s.project_id=?2 AND s.is_active=1
+               AND f.is_active=1",
             params![id,project_id], |row| row.get(0),
         ).optional()?;
         let Some(next) = next else { break };
