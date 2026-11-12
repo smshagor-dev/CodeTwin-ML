@@ -191,6 +191,16 @@ pub(super) fn scan_streamed(
             files_skipped = files_skipped.saturating_add(1);
             continue;
         };
+        // The underlying regex engine intentionally skips long lines and
+        // explicitly suppressed lines. Both are excluded observations, not
+        // evidence that no secret exists. Never close old findings from an
+        // incomplete scan without an explicit coverage receipt for these gaps.
+        if text.split_inclusive('\n').any(|line| {
+            line.len() > secret_scanner::MAX_LINE_BYTES
+                || line.contains(secret_scanner::SUPPRESSION_MARKER)
+        }) {
+            coverage_complete = false;
+        }
         files_scanned = files_scanned.saturating_add(1);
         for finding in secret_scanner::scan_text(&relative_path, &text) {
             if text.get(finding.secret_range.0..finding.secret_range.1).is_none() {
@@ -275,6 +285,25 @@ mod tests {
         let summary = SecretScanningService::new(&db).scan_project(&id).unwrap();
         assert!(summary.files_considered >= 2);
         assert!(summary.files_scanned >= 2);
+    }
+
+    #[test]
+    fn long_or_explicitly_suppressed_lines_cannot_claim_full_secret_coverage() {
+        let folder = tempfile::tempdir().unwrap();
+        fs::write(folder.path().join("root.js"), "export const value = 1;").unwrap();
+        let db = Database::open_in_memory().unwrap();
+        let id = crate::ProjectIndexService::new(&db)
+            .index_project(folder.path()).unwrap().project_id;
+        fs::write(folder.path().join("long.js"), "a".repeat(secret_scanner::MAX_LINE_BYTES + 1))
+            .unwrap();
+        fs::write(
+            folder.path().join("suppressed.js"),
+            format!("const value = true; // {}\n", secret_scanner::SUPPRESSION_MARKER),
+        ).unwrap();
+        let summary = SecretScanningService::new(&db).scan_project(&id).unwrap();
+        assert!(!summary.coverage_complete);
+        assert_eq!(summary.findings_resolved, 0);
+        assert!(summary.files_scanned >= 3);
     }
 
     #[test]
