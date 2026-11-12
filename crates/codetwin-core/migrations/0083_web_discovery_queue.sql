@@ -9,6 +9,7 @@ CREATE TABLE web_discovery_runs (
     failed_count INTEGER NOT NULL DEFAULT 0 CHECK(failed_count >= 0),
     skipped_count INTEGER NOT NULL DEFAULT 0 CHECK(skipped_count >= 0),
     omitted_links INTEGER NOT NULL DEFAULT 0 CHECK(omitted_links >= 0),
+    truncated_count INTEGER NOT NULL DEFAULT 0 CHECK(truncated_count >= 0),
     requests_observed INTEGER NOT NULL DEFAULT 0 CHECK(requests_observed >= 0),
     response_bytes INTEGER NOT NULL DEFAULT 0 CHECK(response_bytes >= 0),
     message TEXT,
