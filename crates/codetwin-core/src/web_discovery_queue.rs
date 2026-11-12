@@ -607,6 +607,73 @@ mod tests {
     }
 
     #[test]
+    fn anonymous_browser_handoff_is_durable_deduplicated_and_incomplete_on_withheld_urls() {
+        let db = Database::open_in_memory().unwrap();
+        crate::autonomous_store::AutonomousStore(&db)
+            .create("p22-anon", "http://127.0.0.1:8057", 10).unwrap();
+        let scan = AuthorizedWebSecurityStore::new(&db).create_scan(&WebScanCreate {
+            website_id:None,project_id:None,target_url:"http://127.0.0.1:8057/".into(),
+            authorization_confirmed:true,scope_json:"{}".into(),config_json:"{}".into(),
+            auth_metadata_json:serde_json::json!({
+                "mode":"anonymous_browser_http_handoff",
+                "browser_session_id":"p22-anon"
+            }).to_string(),
+        }).unwrap();
+        let q=WebDiscoveryQueue::new(&db);
+        q.start(&scan.id).unwrap();
+        let status=q.attach_anonymous_browser_gets(&scan.id,"p22-anon", &[
+            "http://127.0.0.1:8057/catalog".into(),
+            "http://127.0.0.1:8057/catalog#fragment".into(),
+            "http://127.0.0.1:8057/?api_key=secret".into(),
+            "https://external.test/catalog".into(),
+        ], 1, true).unwrap();
+        assert_eq!(status.browser_candidates,5);
+        assert_eq!(status.browser_accepted,1);
+        assert_eq!(status.browser_rejected,3);
+        assert_eq!(status.queued,2); // root + one safe browser URL
+        assert_eq!(status.omitted_links,3);
+        assert!(status.browser_incomplete);
+        assert!(!status.coverage_complete());
+        let source_count: i64=db.connection().query_row(
+            "SELECT COUNT(*) FROM web_discovery_browser_sources
+             WHERE scan_id=?1 AND browser_session_id='p22-anon'",
+            [&scan.id],|row|row.get(0)
+        ).unwrap();
+        assert_eq!(source_count,1);
+        let stored_urls: String=db.connection().query_row(
+            "SELECT group_concat(url,'|') FROM web_discovery_items WHERE scan_id=?1",
+            [&scan.id],|row|row.get(0)
+        ).unwrap();
+        assert!(!stored_urls.contains("secret"));
+        assert!(!stored_urls.contains("external.test"));
+        assert!(q.attach_anonymous_browser_gets(
+            &scan.id,"p22-anon",&["http://127.0.0.1:8057/catalog".into()],0,false
+        ).is_err()); // one handoff per scan
+    }
+
+    #[test]
+    fn browser_handoff_rejects_unrelated_sessions_and_preserves_unseeded_queue() {
+        let db=Database::open_in_memory().unwrap();
+        crate::autonomous_store::AutonomousStore(&db)
+            .create("p22-other", "https://outside.test", 10).unwrap();
+        let scan=AuthorizedWebSecurityStore::new(&db).create_scan(&WebScanCreate {
+            website_id:None,project_id:None,target_url:"http://127.0.0.1:8057/".into(),
+            authorization_confirmed:true,scope_json:"{}".into(),config_json:"{}".into(),
+            auth_metadata_json:serde_json::json!({
+                "mode":"anonymous_browser_http_handoff",
+                "browser_session_id":"p22-other"
+            }).to_string(),
+        }).unwrap();
+        let q=WebDiscoveryQueue::new(&db);
+        q.start(&scan.id).unwrap();
+        assert!(q.attach_anonymous_browser_gets(
+            &scan.id,"p22-other",&["http://127.0.0.1:8057/catalog".into()],0,false
+        ).is_err());
+        assert_eq!(q.get(&scan.id).unwrap().queued,1);
+        assert_eq!(q.get(&scan.id).unwrap().browser_accepted,0);
+    }
+
+    #[test]
     fn expired_lease_is_requeued_and_old_receipt_is_rejected() {
         let db=Database::open_in_memory().unwrap();
         let id=scan(&db);
