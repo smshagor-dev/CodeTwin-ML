@@ -579,6 +579,18 @@ mod tests {
         assert_eq!(paused.requests_observed,1);
         assert_eq!(AuthorizedWebSecurityStore::new(&db)
             .list_endpoints(&scan_id,10).unwrap().len(),1);
+        // Simulate a previously accepted browser seed for the second page:
+        // only its non-secret session ID is allowed into HTTP evidence.
+        codetwin_core::autonomous_store::AutonomousStore(&db)
+            .create("p22-loopback",
+                &url::Url::parse(&site.url).unwrap().origin().ascii_serialization(),
+                1).unwrap();
+        db.connection().execute(
+            "INSERT INTO web_discovery_browser_sources(
+                scan_id,url,browser_session_id,method,identity_kind)
+             VALUES(?1,?2,'p22-loopback','GET','anonymous')",
+            rusqlite::params![scan_id,format!("{}next",site.url)],
+        ).unwrap();
         queue.resume(&scan_id,true).unwrap();
         drop(db);
 
@@ -606,6 +618,14 @@ mod tests {
                 assert!(!proof.response_metadata_json.contains("SENSITIVE_PROOF_DO_NOT_SAVE"));
                 assert!(!proof.summary.contains("SENSITIVE_PROOF_DO_NOT_SAVE"));
                 assert!(!proof.request_metadata_json.contains("secret"));
+                if finding.endpoint_url.ends_with("/next") {
+                    assert!(proof.request_metadata_json.contains("p22-loopback"));
+                    assert!(proof.request_metadata_json.contains(
+                        "browser_observed_then_resumable_http"
+                    ));
+                } else {
+                    assert!(!proof.request_metadata_json.contains("p22-loopback"));
+                }
             }
         }
         assert!(store.scan_coverage(&scan_id).unwrap().unwrap().coverage_complete);
