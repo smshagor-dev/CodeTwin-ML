@@ -28,6 +28,7 @@ export function WebScanDialog({
   busy,
   onClose,
   onStart,
+  onStartDiscovery,
   replayScan,
 }: {
   replayScan?: WebScanRecord | null;
@@ -38,6 +39,7 @@ export function WebScanDialog({
   busy: boolean;
   onClose: () => void;
   onStart: (request: WebScanStartRequest) => Promise<void>;
+  onStartDiscovery: (request: WebScanStartRequest) => Promise<void>;
 }) {
   const firstWebsite = websites[0];
   const initialTarget = firstWebsite?.url ?? "";
@@ -134,7 +136,7 @@ export function WebScanDialog({
     }));
   }
 
-  async function submit() {
+  async function submit(mode: "standard" | "resumable" = "standard") {
     const validation = validateWebScanConfig(config);
     if (validation) {
       setError(validation);
@@ -155,7 +157,16 @@ export function WebScanDialog({
       });
       if (policyEnabled) request.object_access_policy = buildObjectPolicy({ identityUrl, identityPointer, primaryIdentity, secondaryIdentity, objectUrl, objectPointer, expectedObject, shared }, request);
       setError(null);
-      await onStart(request);
+      if (mode === "resumable") {
+        if (request.config.scope.active_testing || request.object_access_policy ||
+            request.primary_auth.cookie_header || request.primary_auth.bearer_token ||
+            request.primary_auth.custom_headers.length || request.secondary_auth) {
+          throw new Error("Resumable discovery supports anonymous GET only. Disable active checks and clear credentials.");
+        }
+        await onStartDiscovery(request);
+      } else {
+        await onStart(request);
+      }
     } catch (value) {
       setError(String(value));
     }
@@ -170,6 +181,11 @@ export function WebScanDialog({
       footer={
         <>
           <button className="ws-button ws-button-secondary" onClick={onClose} disabled={busy}>Cancel</button>
+          {!config.scope.active_testing && !policyEnabled && (
+            <button className="ws-button ws-button-secondary" onClick={() => void submit("resumable")} disabled={busy}>
+              {busy ? "Starting…" : "Resumable HTTP Discovery"}
+            </button>
+          )}
           <button className="ws-button ws-button-primary" onClick={() => void submit()} disabled={busy}>
             {busy ? "Starting…" : policyEnabled ? "Start Object Policy Check" : config.scope.active_testing ? "Start Authorized Active Scan" : "Start Passive Scan"}
           </button>
