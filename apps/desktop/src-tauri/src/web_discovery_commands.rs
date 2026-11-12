@@ -583,7 +583,7 @@ mod tests {
         // only its non-secret session ID is allowed into HTTP evidence.
         codetwin_core::autonomous_store::AutonomousStore(&db)
             .create("p22-loopback",
-                &url::Url::parse(&site.url).unwrap().origin().ascii_serialization(),
+                site.url.trim_end_matches('/'),
                 1).unwrap();
         db.connection().execute(
             "INSERT INTO web_discovery_browser_sources(
