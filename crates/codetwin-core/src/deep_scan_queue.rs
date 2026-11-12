@@ -633,6 +633,66 @@ mod tests {
     }
 
     #[test]
+    fn plans_all_20017_inventory_receipts_without_a_project_file_cap() {
+        let (_folder,db,project) = test_project();
+        let index_id: String = db.connection().query_row(
+            "SELECT id FROM analysis_runs WHERE project_id=?1
+             AND run_kind='source_index' ORDER BY rowid DESC LIMIT 1",
+            [&project], |row| row.get(0),
+        ).unwrap();
+        let tx = db.connection().unchecked_transaction().unwrap();
+        tx.execute(
+            "DELETE FROM scan_file_inventory WHERE project_id=?1 AND run_id=?2",
+            params![project, index_id],
+        ).unwrap();
+        for i in 0..20_017 {
+            let file_id = format!("virtual-{i:05}");
+            let path = format!("src/module_{i:05}.js");
+            tx.execute(
+                "INSERT INTO scan_file_inventory(
+                    id,project_id,run_id,file_id,relative_path,content_hash,
+                    expected_line_count,byte_size,language,discovery_status,
+                    read_status,analyzer_capability
+                 ) VALUES(?1,?2,?3,?4,?5,?6,1,12,'JavaScript','indexed','read','native')",
+                params![
+                    format!("{index_id}:{file_id}"),project,index_id,file_id,path,
+                    "a".repeat(64),
+                ],
+            ).unwrap();
+        }
+        tx.execute(
+            "UPDATE analysis_runs SET files_scanned=20017 WHERE id=?1",
+            [&index_id],
+        ).unwrap();
+        tx.commit().unwrap();
+        let queue = ScanQueue::new(&db);
+        let plan = queue.plan(&project).unwrap();
+        assert_eq!(plan.total_files,20_017);
+        assert_eq!(plan.total_chunks,157);
+        assert_eq!(plan.processed_files,0);
+        assert_eq!(plan.completed_chunks,0);
+        let receipts: i64 = db.connection().query_row(
+            "SELECT COUNT(*) FROM deep_scan_files f
+             JOIN deep_scan_chunks c ON c.id=f.chunk_id WHERE c.run_id=?1",
+            [&plan.id], |row| row.get(0),
+        ).unwrap();
+        assert_eq!(receipts,20_017);
+    }
+
+    #[test]
+    fn unsupported_regular_file_never_reports_native_sast_verified() {
+        let (folder,db,project) = test_project();
+        fs::write(folder.path().join("legacy.lua"), "local value = true").unwrap();
+        crate::ProjectIndexService::new(&db).index_project(folder.path()).unwrap();
+        let queue = ScanQueue::new(&db);
+        let plan = queue.plan(&project).unwrap();
+        assert_eq!(plan.total_files,2);
+        let outcome = queue.run_until_stopped(&plan.id).unwrap();
+        assert_eq!(outcome.status,"partial");
+        assert!(outcome.unsupported_files >= 1);
+    }
+
+    #[test]
     fn one_file_is_assigned_analyzed_and_verified_without_fake_agent_completion() {
         let (_folder,db,project) = test_project();
         let queue = ScanQueue::new(&db);
