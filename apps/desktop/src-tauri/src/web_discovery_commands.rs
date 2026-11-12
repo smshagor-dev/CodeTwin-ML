@@ -11,14 +11,14 @@ use codetwin_core::{
 };
 use web_security_testing::{
     browser::potentially_mutating_navigation, extract_links_for_queue,
-    AuthContext, RequestBudget, ScopePolicy, ScopedRequester, ScanConfig,
+    AuthContext, RequestBudget, ScopePolicy, ScopedRequester, ScanConfig, SourceEndpointSeed,
 };
 use crate::{with_database, AppState};
 use crate::web_security_commands::WebScanStartRequest;
 
 static WORKER_SERIAL: AtomicU64 = AtomicU64::new(1);
 
-fn strict_scope(config: &ScanConfig) -> Result<ScopePolicy,String> {
+pub(crate) fn strict_scope(config: &ScanConfig) -> Result<ScopePolicy,String> {
     if config.scope.active_testing || config.scope.allow_non_idempotent_methods {
         return Err("resumable discovery is GET-only; active tests use the normal scan".into());
     }
@@ -44,7 +44,7 @@ fn strict_scope(config: &ScanConfig) -> Result<ScopePolicy,String> {
     Ok(policy)
 }
 
-fn launch(database_path: PathBuf, id: String) {
+pub(crate) fn launch(database_path: PathBuf, id: String) {
     tauri::async_runtime::spawn_blocking(move || {
         let outcome=std::panic::catch_unwind(std::panic::AssertUnwindSafe(
             || run_worker(&database_path, &id)
@@ -58,6 +58,70 @@ fn launch(database_path: PathBuf, id: String) {
             let _ = WebDiscoveryQueue::new(&db).pause(&id, &format!("Worker stopped: {failure}"));
         }
     });
+}
+
+/// Handoff from a just-finished anonymous browser into the *durable* GET
+/// queue. The input is the browser supervisor's ephemeral, actual-response
+/// seed inventory, NOT an IPC-supplied arbitrary URL list.
+pub(crate) fn start_browser_http_handoff(
+    db: &Database,
+    browser_session_id: &str,
+    config: &ScanConfig,
+    project_id: Option<&str>,
+    seeds: &[SourceEndpointSeed],
+    browser_incomplete: bool,
+) -> Result<codetwin_core::web_discovery_queue::WebDiscoveryStatus, String> {
+    let policy = strict_scope(config)?;
+    if !config.scope.authorization_confirmed || seeds.len() > 500 {
+        return Err("browser handoff requires approved scope and bounded observed seeds".into());
+    }
+    let mut safe = Vec::new();
+    let mut rejected = 0usize;
+    for seed in seeds {
+        if seed.method != "GET" || seed.source_label != "browser_observed" {
+            rejected += 1;
+            continue;
+        }
+        let Some(normalized) =
+            web_security_testing::browser::safe_anonymous_get_handoff_url(&seed.url)
+        else {
+            rejected += 1;
+            continue;
+        };
+        match policy.normalize_and_assert(&normalized) {
+            Ok(url) if url.origin() == policy.target().origin() => safe.push(url.to_string()),
+            _ => rejected += 1,
+        }
+    }
+
+    let store = AuthorizedWebSecurityStore::new(db);
+    let scan = store.create_scan(&WebScanCreate {
+        website_id: None,
+        project_id: project_id.map(str::to_string),
+        target_url: config.scope.target_url.clone(),
+        authorization_confirmed: true,
+        scope_json: serde_json::to_string(&config.scope).map_err(|e| e.to_string())?,
+        config_json: serde_json::to_string(config).map_err(|e| e.to_string())?,
+        auth_metadata_json: serde_json::json!({
+            "mode": "anonymous_browser_http_handoff",
+            "browser_session_id": browser_session_id,
+        }).to_string(),
+    }).map_err(|e|e.to_string())?;
+    let queue = WebDiscoveryQueue::new(db);
+    let attached = (|| {
+        queue.start(&scan.id)?;
+        queue.attach_anonymous_browser_gets(
+            &scan.id,browser_session_id,&safe,rejected,browser_incomplete
+        )
+    })();
+    match attached {
+        Ok(status) => Ok(status),
+        Err(error) => {
+            let _ = queue.pause(&scan.id,"Browser seed handoff validation failed");
+            let _ = store.fail_scan(&scan.id,&format!("Browser handoff rejected: {error}"));
+            Err(error)
+        }
+    }
 }
 
 #[tauri::command]
