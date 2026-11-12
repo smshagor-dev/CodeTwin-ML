@@ -784,6 +784,23 @@ pub fn run_authorized_scan_with_seeds(
     if source_seeds.len() > 1_000 {
         reasons.push("source route seeds exceeded the 1000-entry discovery bound");
     }
+    if discovery.openapi_paths_omitted > 0 {
+        reasons.push("OpenAPI documents contain paths omitted by the 500-path discovery bound");
+    }
+    if config.scope.active_testing {
+        let get_endpoints = discovery.endpoints.iter()
+            .filter(|endpoint| endpoint.method == "GET")
+            .count();
+        if get_endpoints > 256 && (config.checks.cors || config.checks.method_misconfiguration) {
+            reasons.push("some HTTP method/CORS probes were skipped by the 256-GET limit");
+        }
+        let object_endpoints = discovery.endpoints.iter()
+            .filter(|endpoint| endpoint.method == "GET" && operator::looks_object_specific(endpoint))
+            .count();
+        if config.checks.access_control && secondary_auth.is_some() && object_endpoints > 128 {
+            reasons.push("some cross-identity object probes were skipped by the 128-GET limit");
+        }
+    }
     coverage.coverage_complete = reasons.is_empty();
     coverage.limitation_reason = (!reasons.is_empty()).then(|| reasons.join("; "));
 
