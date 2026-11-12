@@ -9,6 +9,7 @@ use std::{
 use rusqlite::{params, Connection, OptionalExtension, Params};
 use serde_json::{json, Value};
 use source_indexer::{IndexResult, IndexedFile, IndexedImportBinding, IndexedSymbol, ParseState};
+pub use source_indexer::IndexProgress;
 use thiserror::Error;
 
 use crate::{
@@ -119,7 +120,7 @@ impl<'a> ProjectIndexService<'a> {
     }
 
     pub fn index_project(&self, root: impl AsRef<Path>) -> Result<IndexSummary, IndexServiceError> {
-        self.index_project_internal(root.as_ref(), None, false)
+        self.index_project_internal(root.as_ref(), None, false, None)
     }
 
     pub fn index_project_with_cancel(
@@ -127,14 +128,14 @@ impl<'a> ProjectIndexService<'a> {
         root: impl AsRef<Path>,
         cancelled: &AtomicBool,
     ) -> Result<IndexSummary, IndexServiceError> {
-        self.index_project_internal(root.as_ref(), Some(cancelled), false)
+        self.index_project_internal(root.as_ref(), Some(cancelled), false, None)
     }
 
     pub fn rebuild_project(
         &self,
         root: impl AsRef<Path>,
     ) -> Result<IndexSummary, IndexServiceError> {
-        self.index_project_internal(root.as_ref(), None, true)
+        self.index_project_internal(root.as_ref(), None, true, None)
     }
 
     pub fn rebuild_project_with_cancel(
@@ -142,7 +143,25 @@ impl<'a> ProjectIndexService<'a> {
         root: impl AsRef<Path>,
         cancelled: &AtomicBool,
     ) -> Result<IndexSummary, IndexServiceError> {
-        self.index_project_internal(root.as_ref(), Some(cancelled), true)
+        self.index_project_internal(root.as_ref(), Some(cancelled), true, None)
+    }
+
+    pub fn index_project_with_progress(
+        &self,
+        root: impl AsRef<Path>,
+        cancelled: &AtomicBool,
+        progress: &dyn Fn(IndexProgress),
+    ) -> Result<IndexSummary, IndexServiceError> {
+        self.index_project_internal(root.as_ref(), Some(cancelled), false, Some(progress))
+    }
+
+    pub fn rebuild_project_with_progress(
+        &self,
+        root: impl AsRef<Path>,
+        cancelled: &AtomicBool,
+        progress: &dyn Fn(IndexProgress),
+    ) -> Result<IndexSummary, IndexServiceError> {
+        self.index_project_internal(root.as_ref(), Some(cancelled), true, Some(progress))
     }
 
     fn index_project_internal(
@@ -150,6 +169,7 @@ impl<'a> ProjectIndexService<'a> {
         root: &Path,
         cancelled: Option<&AtomicBool>,
         full_rebuild: bool,
+        progress: Option<&dyn Fn(IndexProgress)>,
     ) -> Result<IndexSummary, IndexServiceError> {
         let started = Instant::now();
         let project = self.open_project(root)?;
@@ -193,11 +213,16 @@ impl<'a> ProjectIndexService<'a> {
             ],
         )?;
 
-        let index_result = match cancelled {
-            Some(cancelled) => {
+        let index_result = match (cancelled, progress) {
+            (Some(cancelled), Some(notify)) => {
+                source_indexer::index_project_with_cancel_and_progress(
+                    &root, &known_hashes, cancelled, notify,
+                )
+            }
+            (Some(cancelled), None) => {
                 source_indexer::index_project_with_cancel(&root, &known_hashes, cancelled)
             }
-            None => source_indexer::index_project(&root, &known_hashes),
+            (None, _) => source_indexer::index_project(&root, &known_hashes),
         };
         let result = match index_result {
             Ok(result) => result,
@@ -211,6 +236,15 @@ impl<'a> ProjectIndexService<'a> {
             }
         };
 
+        if let Some(notify) = progress {
+            let count = result.indexed_files.len()
+                + result.unchanged_files.len() + result.skipped_files.len();
+            notify(IndexProgress {
+                phase: "persisting".into(), files_discovered: count,
+                files_processed: count, files_total: Some(count),
+                percent: Some(99), current_file: None,
+            });
+        }
         match persist_index_result(
             self.database.connection(),
             &project,
@@ -219,7 +253,18 @@ impl<'a> ProjectIndexService<'a> {
             &result,
             started,
         ) {
-            Ok(summary) => Ok(summary),
+            Ok(summary) => {
+                if let Some(notify) = progress {
+                    notify(IndexProgress {
+                        phase: "completed".into(),
+                        files_discovered: summary.delta.files_scanned,
+                        files_processed: summary.delta.files_scanned,
+                        files_total: Some(summary.delta.files_scanned),
+                        percent: Some(100), current_file: None,
+                    });
+                }
+                Ok(summary)
+            },
             Err(error) => {
                 let _ = mark_run_failed(
                     self.database.connection(),
