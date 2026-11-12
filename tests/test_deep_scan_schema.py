@@ -1,7 +1,7 @@
 """SQLite migration/regression tests for crash-resumable Workspace scans.
 
 Run from the repository root:
-    python -m unittest tests.test_deep_scan_schema
+    python -m unittest discover -s tests -p 'test_deep_scan_schema.py'
 No third-party dependencies are required.
 """
 import sqlite3
