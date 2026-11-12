@@ -737,6 +737,11 @@ fn resolve_url(base: &Url, value: &str) -> Result<Url, url::ParseError> {
     }
 }
 
+/// Scoped queue code reuses the production HTML parser, not mock links.
+pub fn extract_links_for_queue(base: &Url, html: &str) -> Vec<Url> {
+    extract_links(base, html)
+}
+
 fn extract_links(base: &Url, html: &str) -> Vec<Url> {
     let mut output = Vec::new();
     for attribute in ["href", "src", "action"] {
