@@ -504,6 +504,28 @@ impl<'a> AuthorizedWebSecurityStore<'a> {
         ).optional().map_err(Into::into)
     }
 
+    /// Commit coverage and terminal status atomically. A crash must never
+    /// leave a completed scan without its independent coverage receipt.
+    pub fn complete_with_coverage(
+        &self,
+        scan_id: &str,
+        endpoints: usize,
+        requests: usize,
+        findings: usize,
+        coverage: &WebScanCoverageRecord,
+    ) -> Result<(), WebSecurityStoreError> {
+        if !coverage.execution_finished {
+            return Err(WebSecurityStoreError::InvalidConfig(
+                "terminal coverage receipt must represent finished execution".into(),
+            ));
+        }
+        let transaction = self.database.connection().unchecked_transaction()?;
+        self.record_coverage(scan_id, coverage)?;
+        self.update_progress(scan_id, "completed", "completed", endpoints, requests, findings)?;
+        transaction.commit()?;
+        Ok(())
+    }
+
     pub fn update_progress(
         &self,
         scan_id: &str,
@@ -2317,9 +2339,16 @@ mod tests {
             request_budget_exhausted: true,
             limitation_reason: Some("request budget exhausted".into()),
         };
-        store.record_coverage(&scan.id, &receipt).expect("save coverage");
-        store.update_progress(&scan.id, "completed", "completed", 101, 100, 0)
-            .expect("execution finished");
+        let bad_receipt = super::WebScanCoverageRecord {
+            coverage_complete: true,
+            ..receipt.clone()
+        };
+        assert!(store.complete_with_coverage(&scan.id, 101, 100, 0, &bad_receipt).is_err());
+        assert_eq!(store.get_scan(&scan.id).unwrap().unwrap().status, "queued");
+        assert!(store.scan_coverage(&scan.id).unwrap().is_none());
+
+        store.complete_with_coverage(&scan.id, 101, 100, 0, &receipt)
+            .expect("atomic coverage and completion");
         assert_eq!(store.scan_coverage(&scan.id).unwrap(), Some(receipt));
 
         let md = store.generate_report(&scan.id, "markdown").expect("markdown report");
