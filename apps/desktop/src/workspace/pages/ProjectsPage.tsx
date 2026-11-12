@@ -6,6 +6,7 @@ import { Icon } from "../Icon";
 import { navigate } from "../routes";
 import type { IndexRunRecord, ProjectOverview, ProjectProfile } from "../types";
 import { ConfirmDialog, Disclosure, EmptyState, PageHeader, Panel, StatusBadge, displayPath, formatDate, shortPath } from "../ui";
+import { ProjectImportProgress } from "../ProjectImportProgress";
 import { useWorkspace } from "../WorkspaceContext";
 
 const emptyProfile: ProjectProfile = {
@@ -128,6 +129,7 @@ export function ProjectsPage() {
         actions={<button className="ws-button ws-button-primary" onClick={() => void pickAndImportProject()} disabled={operation !== null}><Icon name="folder"/>Add Project Folder</button>}
       />
 
+      <ProjectImportProgress operation={operation}/>
       {operation?.kind === "project-import" && <button className="ws-button ws-button-secondary" disabled={cancelBusy} onClick={() => void cancelIndex()}>{cancelBusy ? "Requesting cancellation…" : "Cancel indexing"}</button>}
       {!projects.length ? (
         <EmptyState
