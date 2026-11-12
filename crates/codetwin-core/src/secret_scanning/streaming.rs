@@ -270,6 +270,42 @@ mod tests {
     use super::*;
 
     #[test]
+    fn repeated_secret_is_deduplicated_and_partial_scan_never_resolves_it() {
+        let folder=tempfile::tempdir().unwrap();
+        let token=format!(
+            "ghp_{}", "Ab3dE6gH9jK2mN5pQ8sT1vW4yZ7cF0".chars()
+                .cycle().take(36).collect::<String>()
+        );
+        fs::write(
+            folder.path().join("credentials.js"),
+            format!("const token = '{token}';\nconst copy = '{token}';\n"),
+        ).unwrap();
+        let db=Database::open_in_memory().unwrap();
+        let project=crate::ProjectIndexService::new(&db)
+            .index_project(folder.path()).unwrap().project_id;
+        let service=SecretScanningService::new(&db);
+        let first=service.scan_project(&project).unwrap();
+        assert_eq!(first.observations,1);
+        assert_eq!(first.findings_opened,1);
+        let again=service.scan_project(&project).unwrap();
+        assert_eq!(again.observations,1);
+        assert_eq!(again.findings_refreshed,1);
+        assert_eq!(again.findings_opened,0);
+        fs::write(folder.path().join("credentials.js"),"export const ok = 1;").unwrap();
+        let extra=fs::File::create(folder.path().join("too_large.txt")).unwrap();
+        extra.set_len(MAX_FILE_BYTES+1).unwrap();
+        let partial=service.scan_project(&project).unwrap();
+        assert!(!partial.coverage_complete);
+        assert_eq!(partial.findings_resolved,0);
+        let retained:String=db.connection().query_row(
+            "SELECT status FROM findings WHERE project_id=?1
+             AND analyzer_key='secret_scanning' LIMIT 1",
+            [&project],|row|row.get(0),
+        ).unwrap();
+        assert_eq!(retained,"open");
+    }
+
+    #[test]
     fn scanner_does_not_truncate_at_24_directory_levels() {
         let folder = tempfile::tempdir().unwrap();
         fs::write(folder.path().join("root.js"), "const nothing = 1;").unwrap();
