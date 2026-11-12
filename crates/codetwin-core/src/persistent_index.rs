@@ -2469,6 +2469,30 @@ class UserController
         assert_eq!(content_type.as_deref(), Some("application/json"));
     }
     #[test]
+    fn import_progress_reaches_100_only_after_sqlite_commit() {
+        let repository = tempdir().expect("repository");
+        fs::write(repository.path().join("sample.js"), "export const ready = true;")
+            .expect("source");
+        let database = Database::open_in_memory().expect("database");
+        let cancelled = std::sync::atomic::AtomicBool::new(false);
+        let events = std::sync::Mutex::new(Vec::new());
+        let index = ProjectIndexService::new(&database)
+            .index_project_with_progress(repository.path(), &cancelled, &|event| {
+                events.lock().expect("events").push(event);
+            })
+            .expect("successful import");
+        assert_eq!(index.delta.files_scanned, 1);
+        let events = events.lock().expect("events");
+        assert!(events.len() >= 4);
+        assert_eq!(events.last().unwrap().phase, "completed");
+        assert_eq!(events.last().unwrap().percent, Some(100));
+        assert_eq!(
+            events.iter().filter(|event| event.percent == Some(100)).count(), 1,
+            "only the persisted completion event may claim 100 percent"
+        );
+    }
+
+    #[test]
     fn parse_errors_are_persisted_in_run_metrics() {
         let repository = tempdir().expect("repository");
         fs::write(
