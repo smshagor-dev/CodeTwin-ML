@@ -260,3 +260,128 @@ fn run_worker(database_path: &PathBuf, id: &str) -> Result<(),String> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        io::{Read,Write},
+        net::{TcpListener,TcpStream},
+        sync::atomic::Ordering,
+        thread,
+    };
+    use web_security_testing::{CheckConfig, ScopeConfig};
+
+    struct LocalSite {
+        url: String,
+        stop: Arc<AtomicBool>,
+        handle: Option<thread::JoinHandle<()>>,
+    }
+    impl LocalSite {
+        fn start() -> Self {
+            let server=TcpListener::bind("127.0.0.1:0").expect("loopback fixture");
+            let addr=server.local_addr().unwrap();
+            server.set_nonblocking(true).unwrap();
+            let stop=Arc::new(AtomicBool::new(false));
+            let flag=stop.clone();
+            let handle=thread::spawn(move || {
+                while !flag.load(Ordering::SeqCst) {
+                    match server.accept() {
+                        Ok((mut stream,_)) => {
+                            let _ = stream.set_read_timeout(Some(Duration::from_millis(900)));
+                            let mut bytes=[0u8;4096];
+                            let read=stream.read(&mut bytes).unwrap_or(0);
+                            let request=String::from_utf8_lossy(&bytes[..read]);
+                            let body=if request.starts_with("GET / ") {
+                                r#"<html><a href="/next">Continue</a></html>"#
+                            } else { "<html>Done</html>" };
+                            let response=format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                                body.len(),body
+                            );
+                            stream.write_all(response.as_bytes()).unwrap();
+                        }
+                        Err(e) if e.kind()==std::io::ErrorKind::WouldBlock =>
+                            thread::sleep(Duration::from_millis(5)),
+                        Err(_) => break,
+                    }
+                }
+            });
+            Self {url:format!("http://127.0.0.1:{}/",addr.port()),stop,handle:Some(handle)}
+        }
+    }
+    impl Drop for LocalSite {
+        fn drop(&mut self) {
+            self.stop.store(true,Ordering::SeqCst);
+            // Unblock an accept loop if the server's platform requires it.
+            let _=TcpStream::connect(self.url.trim_end_matches('/').trim_start_matches("http://"));
+            if let Some(handle)=self.handle.take(){let _=handle.join();}
+        }
+    }
+
+    #[test]
+    fn real_loopback_http_resumes_after_budget_pause_and_preserves_receipts() {
+        let site=LocalSite::start();
+        let temp=tempfile::tempdir().unwrap();
+        let path=temp.path().join("codetwin.sqlite3");
+        let config=ScanConfig {
+            scope:ScopeConfig {
+                target_url:site.url.clone(),
+                allowed_hostnames:vec!["127.0.0.1".into()],
+                allowed_subdomains:vec![],
+                allowed_paths:vec!["/".into()],
+                excluded_paths:vec![],
+                max_crawl_depth:2,
+                max_requests:1,
+                concurrency:1,
+                timeout_ms:2000,
+                response_limit_bytes:128_000,
+                redirect_limit:1,
+                retry_limit:0,
+                active_testing:false,
+                allow_non_idempotent_methods:false,
+                allow_private_networks:true,
+                enable_timing_probes:false,
+                authorization_confirmed:true,
+            },
+            checks:CheckConfig::default(),
+        };
+        let db=Database::open(&path).unwrap();
+        let store=AuthorizedWebSecurityStore::new(&db);
+        let record=store.create_scan(&WebScanCreate {
+            website_id:None,project_id:None,
+            target_url:site.url.clone(),authorization_confirmed:true,
+            scope_json:serde_json::to_string(&config.scope).unwrap(),
+            config_json:serde_json::to_string(&config).unwrap(),
+            auth_metadata_json:"{}".into(),
+        }).unwrap();
+        let scan_id=record.id;
+        WebDiscoveryQueue::new(&db).start(&scan_id).unwrap();
+        drop(db);
+
+        run_worker(&path,&scan_id).expect("real first HTTP request");
+        let db=Database::open(&path).unwrap();
+        let queue=WebDiscoveryQueue::new(&db);
+        let paused=queue.get(&scan_id).unwrap();
+        assert_eq!(paused.status,"paused");
+        assert_eq!(paused.completed,1);
+        assert_eq!(paused.queued,1);
+        assert_eq!(paused.requests_observed,1);
+        assert_eq!(AuthorizedWebSecurityStore::new(&db)
+            .list_endpoints(&scan_id,10).unwrap().len(),1);
+        queue.resume(&scan_id,true).unwrap();
+        drop(db);
+
+        run_worker(&path,&scan_id).expect("real resumed HTTP request");
+        let db=Database::open(&path).unwrap();
+        let queue=WebDiscoveryQueue::new(&db);
+        let done=queue.get(&scan_id).unwrap();
+        assert_eq!(done.status,"completed");
+        assert_eq!(done.completed,2);
+        assert_eq!(done.queued,0);
+        assert_eq!(done.requests_observed,2);
+        let store=AuthorizedWebSecurityStore::new(&db);
+        assert_eq!(store.list_endpoints(&scan_id,10).unwrap().len(),2);
+        assert!(store.scan_coverage(&scan_id).unwrap().unwrap().coverage_complete);
+    }
+}
