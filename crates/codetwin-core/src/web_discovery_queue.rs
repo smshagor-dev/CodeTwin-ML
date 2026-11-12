@@ -216,7 +216,7 @@ impl<'a> WebDiscoveryQueue<'a> {
                AND lease_until_ms>=?10
                AND EXISTS(SELECT 1 FROM web_discovery_runs
                           WHERE scan_id=?2 AND status IN ('running','paused'))",
-            params![lease.id,lease.scan_id,next_status,retry_at,receipt.status_code,
+            params![lease.id,lease.scan_id,next_status,retry_at,receipt.status_code.map(i64::from),
                 i64::try_from(receipt.response_bytes).unwrap_or(i64::MAX),
                 i64::from(receipt.truncated),error_message,worker,now_ms()]
         ).map_err(err)?;
@@ -316,11 +316,17 @@ impl<'a> WebDiscoveryQueue<'a> {
     /// Finish only when every known eligible item has a durable receipt.
     /// Coverage and both run statuses are committed in one transaction.
     pub fn finalize_if_drained(&self, scan_id: &str) -> Result<Option<WebDiscoveryStatus>,String> {
-        let current = self.get(scan_id)?;
-        if current.status != "running" || current.remaining() != 0 {
-            return Ok(None);
-        }
         let tx = self.db.connection().unchecked_transaction().map_err(err)?;
+        // Atomically reserve terminal state only if the live queue is drained.
+        // This prevents racing a pause or a concurrent completion receipt.
+        let transitioned = tx.execute(
+            "UPDATE web_discovery_runs SET status='completed',
+                updated_at=CURRENT_TIMESTAMP
+             WHERE scan_id=?1 AND status='running'
+               AND queued_count=0 AND leased_count=0", [scan_id]
+        ).map_err(err)?;
+        if transitioned == 0 { return Ok(None); }
+        let current = self.get(scan_id)?;
         let complete = current.failed == 0 && current.skipped == 0
             && current.omitted_links == 0 && current.truncated == 0;
         let coverage = WebScanCoverageRecord {
@@ -340,9 +346,8 @@ impl<'a> WebDiscoveryQueue<'a> {
             usize::try_from(current.known_urls()).unwrap_or(usize::MAX),
             usize::try_from(current.requests_observed).unwrap_or(usize::MAX),0).map_err(err)?;
         tx.execute(
-            "UPDATE web_discovery_runs SET status='completed',
-               message=?2,updated_at=CURRENT_TIMESTAMP
-             WHERE scan_id=?1 AND status='running'",
+            "UPDATE web_discovery_runs SET message=?2,updated_at=CURRENT_TIMESTAMP
+             WHERE scan_id=?1 AND status='completed'",
             params![scan_id,if complete {"Observed eligible scope completed"} else {"Partial coverage: see coverage receipt"}]
         ).map_err(err)?;
         tx.commit().map_err(err)?;
