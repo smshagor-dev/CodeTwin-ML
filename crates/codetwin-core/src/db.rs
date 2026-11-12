@@ -158,10 +158,11 @@ const DOWN_MIGRATIONS: &[(i64, &str)] = &[
     (78, include_str!("../migrations/0078_stream_unparsed_receipts.down.sql")),
     (79, include_str!("../migrations/0079_deep_scan_queue.down.sql")),
     (80, include_str!("../migrations/0080_deep_scan_secret_stage.down.sql")),
+    (81, include_str!("../migrations/0081_deep_scan_quality_stage.down.sql")),
 ];
 
 /// Highest schema version this build applies.
-pub const LATEST_SCHEMA_VERSION: i64 = 80;
+pub const LATEST_SCHEMA_VERSION: i64 = 81;
 /// Pre-migration backups retained next to the database file.
 const MIGRATION_BACKUPS_KEPT: usize = 3;
 
@@ -186,6 +187,9 @@ impl Database {
         let path = path.as_ref();
         let existed = path.metadata().is_ok_and(|m| m.len() > 0);
         let connection = Connection::open(path)?;
+        // Use disk-backed SQLite TEMP storage for bounded-memory graph analysis.
+        // Configure before creating temporary tables or starting transactions.
+        connection.pragma_update(None, "temp_store", "FILE")?;
         connection.busy_timeout(std::time::Duration::from_secs(5))?;
         connection.set_prepared_statement_cache_capacity(STATEMENT_CACHE_CAPACITY);
         connection.pragma_update(None, "journal_mode", "WAL")?;
@@ -288,6 +292,7 @@ impl Database {
     pub(crate) fn open_native_worker(path: impl AsRef<Path>) -> Result<Self, DatabaseError> {
         let connection =
             Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        connection.pragma_update(None, "temp_store", "FILE")?;
         // Passive specialists may persist independent analyzer results at the
         // same time. On Windows, short-lived SQLite WAL write contention can
         // exceed the generic five-second timeout. Wait for the active writer
@@ -306,6 +311,7 @@ impl Database {
 
     pub fn open_in_memory() -> Result<Self, DatabaseError> {
         let connection = Connection::open_in_memory()?;
+        connection.pragma_update(None, "temp_store", "FILE")?;
         connection.set_prepared_statement_cache_capacity(STATEMENT_CACHE_CAPACITY);
         connection.pragma_update(None, "foreign_keys", "ON")?;
         let database = Self { connection };
@@ -449,6 +455,7 @@ impl Database {
         self.apply_migration(78, include_str!("../migrations/0078_stream_unparsed_receipts.sql"))?;
         self.apply_migration(79, include_str!("../migrations/0079_deep_scan_queue.sql"))?;
         self.apply_migration(80, include_str!("../migrations/0080_deep_scan_secret_stage.sql"))?;
+        self.apply_migration(81, include_str!("../migrations/0081_deep_scan_quality_stage.sql"))?;
         Ok(())
     }
 
@@ -1834,6 +1841,22 @@ mod tests {
         let invalid = root.path().join("uninitialized.sqlite3");
         rusqlite::Connection::open(&invalid).unwrap();
         assert!(Database::open_native_worker(&invalid).is_err());
+    }
+
+    #[test]
+    fn sqlite_temporary_graph_storage_is_disk_backed_for_all_connection_modes() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("temp-store.sqlite3");
+        let owner = Database::open(&path).unwrap();
+        let worker = Database::open_native_worker(&path).unwrap();
+        let memory = Database::open_in_memory().unwrap();
+        for db in [&owner, &worker, &memory] {
+            let temp_store: i64 = db
+                .connection()
+                .query_row("PRAGMA temp_store", [], |row| row.get(0))
+                .unwrap();
+            assert_eq!(temp_store, 1, "SQLite TEMP storage must use files");
+        }
     }
 
     #[test]

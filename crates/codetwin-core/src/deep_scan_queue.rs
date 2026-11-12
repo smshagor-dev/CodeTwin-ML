@@ -7,7 +7,7 @@
 //!
 //! No project-wide file count/time quota. Worker size and per-file parsing
 //! memory remain bounded, and unsupported/stale inputs are explicit gaps.
-use crate::{deterministic_id, CodeSecurityService, Database, SecretScanningService};
+use crate::{deterministic_id, CodeQualityService, CodeSecurityService, Database, SecretScanningService};
 use rusqlite::{params, OptionalExtension};
 use security_analyzer::{analyze_source, SecurityAnalyzerError};
 use serde::Serialize;
@@ -42,6 +42,9 @@ pub struct ScanQueueStatus {
     pub security_run_id: Option<String>,
     pub secret_run_id: Option<String>,
     pub secret_coverage_complete: Option<bool>,
+    pub quality_run_id: Option<String>,
+    pub quality_complete: Option<bool>,
+    pub quality_note: Option<String>,
     pub message: Option<String>,
 }
 
@@ -241,7 +244,8 @@ impl<'a> ScanQueue<'a> {
             "SELECT id,project_id,index_run_id,status,total_files,total_chunks,
                     security_run_id,message,processed_files,analyzed_files,
                     unsupported_files,oversized_files,stale_files,error_files,
-                    completed_chunks,leased_chunks,secret_run_id,secret_coverage_complete
+                    completed_chunks,leased_chunks,secret_run_id,secret_coverage_complete,
+                    quality_run_id,quality_complete,quality_note
              FROM deep_scan_runs WHERE id=?1",
             [run_id],
             |row| Ok(ScanQueueStatus {
@@ -260,6 +264,9 @@ impl<'a> ScanQueue<'a> {
                 leased_chunks: as_u64(row.get(15)?),
                 secret_run_id: row.get(16)?,
                 secret_coverage_complete: row.get(17)?,
+                quality_run_id: row.get(18)?,
+                quality_complete: row.get(19)?,
+                quality_note: row.get(20)?,
             }),
         ).optional().map_err(sql_error)?.ok_or_else(|| "scan run not found".into())
     }
@@ -600,23 +607,54 @@ impl<'a> ScanQueue<'a> {
         } else {
             "Secret scan has unsupported/skipped/unreadable inputs"
         }))?;
+        self.event(id, "quality_scan_started", Some(
+            "Analyzing indexed source symbols, dependency fan-out and cross-file cycles"
+        ))?;
+        // This stage is independent: a clean native SAST scan does not
+        // certify architecture quality or symbol-graph correlation.
+        let quality = CodeQualityService::new(self.database)
+            .analyze_project(&state.project_id);
+        let (quality_run_id, quality_complete, quality_note) = match quality {
+            Ok(result) => {
+                self.event(id, "quality_scan_completed", Some(
+                    "Code quality analysis and cross-file graph correlation committed"
+                ))?;
+                (Some(result.run_id), true, None)
+            }
+            Err(error) => {
+                let note: String = error.to_string().chars().take(1_000).collect();
+                self.event(id, "quality_scan_failed", Some(&note))?;
+                // Never treat a failed specialist as complete; preserve
+                // source/secret results and accurately report a partial scan.
+                (None, false, Some(note))
+            }
+        };
+        let latest_index: Option<String> = conn.query_row(
+            "SELECT id FROM analysis_runs WHERE project_id=?1 AND run_kind='source_index'
+             ORDER BY rowid DESC LIMIT 1",
+            [&state.project_id], |row| row.get(0),
+        ).optional().map_err(sql_error)?;
         let verified = sast.coverage_complete
             && state.analyzed_files == state.total_files
-            && secrets.coverage_complete;
+            && secrets.coverage_complete
+            && quality_complete
+            && latest_index.as_deref() == Some(&state.index_run_id);
         let outcome = if verified { "verified" } else { "partial" };
         let message = if verified {
-            "Native SAST and working-tree secrets completed with verified eligible-scope coverage"
+            "Native SAST, eligible-tree secrets and indexed graph-quality stages completed"
         } else {
-            "Partial audit: native SAST or secret scan has unsupported, stale or unreadable input"
+            "Partial scan: incomplete SAST, secrets, quality analysis or updated source scope"
         };
         conn.execute(
             "UPDATE deep_scan_runs SET status=?2,security_run_id=?3,secret_run_id=?4,
-                secret_coverage_complete=?5,message=?6,
+                secret_coverage_complete=?5,quality_run_id=?6,quality_complete=?7,
+                quality_note=?8,message=?9,
                 updated_at=CURRENT_TIMESTAMP,finished_at=CURRENT_TIMESTAMP
              WHERE id=?1 AND status='finalizing'",
             params![
                 id,outcome,sast.run_id,secrets.run_id,
-                i64::from(secrets.coverage_complete),message
+                i64::from(secrets.coverage_complete),quality_run_id,
+                i64::from(quality_complete),quality_note,message
             ],
         ).map_err(sql_error)?;
         let _ = self.event(id, outcome, Some(message));
@@ -766,6 +804,53 @@ mod tests {
         assert!(outcome.unsupported_files >= 1);
     }
 
+    /// Real filesystem stress benchmark (not a fake SQLite-only inventory):
+    /// 20,017 JavaScript files × 100 lines = 2,001,700 source lines.
+    /// Run explicitly on a workstation:
+    /// cargo test -p codetwin-core real_two_million_line_workspace_smoke -- --ignored --nocapture
+    ///
+    /// The test asserts persisted coverage outcomes, not a fixed speed/ETA.
+    #[test]
+    #[ignore = "heavy 20k-file/2-million-line end-to-end workstation test"]
+    fn real_two_million_line_workspace_smoke() {
+        let files = std::env::var("CODETWIN_BENCH_FILES").ok()
+            .and_then(|value| value.parse::<usize>().ok())
+            .filter(|value| *value > 0)
+            .unwrap_or(20_017);
+        let root = tempfile::tempdir().expect("workstation fixture");
+        let lines = (0..100).map(|i| format!(
+            "export const value_{i:03} = {i};\n"
+        )).collect::<String>();
+        for i in 0..files {
+            let folder = root.path().join(format!("part-{:04}", i / 100));
+            fs::create_dir_all(&folder).expect("test folder");
+            fs::write(folder.join(format!("source_{i:06}.js")), &lines)
+                .expect("test source");
+        }
+        let database = Database::open_in_memory().expect("database");
+        let started = std::time::Instant::now();
+        let indexed = crate::ProjectIndexService::new(&database)
+            .index_project_with_progress(
+                root.path(), &std::sync::atomic::AtomicBool::new(false), &|_| {},
+            ).expect("streamed source inventory");
+        eprintln!("Indexed {files} files in {:?}", started.elapsed());
+        let queue = ScanQueue::new(&database);
+        let planned = queue.plan(&indexed.project_id).expect("durable plan");
+        assert_eq!(planned.total_files, files as u64);
+        let outcome = queue.run_until_stopped(&planned.id).expect("native SAST + secrets + quality");
+        eprintln!(
+            "Scanned {} file receipts, {} chunks, outcome {}, in {:?}",
+            outcome.processed_files, outcome.total_chunks,
+            outcome.status, started.elapsed()
+        );
+        assert_eq!(outcome.processed_files, files as u64);
+        assert_eq!(outcome.completed_chunks, outcome.total_chunks);
+        assert_eq!(outcome.analyzed_files, files as u64);
+        assert_eq!(outcome.secret_coverage_complete, Some(true));
+        assert_eq!(outcome.quality_complete, Some(true));
+        assert_eq!(outcome.status, "verified");
+    }
+
     #[test]
     fn one_file_is_assigned_analyzed_and_verified_without_fake_agent_completion() {
         let (_folder,db,project) = test_project();
@@ -781,6 +866,8 @@ mod tests {
         assert!(outcome.security_run_id.is_some());
         assert!(outcome.secret_run_id.is_some());
         assert_eq!(outcome.secret_coverage_complete, Some(true));
+        assert!(outcome.quality_run_id.is_some());
+        assert_eq!(outcome.quality_complete, Some(true));
     }
 
     #[test]
@@ -796,6 +883,24 @@ mod tests {
         assert_eq!(result.status, "partial");
         assert_eq!(result.secret_coverage_complete, Some(false));
         assert!(result.secret_run_id.is_some());
+    }
+
+    #[test]
+    fn failed_quality_stage_is_recorded_as_partial_without_undoing_sast() {
+        let (_folder, db, project) = test_project();
+        db.connection().execute_batch(
+            "CREATE TRIGGER fail_quality_stage BEFORE INSERT ON quality_run_metrics
+             BEGIN SELECT RAISE(ABORT,'synthetic quality stage failure'); END;"
+        ).expect("fault injection");
+        let queue = ScanQueue::new(&db);
+        let planned = queue.plan(&project).expect("plan");
+        let result = queue.run_until_stopped(&planned.id).expect("partial run");
+        assert_eq!(result.status, "partial");
+        assert!(result.security_run_id.is_some());
+        assert!(result.secret_run_id.is_some());
+        assert_eq!(result.quality_complete, Some(false));
+        assert!(result.quality_run_id.is_none());
+        assert!(result.quality_note.as_deref().unwrap_or("").contains("synthetic"));
     }
 
     #[test]

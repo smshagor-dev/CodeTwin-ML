@@ -4,6 +4,7 @@
 //! Findings are committed atomically with run metrics. Old findings resolve
 //! only after complete eligible-scope coverage, never after skipped inputs.
 use super::*;
+use std::io::Read;
 
 fn record_observation(
     tx: &Connection,
@@ -156,23 +157,40 @@ pub(super) fn scan_streamed(
             files_skipped = files_skipped.saturating_add(1);
             continue;
         };
-        let before = match fs::metadata(entry.path()) {
-            Ok(value) if value.is_file() && value.len() <= MAX_FILE_BYTES => value,
+        let before = match fs::symlink_metadata(entry.path()) {
+            Ok(value) if value.is_file() && !value.file_type().is_symlink()
+                && value.len() <= MAX_FILE_BYTES => value,
             _ => {
                 coverage_complete = false;
                 files_skipped = files_skipped.saturating_add(1);
                 continue;
             }
         };
-        let bytes = match fs::read(entry.path()) {
-            Ok(bytes) => bytes,
+        // A file can grow between stat and read. Cap the actual read at
+        // 1 MiB + 1, rather than trusting a stale length and using fs::read,
+        // which could allocate an unbounded amount on a mutable project.
+        let mut input = match fs::File::open(entry.path()) {
+            Ok(handle) => handle.take(MAX_FILE_BYTES + 1),
             Err(_) => {
                 coverage_complete = false;
                 files_skipped = files_skipped.saturating_add(1);
                 continue;
             }
         };
-        let after = fs::metadata(entry.path())?;
+        let mut bytes = Vec::with_capacity(before.len().min(MAX_FILE_BYTES) as usize);
+        if input.read_to_end(&mut bytes).is_err() || bytes.len() as u64 > MAX_FILE_BYTES {
+            coverage_complete = false;
+            files_skipped = files_skipped.saturating_add(1);
+            continue;
+        }
+        let after = match fs::symlink_metadata(entry.path()) {
+            Ok(metadata) if metadata.is_file() && !metadata.file_type().is_symlink() => metadata,
+            _ => {
+                coverage_complete = false;
+                files_skipped = files_skipped.saturating_add(1);
+                continue;
+            }
+        };
         if bytes.len() as u64 != before.len()
             || after.len() != before.len()
             || after.modified().ok() != before.modified().ok()
