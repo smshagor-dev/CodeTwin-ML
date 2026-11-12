@@ -68,7 +68,16 @@ pub fn record_file_ledger(
     ctx: &LedgerContext,
     ledger: &LineLedger,
 ) -> Result<usize, rusqlite::Error> {
-    let transaction = connection.unchecked_transaction()?;
+    // Participate in a caller's transaction when one is already open (the
+    // streaming promotion wraps an entire run in one transaction and calls this);
+    // only open our own when invoked standalone. `unchecked_transaction` issues
+    // BEGIN, which SQLite rejects inside an existing transaction.
+    let owned_tx = if connection.is_autocommit() {
+        Some(connection.unchecked_transaction()?)
+    } else {
+        None
+    };
+    let transaction: &Connection = owned_tx.as_deref().unwrap_or(connection);
 
     // Idempotent: clear any prior rows for this file in this run.
     transaction.execute(
@@ -136,7 +145,9 @@ pub fn record_file_ledger(
         ],
     )?;
 
-    transaction.commit()?;
+    if let Some(tx) = owned_tx {
+        tx.commit()?;
+    }
     Ok(written)
 }
 
@@ -195,7 +206,14 @@ pub fn copy_file_ledger_forward(
     source_run_id: &str,
     target_run_id: &str,
 ) -> Result<usize, rusqlite::Error> {
-    let transaction = connection.unchecked_transaction()?;
+    // Participate in a caller's transaction when one is already open; only open
+    // our own when invoked standalone (see `record_file_ledger`).
+    let owned_tx = if connection.is_autocommit() {
+        Some(connection.unchecked_transaction()?)
+    } else {
+        None
+    };
+    let transaction: &Connection = owned_tx.as_deref().unwrap_or(connection);
 
     // Idempotent: clear any prior rows for this file in the target run.
     transaction.execute(
@@ -237,7 +255,9 @@ pub fn copy_file_ledger_forward(
         params![project_id, source_run_id, file_id, target_run_id],
     )?;
 
-    transaction.commit()?;
+    if let Some(tx) = owned_tx {
+        tx.commit()?;
+    }
     Ok(copied)
 }
 
