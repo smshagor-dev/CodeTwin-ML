@@ -336,11 +336,20 @@ impl<'a> ScanQueue<'a> {
             self.finalize(id)
         })();
         if let Err(error) = &run_result {
+            // Infrastructure or analyzer errors are recoverable. Preserve
+            // per-file receipts and release the chunk rather than trapping
+            // the project in a terminal failure with unfinished work.
             let _ = conn.execute(
-                "UPDATE deep_scan_runs SET status='failed',message=?2,
-                    finished_at=CURRENT_TIMESTAMP
+                "UPDATE deep_scan_runs SET status='paused',message=?2,
+                    updated_at=CURRENT_TIMESTAMP
                  WHERE id=?1 AND status IN ('running','finalizing')",
                 params![id, error],
+            );
+            let _ = conn.execute(
+                "UPDATE deep_scan_chunks SET status='queued',lease_owner=NULL,
+                    lease_until_ms=NULL,updated_at=CURRENT_TIMESTAMP
+                 WHERE run_id=?1 AND status='leased'",
+                [id],
             );
         }
         run_result
