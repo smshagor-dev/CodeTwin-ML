@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 
 import { workspaceApi } from "./api";
-import type { DeepScanStatus } from "./types";
+import type { DeepScanEvent, DeepScanStatus } from "./types";
 
 const TERMINAL = new Set(["verified", "partial", "failed", "cancelled"]);
 
@@ -15,25 +15,45 @@ export function DeepScanPanel({ projectId }: { projectId: string }) {
   const [starting, setStarting] = useState(false);
   const [action, setAction] = useState<"pause" | "cancel" | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [events, setEvents] = useState<DeepScanEvent[]>([]);
+  const cursor = useRef(0);
+  const lastRun = useRef<string | null>(null);
   const workerActive = useRef(false);
 
   useEffect(() => {
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
     setRun(null);
+    setEvents([]);
+    lastRun.current = null;
+    cursor.current = 0;
     setError(null);
 
     async function refresh() {
       try {
         const latest = await workspaceApi.deepScanStatus(projectId);
-        if (!cancelled) {
-          setRun(latest);
-          setError(null);
+        if (cancelled) return;
+        setRun(latest);
+        setError(null);
+        let hasMoreEvents = false;
+        if (latest) {
+          if (lastRun.current !== latest.id) {
+            lastRun.current = latest.id;
+            cursor.current = 0;
+            setEvents([]);
+          }
+          const page = await workspaceApi.deepScanEvents(latest.id, cursor.current);
+          if (cancelled) return;
+          if (page.length > 0) {
+            cursor.current = page[page.length - 1].seq;
+            setEvents(previous => previous.concat(page).slice(-100));
+          }
+          // Cursor catch-up must not be throttled by a short display log.
+          hasMoreEvents = page.length >= 200;
         }
-        if (!cancelled) {
-          timer = setTimeout(() => void refresh(), latest?.status === "running" ||
+        timer = setTimeout(() => void refresh(),
+          hasMoreEvents ? 0 : latest?.status === "running" ||
             latest?.status === "finalizing" ? 650 : 2400);
-        }
       } catch (cause) {
         if (!cancelled) {
           setError(String(cause));
@@ -130,6 +150,17 @@ export function DeepScanPanel({ projectId }: { projectId: string }) {
         </>
       ) : (
         <p className="ws-inline-empty">No deep-scan work has been assigned for this project yet.</p>
+      )}
+      {events.length > 0 && (
+        <div className="ws-scan-log" role="log" aria-live="polite" aria-label="Native scan execution history">
+          {events.slice(-12).map(event => (
+            <p key={event.seq}>
+              <strong>{event.kind.replaceAll("_", " ")}</strong>
+              {event.message ? " · " + event.message : ""}
+              <small> · {event.created_at}</small>
+            </p>
+          ))}
+        </div>
       )}
       <div className="ws-button-row">
         {eligible && <button type="button" className="ws-button ws-button-primary"
