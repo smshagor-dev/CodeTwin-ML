@@ -268,6 +268,8 @@ fn promote(
     fingerprint: &str,
     started: Instant,
     cancelled: &AtomicBool,
+    total: usize,
+    notify: &dyn Fn(IndexProgress),
 ) -> Result<IndexSummary, IndexServiceError> {
     let tx = connection.unchecked_transaction()?;
     let mut delta = IndexDelta::default();
@@ -331,6 +333,14 @@ fn promote(
             }
         }
         cursor = batch.last().map(|row| row.identity.clone());
+        if delta.files_scanned % 128 < batch.len() || delta.files_scanned == total {
+            notify(IndexProgress {
+                phase: "persisting".into(), files_discovered: total,
+                files_processed: delta.files_scanned, files_total: Some(total),
+                percent: Some((80 + delta.files_scanned.saturating_mul(19) / total.max(1)).min(99) as u8),
+                current_file: batch.last().map(|row| row.relative_path.clone()),
+            });
+        }
     }
 
     // Determine deleted files from the durable current-generation manifest;
@@ -372,6 +382,11 @@ fn promote(
     if cancelled.load(Ordering::SeqCst) {
         return Err(IndexServiceError::Index(source_indexer::IndexError::Cancelled));
     }
+    notify(IndexProgress {
+        phase: "persisting".into(), files_discovered: total,
+        files_processed: total, files_total: Some(total),
+        percent: Some(99), current_file: None,
+    });
     resolve_all_imports(&tx, project, is_windows_path_identity(&project.path_identity))?;
     resolve_imported_route_handlers(&tx, &project.id)?;
     materialize_graph(&tx, &project.id, &session.run_id)?;
@@ -462,10 +477,11 @@ pub(super) fn index_streamed(
     }
     notify(IndexProgress {
         phase: "persisting".into(), files_discovered: processed,
-        files_processed: processed, files_total: Some(processed),
-        percent: Some(99), current_file: None,
+        files_processed: 0, files_total: Some(processed),
+        percent: Some(80), current_file: None,
     });
-    let output = promote(connection, &project, &session, &fingerprint, started, cancelled);
+    let output = promote(connection, &project, &session, &fingerprint, started, cancelled,
+        processed, notify);
     if output.is_err() {
         let _ = connection.execute(
             "UPDATE analysis_runs SET status='interrupted', finished_at=CURRENT_TIMESTAMP
