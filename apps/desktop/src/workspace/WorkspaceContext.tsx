@@ -240,15 +240,21 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       });
       await refreshWorkspace();
       setActiveProjectIdState(result.index.project_id);
+      const { files_scanned, skipped_files, parse_errors } = result.index.delta;
       setToast(result.postImportErrors.length
         ? {
             tone: "error",
             message: "Project indexed, but configured post-import work did not complete: " + result.postImportErrors.join("; "),
           }
-        : {
-            tone: "success",
-            message: "Project indexed successfully: " + result.index.delta.files_scanned + " files scanned.",
-          });
+        : skipped_files > 0 || parse_errors > 0
+          ? {
+              tone: "info",
+              message: `Project added: ${files_scanned.toLocaleString()} source files considered; ${skipped_files} skipped, ${parse_errors} parse errors. Inspect Index History for incomplete coverage.`,
+            }
+          : {
+              tone: "success",
+              message: `Project indexed successfully: ${files_scanned.toLocaleString()} eligible source files considered.`,
+            });
     } catch (error) {
       setToast({ tone: "error", message: "Project import failed: " + String(error) });
     } finally {
