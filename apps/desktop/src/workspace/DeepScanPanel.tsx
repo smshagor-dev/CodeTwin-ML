@@ -126,9 +126,9 @@ export function DeepScanPanel({ projectId }: { projectId: string }) {
         <>
           <dl className="ws-detail-grid">
             <dt>Run state</dt>
-            <dd><strong>{run.status === "verified" ? "Verified native SAST" :
+            <dd><strong>{run.status === "verified" ? "Native SAST + eligible-source secrets verified" :
               run.status === "partial" ? "Partial coverage" :
-              run.status === "finalizing" ? "Persisting findings…" : run.status}</strong></dd>
+              run.status === "finalizing" ? "Running independent audit stages…" : run.status}</strong></dd>
             <dt>Native agent</dt><dd>Native SAST · {run.completed_chunks.toLocaleString()} / {run.total_chunks.toLocaleString()} chunks</dd>
             <dt>Files processed</dt><dd>{done.toLocaleString()} / {total.toLocaleString()}</dd>
             <dt>Analyzed</dt><dd>{run.analyzed_files.toLocaleString()}</dd>
@@ -136,12 +136,18 @@ export function DeepScanPanel({ projectId }: { projectId: string }) {
             <dt>Oversized</dt><dd>{run.oversized_files.toLocaleString()}</dd>
             <dt>Stale</dt><dd>{run.stale_files.toLocaleString()}</dd>
             <dt>Errors</dt><dd>{run.error_files.toLocaleString()}</dd>
+            <dt>Native SAST</dt><dd>{run.security_run_id ? "Run saved" : "Pending"}</dd>
+            <dt>Secret scanning</dt><dd>{
+              run.secret_coverage_complete === true ? "Eligible working-tree coverage verified" :
+              run.secret_coverage_complete === false ? "Partial: review skipped/oversized sources" :
+              "Pending"
+            }</dd>
           </dl>
           <label htmlFor={"deep-scan-" + projectId}>File-processing progress: {fraction}%</label>
           <progress id={"deep-scan-" + projectId} value={done} max={Math.max(1, total)}
             style={{ width: "100%" }}/>
           <p className="ws-form-help" role="status">
-            {verified ? "All pinned files received verified native SAST analysis." :
+            {verified ? "Native SAST and eligible-tree secret scanning were both verified. Other AI and runtime checks remain separate." :
               run.status === "partial" ? "Some files could not be fully audited. Review the counters and re-index changed files." :
               run.status === "paused" ? "Scan paused. Completed file receipts will be reused when resumed." :
               active ? "Processing durable work items. You can pause or cancel without losing completed receipts." :
@@ -185,9 +191,9 @@ export function DeepScanPanel({ projectId }: { projectId: string }) {
         )}
       </div>
       <p className="ws-form-help">
-        The percentage measures actual file receipts only. Full scan verification requires
-        successful native analysis of the complete scope; this status does not claim exhaustive
-        AI reasoning, runtime testing or external-system monitoring.
+        The percentage measures actual file receipts only. Full scan verification requires both native SAST and secret scanning coverage of their
+        documented scopes. This status does not certify exhaustive AI reasoning,
+        runtime testing, dependency scanning, or external-system monitoring.
       </p>
     </section>
   );
