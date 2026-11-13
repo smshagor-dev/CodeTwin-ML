@@ -226,7 +226,7 @@ fn page(
 ) -> Result<Vec<StagedFile>, IndexServiceError> {
     let mut statement = connection.prepare(
         "SELECT relative_path_identity, relative_path, content_hash,
-                result_kind, payload_json
+                result_kind, payload_json, reason
          FROM source_index_stream_files
          WHERE project_id=?1 AND generation=?2
            AND (?3 IS NULL OR relative_path_identity > ?3)
@@ -616,6 +616,11 @@ fn promote(
     notify: &dyn Fn(IndexProgress),
 ) -> Result<IndexSummary, IndexServiceError> {
     let tx = connection.unchecked_transaction()?;
+    // Defer FK enforcement to commit: graph/import materialization inserts nodes
+    // and edges with legitimate forward references (e.g. a symbol whose parent
+    // symbol has a higher row id and is created in a later page). Integrity is
+    // still enforced at commit; the pragma resets after this transaction.
+    tx.execute("PRAGMA defer_foreign_keys = ON", [])?;
     let mut delta = IndexDelta::default();
     let root = PathBuf::from(&project.root_path);
     let mut cursor: Option<String> = None;

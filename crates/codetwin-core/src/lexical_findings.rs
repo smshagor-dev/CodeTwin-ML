@@ -47,7 +47,14 @@ pub fn persist_lexical_findings(
     if findings.is_empty() {
         return Ok(0);
     }
-    let transaction = connection.unchecked_transaction()?;
+    // Participate in a caller's transaction when one is open (the index promotion
+    // calls this inside its run-wide transaction); only open our own standalone.
+    let owned_tx = if connection.is_autocommit() {
+        Some(connection.unchecked_transaction()?)
+    } else {
+        None
+    };
+    let transaction: &Connection = owned_tx.as_deref().unwrap_or(connection);
     let mut written = 0usize;
     for finding in findings {
         let fp = fingerprint(project_id, relative_path, &finding.rule_id, finding.line);
@@ -121,7 +128,9 @@ pub fn persist_lexical_findings(
         )?;
         written += 1;
     }
-    transaction.commit()?;
+    if let Some(tx) = owned_tx {
+        tx.commit()?;
+    }
     Ok(written)
 }
 
