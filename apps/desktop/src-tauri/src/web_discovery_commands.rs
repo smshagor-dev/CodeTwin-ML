@@ -470,7 +470,17 @@ mod tests {
         handle: Option<thread::JoinHandle<()>>,
     }
     impl LocalSite {
-        fn start() -> Self {
+        fn start() -> Self { Self::start_with_links(1) }
+        fn start_with_links(link_count:usize) -> Self {
+            let mut index_page=String::from("<html>");
+            if link_count==1 {
+                index_page.push_str("<a href=\"/next\">Continue</a>");
+            } else {
+                for index in 0..link_count {
+                    index_page.push_str(&format!("<a href=\"/catalog/{index}\">Item</a>"));
+                }
+            }
+            index_page.push_str("</html>");
             let server=TcpListener::bind("127.0.0.1:0").expect("loopback fixture");
             let addr=server.local_addr().unwrap();
             server.set_nonblocking(true).unwrap();
@@ -485,7 +495,7 @@ mod tests {
                             let read=stream.read(&mut bytes).unwrap_or(0);
                             let request=String::from_utf8_lossy(&bytes[..read]);
                             let body=if request.starts_with("GET / ") {
-                                r#"<html><a href="/next">Continue</a></html>"#
+                                index_page.as_str()
                             } else { "<html>SENSITIVE_PROOF_DO_NOT_SAVE</html>" };
                             let response=format!(
                                 "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
@@ -558,6 +568,52 @@ mod tests {
         assert!(!rows.contains("secret"));
         assert!(!rows.contains("foreign.test"));
         assert!(!rows.contains("refund"));
+    }
+
+    #[test]
+    fn large_real_loopback_page_keeps_all_scoped_links_not_just_first_2048() {
+        let site=LocalSite::start_with_links(4096);
+        let temp=tempfile::tempdir().unwrap();
+        let path=temp.path().join("codetwin.sqlite3");
+        let config=ScanConfig {
+            scope:ScopeConfig {
+                target_url:site.url.clone(),
+                allowed_hostnames:vec!["127.0.0.1".into()],
+                allowed_subdomains:vec![],allowed_paths:vec!["/".into()],
+                excluded_paths:vec![],max_crawl_depth:2,max_requests:1,
+                concurrency:1,timeout_ms:2000,response_limit_bytes:512_000,
+                redirect_limit:1,retry_limit:0,active_testing:false,
+                allow_non_idempotent_methods:false,allow_private_networks:true,
+                enable_timing_probes:false,authorization_confirmed:true,
+            },
+            checks:CheckConfig::default(),
+        };
+        let db=Database::open(&path).unwrap();
+        let store=AuthorizedWebSecurityStore::new(&db);
+        let scan=store.create_scan(&WebScanCreate {
+            website_id:None,project_id:None,target_url:site.url.clone(),
+            authorization_confirmed:true,scope_json:serde_json::to_string(&config.scope).unwrap(),
+            config_json:serde_json::to_string(&config).unwrap(),
+            auth_metadata_json:"{}".into(),
+        }).unwrap();
+        let id=scan.id;
+        WebDiscoveryQueue::new(&db).start(&id).unwrap();
+        drop(db);
+        run_worker(&path,&id).expect("root loopback GET with 4096 links");
+        let db=Database::open(&path).unwrap();
+        let status=WebDiscoveryQueue::new(&db).get(&id).unwrap();
+        assert_eq!(status.status,"paused"); // 1 GET budget; explicit resume required
+        assert_eq!(status.completed,1);
+        assert_eq!(status.queued,4096);
+        assert_eq!(status.known_urls(),4097);
+        assert_eq!(status.candidate_links,4096);
+        assert_eq!(status.inserted_links,4096);
+        assert_eq!(status.duplicate_links,0);
+        assert_eq!(status.ingestion_batches,16);
+        assert_eq!(status.omitted_links,0);
+        assert_eq!(status.passive_checked,1);
+        assert!(status.findings>0);
+        assert!(!status.coverage_complete());
     }
 
     #[test]
