@@ -104,6 +104,10 @@ pub struct WebInventoryPage {
 fn inventory_display_url(raw: &str) -> String {
     let Ok(mut url) = Url::parse(raw) else { return "[invalid queued URL]".into(); };
     let had_query = url.query().is_some();
+    // Defense in depth for legacy/manually imported database rows: even
+    // if ingestion guards were bypassed, never expose URL authority secrets.
+    let _ = url.set_username("");
+    let _ = url.set_password(None);
     url.set_query(None);
     url.set_fragment(None);
     let mut previous = String::new();
