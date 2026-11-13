@@ -37,8 +37,8 @@ pub fn passive_report_url(raw: &str) -> Result<String, String> {
     }
     url.set_query(None);
     url.set_fragment(None);
-    url.set_username("").map_err(err)?;
-    url.set_password(None).map_err(err)?;
+    url.set_username("").map_err(|_| "cannot strip URL username".to_string())?;
+    url.set_password(None).map_err(|_| "cannot strip URL password".to_string())?;
     Ok(url.to_string())
 }
 
