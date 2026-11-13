@@ -1,4 +1,4 @@
-"""Exercise shipped v83–v87 SQLite migrations without a Rust build.
+"""Exercise shipped v83–v88 SQLite migrations without a Rust build.
 
 This is a schema/trigger integrity smoke, NOT a substitute for real HTTP,
 Chromium, Rust integration or Windows release tests.
@@ -39,6 +39,7 @@ def main() -> None:
     apply(db, "0085_web_passive_evidence.sql")
     apply(db, "0086_web_inventory_pagination.sql")
     apply(db, "0087_web_link_ingestion.sql")
+    apply(db, "0088_web_retry_queue_indexes.sql")
     db.execute("INSERT INTO web_security_scans(id) VALUES('scan')")
     db.execute(
         "INSERT INTO autonomous_sessions(id,target_origin,status) "
@@ -287,6 +288,84 @@ def main() -> None:
         "WHERE url LIKE 'http://127.0.0.1/failure/%'"
     ).fetchone() == (0,)
     db.execute("DROP TRIGGER fail_batch_check")
+
+    # Test v88's exact new claim strategy against thousands of future-dated
+    # retries plus two currently eligible URLs. The query must avoid walking
+    # a large ineligible prefix to find ready work.
+    db.execute("INSERT INTO web_security_scans(id) VALUES('scan-retry')")
+    db.execute(
+        "INSERT INTO web_discovery_runs(scan_id,status) "
+        "VALUES('scan-retry','running')"
+    )
+    db.executemany(
+        "INSERT INTO web_discovery_items("
+        "scan_id,url,depth,status,next_attempt_ms) "
+        "VALUES('scan-retry',?,0,'queued',9999999999)",
+        ((f"http://127.0.0.1/future/{i}",) for i in range(5_000)),
+    )
+    db.execute(
+        "INSERT INTO web_discovery_items("
+        "scan_id,url,depth,status,next_attempt_ms) "
+        "VALUES('scan-retry','http://127.0.0.1/due',8,'queued',10)"
+    )
+    db.execute(
+        "INSERT INTO web_discovery_items("
+        "scan_id,url,depth,status,next_attempt_ms) "
+        "VALUES('scan-retry','http://127.0.0.1/fresh',0,'queued',0)"
+    )
+    retry_query = (
+        "SELECT id FROM web_discovery_items "
+        "WHERE scan_id=? AND status='queued' "
+        "AND next_attempt_ms>0 AND next_attempt_ms<=? "
+        "ORDER BY next_attempt_ms,depth,id LIMIT 1"
+    )
+    ready_query = (
+        "SELECT id FROM web_discovery_items "
+        "WHERE scan_id=? AND status='queued' AND next_attempt_ms=0 "
+        "ORDER BY depth,id LIMIT 1"
+    )
+    for query, params, expected_index in [
+        (retry_query, ("scan-retry", 100), "idx_web_discovery_retry_due"),
+        (ready_query, ("scan-retry",), "idx_web_discovery_ready"),
+    ]:
+        plan = db.execute("EXPLAIN QUERY PLAN " + query, params).fetchall()
+        assert any(expected_index in str(row) for row in plan), plan
+
+    # This UPDATE matches the worker's single-statement lease selection;
+    # the due retry has priority, then the fresh item, then no eligible work.
+    claim_sql = """
+        UPDATE web_discovery_items
+        SET status='leased',lease_owner=?2,lease_until_ms=?3,
+            attempts=attempts+1,updated_at=CURRENT_TIMESTAMP
+        WHERE id=COALESCE(
+            (SELECT i.id FROM web_discovery_items i
+             WHERE i.scan_id=?1 AND i.status='queued'
+               AND i.next_attempt_ms>0 AND i.next_attempt_ms<=?4
+             ORDER BY i.next_attempt_ms,i.depth,i.id LIMIT 1),
+            (SELECT i.id FROM web_discovery_items i
+             WHERE i.scan_id=?1 AND i.status='queued'
+               AND i.next_attempt_ms=0
+             ORDER BY i.depth,i.id LIMIT 1)
+        ) AND status='queued' AND next_attempt_ms<=?4
+          AND EXISTS(SELECT 1 FROM web_discovery_runs
+                     WHERE scan_id=?1 AND status='running')
+        RETURNING url
+    """
+    claim_args = ("scan-retry", "worker", 1000, 100)
+    assert db.execute(claim_sql, claim_args).fetchone() == (
+        "http://127.0.0.1/due",
+    )
+    assert db.execute(claim_sql, claim_args).fetchone() == (
+        "http://127.0.0.1/fresh",
+    )
+    assert db.execute(claim_sql, claim_args).fetchone() is None
+    db.execute(
+        "UPDATE web_discovery_runs SET status='cancelled' "
+        "WHERE scan_id='scan-retry'"
+    )
+    assert db.execute(claim_sql, claim_args).fetchone() is None
+
+    db.execute("DELETE FROM web_security_scans WHERE id='scan-retry'")
     db.execute("DELETE FROM web_security_scans WHERE id='scan'")
     assert db.execute(
         "SELECT COUNT(*) FROM web_discovery_browser_sources"
@@ -294,6 +373,7 @@ def main() -> None:
     assert db.execute(
         "SELECT COUNT(*) FROM web_discovery_items"
     ).fetchone() == (0,)
+    apply(db, "0088_web_retry_queue_indexes.down.sql")
     apply(db, "0087_web_link_ingestion.down.sql")
     apply(db, "0086_web_inventory_pagination.down.sql")
     apply(db, "0085_web_passive_evidence.down.sql")
@@ -308,11 +388,17 @@ def main() -> None:
             "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?",
             (table,),
         ).fetchone() == (0,)
+    for name in [
+        "idx_web_discovery_inventory_page",
+        "idx_web_discovery_ready",
+        "idx_web_discovery_retry_due",
+    ]:
+        assert not db.execute(
+            "SELECT name FROM sqlite_master WHERE name=?", (name,)
+        ).fetchall()
     db.close()
-    assert not db.execute(
-        "SELECT name FROM sqlite_master WHERE name='idx_web_discovery_inventory_page'"
-    ).fetchall()
-    print("PASS: shipped v83–v87 SQLite migrations, 20k keyset inventory, 4096 bulk-insert links, duplicate suppression and late-batch rollback")
+    print("PASS: shipped v83-v88 migrations, 20k inventory, 4096 batched links, "
+          "rollback and indexed due-retry/ready claim")
 
 
 if __name__ == "__main__":
