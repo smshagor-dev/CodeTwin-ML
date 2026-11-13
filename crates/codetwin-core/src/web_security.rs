@@ -2680,6 +2680,99 @@ mod tests {
     }
 
     #[test]
+    fn full_jsonl_streams_every_persisted_record_beyond_preview_caps() {
+        let db=Database::open_in_memory().unwrap();
+        let store=AuthorizedWebSecurityStore::new(&db);
+        let scan=store.create_scan(&create()).unwrap();
+        for index in 0..512 {
+            let url=format!("http://localhost:8080/items/{index}?query=PRIVATE_IN_REPORT");
+            store.record_endpoint(&scan.id,&WebEndpointInput {
+                url:url.clone(),route_template:None,method:"GET".into(),
+                depth:1,source:"html".into(),
+                parameter_names:vec!["query".into()],
+                parameter_locations:Default::default(),response_header_names:vec![],
+                cookie_names:vec![],content_type:Some("text/html".into()),
+                status_code:Some(200),redirect_to:None,
+            }).unwrap();
+            let finding=store.record_finding(&scan.id,&WebFindingInput {
+                fingerprint:format!("full-serial-{index}"),
+                category:"security_headers".into(),severity:"low".into(),
+                confidence:"Potential".into(),target:url.clone(),
+                endpoint_url:url,method:"GET".into(),parameter_name:None,
+                title:"Missing header".into(),description:"No CSP".into(),
+                reproduction_summary:"Inspect response headers".into(),
+                impact:"Reduced defense in depth".into(),
+                remediation:"Configure CSP".into(),references:vec![],
+                source:None,
+            }).unwrap();
+            if index==511 {
+                store.record_evidence(&finding.id,&WebEvidenceInput {
+                    summary:"Final page metadata".into(),
+                    request_metadata_json:serde_json::json!({
+                        "url":"http://localhost:8080/items/511?query=PRIVATE_IN_REPORT",
+                        "Authorization":"Bearer PRIVATE_IN_REPORT"
+                    }).to_string(),
+                    response_metadata_json:serde_json::json!({
+                        "status":200,"headers":{"Set-Cookie":"session=PRIVATE_IN_REPORT"}
+                    }).to_string(),
+                }).unwrap();
+            }
+        }
+        let mut bytes=Vec::new();
+        let counts=store.write_full_report_jsonl(&scan.id,&mut bytes).unwrap();
+        assert_eq!(counts.endpoints,512);
+        assert_eq!(counts.findings,512);
+        assert_eq!(counts.evidence,1);
+        assert_eq!(counts.source_links,0);
+        assert!(!String::from_utf8_lossy(&bytes).contains("PRIVATE_IN_REPORT"));
+        let rows:Vec<serde_json::Value>=bytes.split(|byte|*byte==b'\n')
+            .filter(|line|!line.is_empty())
+            .map(|line|serde_json::from_slice(line).unwrap()).collect();
+        assert_eq!(rows.len(),1027); // manifest + 512 endpoints + 512 findings + 1 proof + complete
+        assert_eq!(rows.first().unwrap()["type"],"manifest");
+        assert_eq!(rows.last().unwrap()["type"],"complete");
+        assert_eq!(rows.last().unwrap()["written_rows"]["endpoints"],512);
+        assert_eq!(rows.last().unwrap()["written_rows"]["findings"],512);
+        assert_eq!(rows.last().unwrap()["all_stored_detail_rows_exported"],true);
+        assert_eq!(rows.last().unwrap()["website_coverage_complete"],false);
+        // The internal persisted records still carry the exact scoped URL.
+        assert!(store.list_endpoints(&scan.id,1).unwrap()[0].url
+            .contains("PRIVATE_IN_REPORT"));
+        assert_eq!(store.generate_report(&scan.id,"json").unwrap()
+            .contains("\"endpoints_truncated\": true"),true);
+    }
+
+    #[test]
+    fn jsonl_writer_failure_never_writes_completion_receipt_or_changes_database() {
+        struct FailAfter {
+            data:Vec<u8>,
+            allowed:usize,
+        }
+        impl std::io::Write for FailAfter {
+            fn write(&mut self,bytes:&[u8])->std::io::Result<usize> {
+                if self.allowed==0 {
+                    return Err(std::io::Error::new(std::io::ErrorKind::Other,
+                        "synthetic disk full"));
+                }
+                let n=self.allowed.min(bytes.len());
+                self.data.extend_from_slice(&bytes[..n]);
+                self.allowed-=n;
+                Ok(n)
+            }
+            fn flush(&mut self)->std::io::Result<()> { Ok(()) }
+        }
+        let db=Database::open_in_memory().unwrap();
+        let store=AuthorizedWebSecurityStore::new(&db);
+        let scan=store.create_scan(&create()).unwrap();
+        let mut writer=FailAfter {data:Vec::new(),allowed:120};
+        assert!(store.write_full_report_jsonl(&scan.id,&mut writer).is_err());
+        let output=String::from_utf8_lossy(&writer.data);
+        assert!(!output.contains("\"type\":\"complete\""));
+        assert_eq!(store.get_scan(&scan.id).unwrap().unwrap().status,"queued");
+        assert!(store.list_endpoints(&scan.id,1).unwrap().is_empty());
+    }
+
+    #[test]
     fn partial_coverage_survives_persistence_and_both_report_formats() {
         let database = Database::open_in_memory().expect("database");
         let store = AuthorizedWebSecurityStore::new(&database);
