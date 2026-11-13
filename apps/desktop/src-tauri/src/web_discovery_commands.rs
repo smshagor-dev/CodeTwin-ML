@@ -170,6 +170,19 @@ pub fn get_resumable_web_discovery(
     })
 }
 
+/// UI-only bounded inventory browser; the privileged worker still holds
+/// exact target URLs and no network request is performed by listing rows.
+#[tauri::command]
+pub fn list_resumable_web_inventory(
+    scan_id: String,
+    cursor: Option<String>,
+    limit: Option<usize>,
+    state: tauri::State<'_, AppState>,
+) -> Result<codetwin_core::web_discovery_queue::WebInventoryPage, String> {
+    with_database(&state, |db| WebDiscoveryQueue::new(db)
+        .inventory_page(&scan_id,cursor.as_deref(),limit))
+}
+
 #[tauri::command]
 pub fn pause_resumable_web_discovery(
     scan_id: String,
