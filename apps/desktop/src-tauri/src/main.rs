@@ -155,7 +155,7 @@ use supply_chain_commands::{
 };
 use tauri::{Emitter, Manager};
 use web_security_commands::{
-    cancel_web_security_scan, export_web_security_report, generate_web_security_report,
+    cancel_web_security_scan, export_web_security_report, export_full_web_security_jsonl, generate_web_security_report,
     get_web_security_scan, get_web_security_coverage, list_source_routes, list_web_security_endpoints,
     list_web_security_evidence, list_web_security_findings, list_web_security_scans,
     list_web_source_endpoint_links, start_web_security_scan, update_web_security_finding_status,
@@ -1636,6 +1636,7 @@ fn main() {
             update_web_security_finding_status,
             generate_web_security_report,
             export_web_security_report,
+            export_full_web_security_jsonl,
             workflow_roles,
             assessment_stream_page,
             assessment_summary,
