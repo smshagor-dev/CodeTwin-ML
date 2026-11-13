@@ -1620,6 +1620,7 @@ fn main() {
             start_web_security_scan,
             web_discovery_commands::start_resumable_web_discovery,
             web_discovery_commands::get_resumable_web_discovery,
+            web_discovery_commands::list_resumable_web_inventory,
             web_discovery_commands::pause_resumable_web_discovery,
             web_discovery_commands::resume_resumable_web_discovery,
             web_discovery_commands::cancel_resumable_web_discovery,
