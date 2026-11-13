@@ -7,7 +7,7 @@ use sha2::{Digest, Sha256};
 use thiserror::Error;
 use url::Url;
 
-use crate::Database;
+use crate::{web_report_redaction, Database};
 
 const MAX_LIST: usize = 500;
 const MAX_SOURCE_ROUTES: usize = 2_000;
@@ -1369,7 +1369,8 @@ impl<'a> AuthorizedWebSecurityStore<'a> {
         }
 
         if format.eq_ignore_ascii_case("json") {
-            return Ok(serde_json::to_string_pretty(&json!({
+            // Export a sanitized copy: scoped worker URLs remain intact.
+            let mut exported=json!({
                 "title": "CodeTwin Authorized Application Security Report",
                 "generated_at": generated_at,
                 "scan": scan.clone(),
@@ -1385,9 +1386,13 @@ impl<'a> AuthorizedWebSecurityStore<'a> {
                     "Automated testing can produce false positives and false negatives.",
                     "Potential and Likely findings require human review.",
                     "Confirmed is reserved for reproducible evidence observed by an implemented bounded probe.",
-                    "Source correlation is heuristic unless independently verified."
-                ]
-            }))?);
+                    "Source correlation is heuristic unless independently verified.",
+                    "Review free-text findings and legacy records before sharing externally."
+                ],
+                "export_redaction": "HTTP(S) URL queries and user-info removed; recognized sensitive metadata keys masked. Private scanner state is unchanged."
+            });
+            web_report_redaction::redact_value(&mut exported);
+            return Ok(serde_json::to_string_pretty(&exported)?);
         }
 
         if !format.eq_ignore_ascii_case("markdown") {
@@ -1439,14 +1444,16 @@ impl<'a> AuthorizedWebSecurityStore<'a> {
             .get("object_policy_result")
         {
             report.push_str("## Object Access Policy Check\n\n");
-            report.push_str(&format!("```json\n{}\n```\n\nExpected principal/object inputs and credentials are not persisted in scan configuration. Finding evidence may contain response excerpts. Rechecks require fresh sessions and policy evidence.\n\n", serde_json::to_string_pretty(policy)?));
+            let mut safe_policy=policy.clone();
+            web_report_redaction::redact_value(&mut safe_policy);
+            report.push_str(&format!("\`\`\`json\\n{}\\n\`\`\`\\n\\nEvidence is redacted for sharing. Rechecks require fresh sessions and policy evidence.\\n\\n", serde_json::to_string_pretty(&safe_policy)?));
         }
         report.push_str("## Scope & Authorization\n\n");
         report.push_str(
             "The scan record contains explicit authorization confirmation and the exact bounded scope/configuration used for execution. Authentication metadata records only whether credentials were supplied and custom header names; secret values are not persisted.\n\n",
         );
         report.push_str("Scope configuration JSON:\n\n");
-        report.push_str(&scan.scope_json);
+        report.push_str(&web_report_redaction::redact_json_string(&scan.scope_json));
         report.push_str("\n\n");
         report.push_str("## Methodology\n\n");
         report.push_str(
@@ -1538,18 +1545,19 @@ impl<'a> AuthorizedWebSecurityStore<'a> {
                     report.push_str(&format!(
                         "- {} — request: `{}`; response: `{}`\n",
                         item.summary,
-                        bounded_text(&item.request_metadata_json, 800),
-                        bounded_text(&item.response_metadata_json, 1_200),
+                        bounded_text(&web_report_redaction::redact_json_string(&item.request_metadata_json), 800),
+                        bounded_text(&web_report_redaction::redact_json_string(&item.response_metadata_json), 1_200),
                     ));
                 }
                 report.push('\n');
             }
         }
-        report.push_str("## Testing Limitations\n\n");
+        report.push_str("## Export Privacy\\n\\nURL query values and URL credentials are removed from exports; recognized sensitive JSON keys are masked. Review free-text and legacy records before external distribution. Private request records remain unchanged.\\n\\n");
+        report.push_str("## Testing Limitations\\n\\n");
         report.push_str(
             "- Automated security testing can produce false positives and false negatives.\n- Potential and Likely findings require human review.\n- Confirmed is reserved for reproducible evidence observed by a bounded implemented probe; it does not imply broader compromise.\n- Source attribution may be exact/template-backed when a persisted source-route link exists; fallback filename/symbol correlation remains heuristic.\n",
         );
-        Ok(report)
+        Ok(web_report_redaction::redact_text(&report))
     }
 
     fn get_finding_by_id(
