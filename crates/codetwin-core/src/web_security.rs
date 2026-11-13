@@ -1350,6 +1350,18 @@ impl<'a> AuthorizedWebSecurityStore<'a> {
         let findings = self.list_findings(scan_id, &WebFindingFilter::default(), MAX_LIST)?;
         let endpoints = self.list_endpoints(scan_id, MAX_LIST)?;
         let source_endpoint_links = self.list_source_endpoint_links(scan_id, MAX_LIST)?;
+        // Report records are capped per existing UI APIs. Always publish the
+        // actual database totals instead of silently implying full inventory.
+        let endpoint_total: i64 = self.database.connection().query_row(
+            "SELECT COUNT(*) FROM web_security_endpoints WHERE scan_id=?1",
+            [scan_id],|row|row.get(0)
+        )?;
+        let finding_total: i64 = self.database.connection().query_row(
+            "SELECT COUNT(*) FROM web_security_findings WHERE scan_id=?1",
+            [scan_id],|row|row.get(0)
+        )?;
+        let endpoint_total=nonnegative(endpoint_total);
+        let finding_total=nonnegative(finding_total);
         let generated_at: String =
             self.database
                 .connection()
@@ -1380,6 +1392,14 @@ impl<'a> AuthorizedWebSecurityStore<'a> {
                 "methodology": "Bounded authorized crawling, passive response analysis, and non-destructive active probes.",
                 "endpoint_inventory": endpoints,
                 "source_endpoint_links": source_endpoint_links,
+                "export_detail_coverage": {
+                    "endpoint_rows_total": endpoint_total,
+                    "endpoint_rows_included": endpoints.len(),
+                    "endpoints_truncated": endpoint_total > endpoints.len(),
+                    "finding_rows_total": finding_total,
+                    "finding_rows_included": findings.len(),
+                    "findings_truncated": finding_total > findings.len()
+                },
                 "severity_summary": severity_summary,
                 "findings": report_findings,
                 "limitations": [
@@ -1460,6 +1480,14 @@ impl<'a> AuthorizedWebSecurityStore<'a> {
             "Bounded target discovery and crawling, passive HTTP/header/cookie analysis, and explicitly enabled non-destructive active probes. CodeTwin does not perform password brute force, database dumping, unrelated record retrieval, persistence, destructive commands, lateral movement, monitoring evasion, or denial-of-service testing.\n\n",
         );
         report.push_str("## Target Inventory\n\n");
+        report.push_str(&format!(
+            "Stored endpoint rows: **{}**; listed in this Markdown report: **{}**.{}\n\n",
+            endpoint_total,
+            endpoints.len().min(200),
+            if endpoint_total > endpoints.len().min(200) {
+                " This is a partial detail export; the remaining rows are not shown."
+            } else { "" },
+        ));
         for endpoint in endpoints.iter().take(200) {
             report.push_str(&format!(
                 "- {} {} — {}\n",
@@ -1499,6 +1527,13 @@ impl<'a> AuthorizedWebSecurityStore<'a> {
             report.push('\n');
         }
         report.push_str("## Findings\n\n");
+        report.push_str(&format!(
+            "Stored finding rows: **{}**; listed in this report: **{}**.{}\n\n",
+            finding_total,findings.len(),
+            if finding_total > findings.len() {
+                " This is a partial detail export; the remaining findings are not shown."
+            } else { "" },
+        ));
         if findings.is_empty() {
             report.push_str(
                 "No findings were observed by the executed checks. This is not a guarantee that the application is vulnerability-free.\n\n",
