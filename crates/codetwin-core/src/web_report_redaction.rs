@@ -16,7 +16,8 @@ const INVALID_METADATA: &str = "[invalid metadata omitted]";
 fn secret_field(name: &str) -> bool {
     let lower=name.to_ascii_lowercase().replace('-', "_");
     ["password", "secret", "token", "cookie", "authorization",
-     "credential", "api_key", "private_key", "bearer", "body_excerpt",
+     "credential", "api_key", "access_key", "private_key", "bearer",
+     "session", "csrf", "otp", "body_excerpt",
      "request_body", "response_body", "raw_body", "headers"]
         .iter().any(|needle| lower.contains(needle))
 }
@@ -176,7 +177,7 @@ mod tests {
                 "target":"https://example.test/a?custom=HIDDEN",
                 "evidence":[{
                     "request_metadata_json":r#"{"url":"https://example.test/api?custom=HIDDEN","Authorization":"Bearer HIDDEN"}"#,
-                    "response_metadata_json":r#"{"body_excerpt":"HIDDEN","status":200}"#
+                    "response_metadata_json":r#"{"body_excerpt":"HIDDEN","session_id":"HIDDEN","status":200}"#
                 }]
             }]
         });
