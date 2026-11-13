@@ -18,6 +18,8 @@ export function WebDiscoveryInventory({
   const [history, setHistory] = useState<(string | null)[]>([]);
   const [pageSize, setPageSize] = useState(100);
   const [revision, setRevision] = useState(0);
+  const [jumpId, setJumpId] = useState("");
+  const [jumpOrigin, setJumpOrigin] = useState<number | null>(null);
   const [page, setPage] = useState<WebInventoryPage | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -45,6 +47,8 @@ export function WebDiscoveryInventory({
   function first() {
     setCursor(null);
     setHistory([]);
+    setJumpId("");
+    setJumpOrigin(null);
     setPage(null);
     setRevision((value) => value + 1);
   }
@@ -60,6 +64,22 @@ export function WebDiscoveryInventory({
     if (loading || history.length === 0) return;
     setCursor(history[history.length - 1]);
     setHistory((previous) => previous.slice(0, -1));
+    setPage(null);
+  }
+
+  function jumpToRowId() {
+    if (!page || loading) return;
+    const id = Number(jumpId);
+    if (!Number.isSafeInteger(id) || id < 1 || id > page.snapshot_max_id) {
+      setError("Enter a valid row ID within the current inventory snapshot.");
+      return;
+    }
+    setError(null);
+    setJumpOrigin(id);
+    setHistory([]);
+    // Keyset jumps are O(log N), unlike scrolling thousands of OFFSET pages.
+    // The cursor is still bounded to this scan's existing watermark.
+    setCursor(`${page.snapshot_max_id}:${id - 1}`);
     setPage(null);
   }
 
@@ -98,6 +118,8 @@ export function WebDiscoveryInventory({
               setPageSize(Number(event.target.value));
               setCursor(null);
               setHistory([]);
+              setJumpOrigin(null);
+              setJumpId("");
               setPage(null);
             }}
           >
@@ -114,13 +136,30 @@ export function WebDiscoveryInventory({
           disabled={loading} onClick={first}>
           Reset inventory snapshot
         </button>
+        <label>
+          Jump to row ID{" "}
+          <input
+            type="number"
+            min={1}
+            max={page?.snapshot_max_id}
+            step={1}
+            aria-label="Jump to inventory row ID"
+            value={jumpId}
+            onChange={(event) => setJumpId(event.target.value)}
+          />
+        </label>
+        <button className="ws-button ws-button-secondary"
+          disabled={loading || !page} onClick={jumpToRowId}>
+          Go to ID
+        </button>
       </div>
       {error && <p role="alert">Inventory page failed: {error}</p>}
       {loading && <p role="status">Loading this inventory page…</p>}
       {!loading && page && (
         <>
           <p>
-            Page {history.length + 1}, showing {page.items.length} URL
+            {jumpOrigin === null ? "Page" : `Window from row ${jumpOrigin}, page`}
+            {" "}{history.length + 1}, showing {page.items.length} URL
             {page.items.length === 1 ? "" : "s"}.
             {" "}Snapshot watermark: {page.snapshot_max_id.toLocaleString()}.
           </p>
