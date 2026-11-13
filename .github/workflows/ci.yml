@@ -112,7 +112,7 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
-      - name: Verify v83-v87 URL queue, 20k inventory and batched link ingestion
+      - name: Verify v83-v88 URL queue, indexed retry claims and 20k inventory
         run: python scripts/check_web_discovery_migrations.py
       - name: Reject tracked private-key armor
         run: python scripts/check_tracked_private_keys.py

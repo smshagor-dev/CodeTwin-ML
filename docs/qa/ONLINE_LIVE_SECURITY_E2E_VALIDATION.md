@@ -179,3 +179,18 @@ npm run typecheck && npm run test && npm run build
 ```
 
 No unlimited-page, 100% website coverage, source review success, compiled binary or passing GitHub Actions result is claimed here.
+
+---
+
+## Milestone 7 validation (2026-11-13)
+
+| Check | Result | Evidence |
+|---|---|---|
+| Synthetic SQLite 100k delayed + 1 ready | **PASS (equivalent schema)** | Local Python SQLite 3.46.1, 15 samples: old median 8.6986 ms, indexed median 0.0022 ms; planner used `idx_web_discovery_retry_due` and `idx_web_discovery_ready`; actual SQL `UPDATE ... RETURNING` claimed exactly the eligible row |
+| Retarget existing stacked PR #402 onto merged #400 | **DONE** | PR #400 merged 2026-11-13 03:52:58 UTC; PR #402 base now `main`, mergeable but CI remains non-green |
+| Shipped SQL v83–v88 Python smoke | **Updated, NOT EXECUTED here** | `python scripts/check_web_discovery_migrations.py`; includes fixed post-close bug, planner assertions, due/fresh/nonpositive legacy scheduling and reversible v88 migration |
+| Rust retry and cancelled-scan regressions | **Authored, NOT EXECUTED** | `cargo test -p codetwin-core claim_skips_large_future_retry_backlog`, `due_retries_are_claimed_before_fresh_items_without_starvation`, `nonpositive_legacy_ready_timestamp_is_not_stranded`, `indexed_queue_still_respects_cancelled_scan_and_scope_isolation` |
+| Reproducible performance harness | **Authored, NOT EXECUTED from repo checkout** | `python scripts/benchmark_web_discovery_claims.py --rows 100000 --samples 25`; uses actual shipped SQL, verifies both index query plans and the atomic claim |
+| Cargo, frontend, Windows binary, actual browser+HTTP scan | **NOT EXECUTED** | Toolchains and Windows desktop unavailable here; stacked CI has failed before runner steps |
+
+**Release gates:** Run the shipped Python smoke and benchmark; `cargo fmt --all -- --check`; `cargo clippy --workspace --all-targets -- -D warnings`; `cargo test --workspace`; frontend typecheck and build; physical Windows packaged binary; authorized loopback browser-to-HTTP workflow. Verify queue depth/fairness with realistic failure distributions, and do not mistake a SQLite microbenchmark for unlimited website crawling.

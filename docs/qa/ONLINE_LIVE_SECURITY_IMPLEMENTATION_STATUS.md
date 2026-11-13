@@ -129,3 +129,20 @@ Acceptance requires real Cargo/TypeScript/Windows tests. Earlier stacked PRs #40
 - Browser-only discovery still has its own finite seed/page caps; this change concerns the passive HTTP link queue, not unlimited Chromium observation or automated active penetration tests.
 - No Rust compiler or Windows desktop is available in this coding environment; no compiled end-to-end or 2-million-URL performance result exists.
 - Merging the stacked draft requires Rust tests, actual local HTTP/Chromium/Windows integration and CI results, not only a source diff or equivalent SQLite smoke.
+
+---
+
+## Milestone 7 — Indexed ready/retry scheduling and queue-claim profiling (stacked draft)
+
+**Source implemented; Rust/Windows validation still required.** This branch stacks on `batched-web-link-ingestion` (PR #406). PR #400 is already merged into `main`; PR #402 was retargeted to `main`. Remaining drafts #402–#406 still require review.
+
+- New **SQLite v88**, reversible partial covering indexes:
+  - `idx_web_discovery_retry_due(scan_id,next_attempt_ms,depth,id)` on queued retries with positive retry timestamps
+  - `idx_web_discovery_ready(scan_id,depth,id)` on queued URLs with nonpositive retry timestamps
+- The worker's existing **atomic UPDATE ... RETURNING** now picks the earliest eligible due retry first (to prevent retry starvation), otherwise the next fresh/nonpositive queued URL by depth and row ID. Parent `web_discovery_runs.status='running'` and item status are still checked as part of the write. Stale leases and cancelled scans remain protected by existing ownership checks.
+- This avoids walking long prefixes of future-dated retry rows when a new eligible URL is ready. It changes scheduling order for due retries, not owner authorization, request budgets, active probing or crawler scope.
+- Rust regressions authored for 2,000 future-dated items, a due retry outranking fresh links, legacy negative timestamps, scan isolation and cancellation.
+- Fixed a **real CI smoke-script bug**: it attempted to query a closed SQLite connection. The Python script now loads shipped **v83–v88 migrations**, checks both partial indexes with `EXPLAIN QUERY PLAN`, tests atomic claim of due/fresh/legacy-ready items, verifies cancellation blocks claims and confirms downgrade removes the indexes.
+- Added `scripts/benchmark_web_discovery_claims.py`, a reproducible, SQLite-only microbenchmark with configurable row and sample counts. It uses shipped v83/v88 schema, verifies index plans and runs the real atomic lease SQL. It is not a live network or packaged desktop benchmark.
+
+A local equivalent-schema SQLite 3.46.1 fixture with **100,000 future retries and one eligible URL** gave median candidate selection **8.6986 ms old** versus **0.0022 ms new** across 15 samples on this execution container. This is a narrowly defined in-memory synthetic measurement, not end-to-end throughput or a speedup guarantee. No Cargo/rustfmt/Windows runtime was available.
