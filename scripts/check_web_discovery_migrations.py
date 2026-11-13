@@ -321,7 +321,7 @@ def main() -> None:
     )
     ready_query = (
         "SELECT id FROM web_discovery_items "
-        "WHERE scan_id=? AND status='queued' AND next_attempt_ms=0 "
+        "WHERE scan_id=? AND status='queued' AND next_attempt_ms<=0 "
         "ORDER BY depth,id LIMIT 1"
     )
     for query, params, expected_index in [
@@ -344,7 +344,7 @@ def main() -> None:
              ORDER BY i.next_attempt_ms,i.depth,i.id LIMIT 1),
             (SELECT i.id FROM web_discovery_items i
              WHERE i.scan_id=?1 AND i.status='queued'
-               AND i.next_attempt_ms=0
+               AND i.next_attempt_ms<=0
              ORDER BY i.depth,i.id LIMIT 1)
         ) AND status='queued' AND next_attempt_ms<=?4
           AND EXISTS(SELECT 1 FROM web_discovery_runs
