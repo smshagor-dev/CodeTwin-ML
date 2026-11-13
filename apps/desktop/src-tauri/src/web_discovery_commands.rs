@@ -479,6 +479,10 @@ mod tests {
             let mut index_page=String::from("<html>");
             if link_count==1 {
                 index_page.push_str("<a href=\"/next\">Continue</a>");
+            } else if link_count==2 {
+                index_page.push_str(
+                    "<a href=\"/next?campaign=PRIVATE_QUERY_VALUE\">Continue</a>"
+                );
             } else {
                 for index in 0..link_count {
                     index_page.push_str(&format!("<a href=\"/catalog/{index}\">Item</a>"));
@@ -618,6 +622,68 @@ mod tests {
         assert_eq!(status.passive_checked,1);
         assert!(status.findings>0);
         assert!(!status.coverage_complete());
+    }
+
+    #[test]
+    fn real_loopback_passive_finding_and_evidence_redact_query_values() {
+        let site=LocalSite::start_with_links(2);
+        let temp=tempfile::tempdir().unwrap();
+        let path=temp.path().join("codetwin.sqlite3");
+        let config=ScanConfig {
+            scope:ScopeConfig {
+                target_url:site.url.clone(),
+                allowed_hostnames:vec!["127.0.0.1".into()],
+                allowed_subdomains:vec![],allowed_paths:vec!["/".into()],
+                excluded_paths:vec![],max_crawl_depth:2,max_requests:2,
+                concurrency:1,timeout_ms:2000,response_limit_bytes:128_000,
+                redirect_limit:1,retry_limit:0,active_testing:false,
+                allow_non_idempotent_methods:false,allow_private_networks:true,
+                enable_timing_probes:false,authorization_confirmed:true,
+            },
+            checks:CheckConfig::default(),
+        };
+        let db=Database::open(&path).unwrap();
+        let scan=AuthorizedWebSecurityStore::new(&db).create_scan(&WebScanCreate {
+            website_id:None,project_id:None,
+            target_url:site.url.clone(),authorization_confirmed:true,
+            scope_json:serde_json::to_string(&config.scope).unwrap(),
+            config_json:serde_json::to_string(&config).unwrap(),
+            auth_metadata_json:"{}".into(),
+        }).unwrap();
+        let id=scan.id;
+        WebDiscoveryQueue::new(&db).start(&id).unwrap();
+        drop(db);
+        run_worker(&path,&id).unwrap();
+        let db=Database::open(&path).unwrap();
+        let queue=WebDiscoveryQueue::new(&db);
+        let status=queue.get(&id).unwrap();
+        assert_eq!(status.completed,2);
+        assert_eq!(status.passive_checked,2);
+        assert_eq!(status.status,"completed");
+        let store=AuthorizedWebSecurityStore::new(&db);
+        let findings=store.list_findings(&id,&Default::default(),100).unwrap();
+        assert!(!findings.is_empty());
+        let mut saw_query_page=false;
+        for finding in &findings {
+            assert!(!finding.target.contains("PRIVATE_QUERY_VALUE"));
+            assert!(!finding.endpoint_url.contains("PRIVATE_QUERY_VALUE"));
+            if finding.endpoint_url.ends_with("/next") { saw_query_page=true; }
+            for proof in store.finding_evidence(&finding.id,20).unwrap() {
+                assert!(!proof.request_metadata_json.contains("PRIVATE_QUERY_VALUE"));
+                assert!(!proof.response_metadata_json.contains("PRIVATE_QUERY_VALUE"));
+                assert!(!proof.response_metadata_json.contains("SENSITIVE_PROOF_DO_NOT_SAVE"));
+                assert!(!proof.response_metadata_json.contains("headers"));
+                assert!(!proof.response_metadata_json.contains("body_excerpt"));
+                assert!(proof.response_metadata_json.contains("passive_get_only"));
+            }
+        }
+        assert!(saw_query_page);
+        // Scoped request/retry identity still retains the original URL.
+        let exact:String=db.connection().query_row(
+            "SELECT url FROM web_discovery_items WHERE scan_id=?1 AND depth=1",
+            [&id],|row|row.get(0)
+        ).unwrap();
+        assert!(exact.contains("PRIVATE_QUERY_VALUE"));
     }
 
     #[test]
