@@ -1,4 +1,4 @@
-"""Exercise shipped v83–v86 SQLite migrations without a Rust build.
+"""Exercise shipped v83–v87 SQLite migrations without a Rust build.
 
 This is a schema/trigger integrity smoke, NOT a substitute for real HTTP,
 Chromium, Rust integration or Windows release tests.
