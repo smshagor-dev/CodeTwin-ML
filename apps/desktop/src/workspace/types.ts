@@ -514,6 +514,20 @@ export type WebScanRecord = {
   cancelled_at: string | null;
 };
 
+export type WebScanCoverageRecord = {
+  scan_id: string;
+  execution_finished: boolean;
+  coverage_complete: boolean;
+  discovered_urls: number;
+  visited_urls: number;
+  failed_urls: number;
+  skipped_urls: number;
+  pending_urls: number;
+  truncated_responses: number;
+  request_budget_exhausted: boolean;
+  limitation_reason: string | null;
+};
+
 export type WebEndpointRecord = {
   id: string;
   scan_id: string;

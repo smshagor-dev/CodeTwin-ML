@@ -295,5 +295,13 @@ pub fn object_policy_scan_outcome(
             .collect(),
         findings: outcome.finding.into_iter().collect(),
         requests_performed: outcome.requests_performed,
+        coverage: crate::ScanCoverage {
+            discovered_urls: 2,
+            coverage_complete: false,
+            limitation_reason: Some(
+                "Targeted object policy comparison does not measure whole-site coverage".into(),
+            ),
+            ..crate::ScanCoverage::default()
+        },
     }
 }

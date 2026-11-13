@@ -613,6 +613,29 @@ fn respond(stream: &mut TcpStream, status: &str, headers: &[(&str, &str)], body:
 }
 
 #[test]
+fn exhausted_budget_is_partial_and_accounts_for_unvisited_links() {
+    let lab = LocalLab::start();
+    let mut config = lab.config(1);
+    config.scope.active_testing = false;
+    let result = run_authorized_scan(
+        &config,
+        &AuthContext::default(),
+        None,
+        Arc::new(AtomicBool::new(false)),
+        |_| {},
+    )
+    .expect("real scoped HTTP crawl");
+    assert_eq!(result.requests_performed, 1);
+    assert!(result.coverage.request_budget_exhausted);
+    assert!(!result.coverage.coverage_complete);
+    assert_eq!(result.coverage.visited_urls, 1);
+    assert!(result.coverage.pending_urls > 0);
+    assert_eq!(result.coverage.failed_urls, 0);
+    assert!(result.coverage.discovered_urls > result.coverage.visited_urls);
+    assert!(result.coverage.limitation_reason.as_deref().unwrap().contains("budget"));
+}
+
+#[test]
 fn authorized_local_lab_detects_representative_findings_without_scope_escape() {
     let lab = LocalLab::start();
     let cancelled = Arc::new(AtomicBool::new(false));

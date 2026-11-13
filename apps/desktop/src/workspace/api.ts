@@ -882,6 +882,9 @@ export const workspaceApi = {
   getWebSecurityScan(scanId: string) {
     return invoke<WebScanRecord | null>("get_web_security_scan", { scanId });
   },
+  getWebSecurityCoverage(scanId: string) {
+    return invoke<import("./types").WebScanCoverageRecord | null>("get_web_security_coverage", { scanId });
+  },
   listWebSecurityScans(websiteId: string | null = null, projectId: string | null = null, limit = 100) {
     return invoke<WebScanRecord[]>("list_web_security_scans", { websiteId, projectId, limit });
   },

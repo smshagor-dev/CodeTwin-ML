@@ -622,11 +622,26 @@ pub struct ObservedResponse {
     pub(crate) redaction_secrets: Vec<String>,
 }
 
+/// Observed-scope coverage only. Never interpreted as proof that hidden URLs do not exist.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ScanCoverage {
+    pub discovered_urls: usize,
+    pub visited_urls: usize,
+    pub failed_urls: usize,
+    pub skipped_urls: usize,
+    pub pending_urls: usize,
+    pub truncated_responses: usize,
+    pub request_budget_exhausted: bool,
+    pub coverage_complete: bool,
+    pub limitation_reason: Option<String>,
+}
+
 #[derive(Debug, Clone)]
 pub struct ScanOutcome {
     pub endpoints: Vec<EndpointObservation>,
     pub findings: Vec<FindingObservation>,
     pub requests_performed: usize,
+    pub coverage: ScanCoverage,
 }
 
 #[derive(Debug, Error)]
@@ -748,6 +763,46 @@ pub fn run_authorized_scan_with_seeds(
         findings_observed: findings.len(),
     });
     let findings = correlate_findings(findings);
+    let mut coverage = discovery.coverage;
+    let mut reasons = Vec::new();
+    if coverage.request_budget_exhausted || budget.used() >= policy.config().max_requests {
+        coverage.request_budget_exhausted = true;
+        reasons.push("HTTP request budget exhausted; eligible work may remain untested");
+    }
+    if coverage.pending_urls > 0 {
+        reasons.push("discovered URLs remain unvisited");
+    }
+    if coverage.failed_urls > 0 {
+        reasons.push("some discovered URLs could not be fetched");
+    }
+    if coverage.skipped_urls > 0 {
+        reasons.push("some discovered URLs were skipped by navigation or depth policy");
+    }
+    if coverage.truncated_responses > 0 {
+        reasons.push("some responses exceeded the inspection byte limit");
+    }
+    if source_seeds.len() > 1_000 {
+        reasons.push("source route seeds exceeded the 1000-entry discovery bound");
+    }
+    if discovery.openapi_paths_omitted > 0 {
+        reasons.push("OpenAPI documents contain paths omitted by the 500-path discovery bound");
+    }
+    if config.scope.active_testing {
+        let get_endpoints = discovery.endpoints.iter()
+            .filter(|endpoint| endpoint.method == "GET")
+            .count();
+        if get_endpoints > 256 && (config.checks.cors || config.checks.method_misconfiguration) {
+            reasons.push("some HTTP method/CORS probes were skipped by the 256-GET limit");
+        }
+        let object_endpoints = discovery.endpoints.iter()
+            .filter(|endpoint| endpoint.method == "GET" && operator::looks_object_specific(endpoint))
+            .count();
+        if config.checks.access_control && secondary_auth.is_some() && object_endpoints > 128 {
+            reasons.push("some cross-identity object probes were skipped by the 128-GET limit");
+        }
+    }
+    coverage.coverage_complete = reasons.is_empty();
+    coverage.limitation_reason = (!reasons.is_empty()).then(|| reasons.join("; "));
 
     on_progress(ScanProgress {
         phase: ScanPhase::Completed,
@@ -759,6 +814,7 @@ pub fn run_authorized_scan_with_seeds(
         endpoints: discovery.endpoints,
         findings,
         requests_performed: budget.used(),
+        coverage,
     })
 }
 

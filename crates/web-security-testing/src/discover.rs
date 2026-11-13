@@ -11,7 +11,7 @@ use url::Url;
 use crate::{
     endpoint_request_key, insert_parameter_location, passive, query_parameters,
     EndpointObservation, FindingObservation, ObservedResponse, ParameterLocations,
-    RequestSeedContext, ScanConfig, ScanError, ScopePolicy, ScopedRequester, SourceEndpointSeed,
+    RequestSeedContext, ScanConfig, ScanCoverage, ScanError, ScopePolicy, ScopedRequester, SourceEndpointSeed,
 };
 
 pub(crate) struct DiscoveryResult {
@@ -19,6 +19,9 @@ pub(crate) struct DiscoveryResult {
     pub findings: Vec<FindingObservation>,
     pub responses: HashMap<String, ObservedResponse>,
     pub request_seeds: HashMap<String, RequestSeedContext>,
+    pub coverage: ScanCoverage,
+    /// OpenAPI document paths omitted by the current bounded parser.
+    pub openapi_paths_omitted: usize,
 }
 
 pub fn crawl_with_seeds(
@@ -40,6 +43,10 @@ pub fn crawl_with_seeds(
     let mut responses = HashMap::new();
     let mut request_seeds = HashMap::<String, RequestSeedContext>::new();
     let mut source_seed_by_url = HashMap::<String, SourceEndpointSeed>::new();
+    let mut coverage = ScanCoverage::default();
+    let mut over_depth = HashSet::<String>::new();
+    let mut exhausted_url: Option<String> = None;
+    let mut openapi_paths_omitted = 0usize;
 
     for seed in source_seeds.iter().take(1_000) {
         let Ok(template_url) = policy.normalize_and_assert(&seed.url) else {
@@ -104,15 +111,20 @@ pub fn crawl_with_seeds(
         if cancelled.load(Ordering::SeqCst) {
             return Err(ScanError::Cancelled);
         }
+        let normalized = normalized_key(&url);
         if depth > policy.config().max_crawl_depth {
+            if !seen.contains(&normalized) {
+                over_depth.insert(normalized);
+            }
             continue;
         }
-        let normalized = normalized_key(&url);
         if !seen.insert(normalized.clone()) {
             continue;
         }
+        over_depth.remove(&normalized);
 
         if crate::browser::potentially_mutating_navigation(&url) {
+            coverage.skipped_urls += 1;
             add_endpoint(
                 &mut endpoints,
                 &mut endpoint_keys,
@@ -134,10 +146,23 @@ pub fn crawl_with_seeds(
             continue;
         }
         let response = match requester.get(&url) {
-            Ok(value) => value,
-            Err(crate::RequestError::BudgetExhausted) => break,
+            Ok(value) => {
+                coverage.visited_urls += 1;
+                if value.truncated {
+                    coverage.truncated_responses += 1;
+                }
+                value
+            }
+            Err(crate::RequestError::BudgetExhausted) => {
+                coverage.request_budget_exhausted = true;
+                exhausted_url = Some(normalized);
+                break;
+            }
             Err(crate::RequestError::Cancelled) => return Err(ScanError::Cancelled),
-            Err(_) => continue,
+            Err(_) => {
+                coverage.failed_urls += 1;
+                continue;
+            }
         };
         let source_seed = source_seed_by_url.get(&normalized);
         let mut parameter_names = query_parameters(&url);
@@ -381,7 +406,7 @@ pub fn crawl_with_seeds(
                     }
                     script_calls.insert(normalized.clone(), calls);
                 } else if content_type.contains("application/json") {
-                    discover_openapi(
+                    openapi_paths_omitted += discover_openapi(
                         policy,
                         &url,
                         &response.body,
@@ -396,11 +421,32 @@ pub fn crawl_with_seeds(
         on_progress(endpoints.len(), findings.len());
     }
 
+    // Count distinct known URLs, not queue insertions. The exhausted URL is
+    // already in 'seen', but was never requested; count it as pending.
+    let pending: HashSet<String> = queue
+        .iter()
+        .map(|(url, _, _, _)| normalized_key(url))
+        .filter(|key| !seen.contains(key) && !over_depth.contains(key))
+        .collect();
+    let mut discovered = seen.clone();
+    discovered.extend(over_depth.iter().cloned());
+    discovered.extend(pending.iter().cloned());
+    coverage.discovered_urls = discovered.len();
+    coverage.skipped_urls += over_depth.len();
+    coverage.pending_urls = pending.len() + usize::from(exhausted_url.is_some());
+    coverage.coverage_complete = coverage.pending_urls == 0
+        && coverage.failed_urls == 0
+        && coverage.skipped_urls == 0
+        && coverage.truncated_responses == 0
+        && !coverage.request_budget_exhausted;
+
     Ok(DiscoveryResult {
         endpoints,
         findings,
         responses,
         request_seeds,
+        coverage,
+        openapi_paths_omitted,
     })
 }
 
@@ -1093,16 +1139,17 @@ fn discover_openapi(
     endpoints: &mut Vec<EndpointObservation>,
     keys: &mut HashMap<String, usize>,
     request_seeds: &mut HashMap<String, RequestSeedContext>,
-) {
+) -> usize {
     let Ok(document) = serde_json::from_slice::<serde_json::Value>(body) else {
-        return;
+        return 0;
     };
     if document.get("openapi").is_none() && document.get("swagger").is_none() {
-        return;
+        return 0;
     }
     let Some(paths) = document.get("paths").and_then(|value| value.as_object()) else {
-        return;
+        return 0;
     };
+    let omitted = paths.len().saturating_sub(500);
 
     for (path, raw_path_item) in paths.iter().take(500) {
         let Some(path_item) = resolve_local_openapi_ref(&document, raw_path_item, 0) else {
@@ -1178,6 +1225,7 @@ fn discover_openapi(
             add_endpoint(endpoints, keys, endpoint);
         }
     }
+    omitted
 }
 
 fn resolve_local_openapi_ref<'a>(
@@ -1529,7 +1577,48 @@ mod tests {
         add_endpoint, attribute_from_tag, bounded_schema_seed, discover_openapi,
         expand_openapi_server_url, extract_forms, extract_links, merge_source_seed,
     };
-    use crate::{EndpointObservation, ParameterLocations, SourceEndpointSeed};
+    use crate::{EndpointObservation, ParameterLocations, ScopeConfig, ScopePolicy, SourceEndpointSeed};
+
+    #[test]
+    fn openapi_parser_records_omitted_paths_instead_of_claiming_full_coverage() {
+        let policy = ScopePolicy::new(ScopeConfig {
+            target_url: "http://127.0.0.1:4321/openapi.json".into(),
+            allowed_hostnames: vec!["127.0.0.1".into()],
+            allowed_subdomains: vec![],
+            allowed_paths: vec!["/".into()],
+            excluded_paths: vec![],
+            max_crawl_depth: 2,
+            max_requests: 2_000,
+            concurrency: 1,
+            timeout_ms: 1_000,
+            response_limit_bytes: 200_000,
+            redirect_limit: 0,
+            retry_limit: 0,
+            active_testing: false,
+            allow_non_idempotent_methods: false,
+            allow_private_networks: true,
+            enable_timing_probes: false,
+            authorization_confirmed: true,
+        }).expect("authorized loopback scope");
+        let paths: serde_json::Map<String, serde_json::Value> = (0..501)
+            .map(|index| (format!("/resource/{index}"), serde_json::json!({ "get": {} })))
+            .collect();
+        let spec = serde_json::json!({"openapi": "3.0.0", "paths": paths});
+        let mut endpoints = Vec::new();
+        let mut keys = HashMap::new();
+        let mut seeds = HashMap::new();
+        let omitted = discover_openapi(
+            &policy,
+            &Url::parse("http://127.0.0.1:4321/openapi.json").unwrap(),
+            &serde_json::to_vec(&spec).unwrap(),
+            0,
+            &mut endpoints,
+            &mut keys,
+            &mut seeds,
+        );
+        assert_eq!(omitted, 1);
+        assert_eq!(endpoints.len(), 500);
+    }
 
     #[test]
     fn duplicate_endpoints_merge_richer_metadata_without_overwrite() {

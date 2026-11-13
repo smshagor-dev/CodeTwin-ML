@@ -59,6 +59,22 @@ pub struct WebScanRecord {
     pub cancelled_at: Option<String>,
 }
 
+/// Persisted observed-scope coverage; 'execution_finished' is never a certification.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WebScanCoverageRecord {
+    pub scan_id: String,
+    pub execution_finished: bool,
+    pub coverage_complete: bool,
+    pub discovered_urls: usize,
+    pub visited_urls: usize,
+    pub failed_urls: usize,
+    pub skipped_urls: usize,
+    pub pending_urls: usize,
+    pub truncated_responses: usize,
+    pub request_budget_exhausted: bool,
+    pub limitation_reason: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct WebEndpointInput {
     pub url: String,
@@ -395,6 +411,119 @@ impl<'a> AuthorizedWebSecurityStore<'a> {
             values.push(row?);
         }
         Ok(values)
+    }
+
+    /// Coverage is a durable, independently queried fact. A completed scan with
+    /// incomplete observed coverage must remain explicitly partial in the UI/report.
+    pub fn record_coverage(
+        &self,
+        scan_id: &str,
+        coverage: &WebScanCoverageRecord,
+    ) -> Result<(), WebSecurityStoreError> {
+        if coverage.scan_id != scan_id
+            || (coverage.coverage_complete && (
+                !coverage.execution_finished
+                    || coverage.failed_urls > 0
+                    || coverage.skipped_urls > 0
+                    || coverage.pending_urls > 0
+                    || coverage.truncated_responses > 0
+                    || coverage.request_budget_exhausted
+            ))
+        {
+            return Err(WebSecurityStoreError::InvalidConfig(
+                "inconsistent scan coverage receipt".into(),
+            ));
+        }
+        let count = self.database.connection().execute(
+            "INSERT INTO web_security_scan_coverage(
+               scan_id, execution_finished, coverage_complete, discovered_urls,
+               visited_urls, failed_urls, skipped_urls, pending_urls,
+               truncated_responses, request_budget_exhausted, limitation_reason
+             )
+             SELECT ?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11
+             WHERE EXISTS(SELECT 1 FROM web_security_scans
+                          WHERE id=?1 AND status IN ('queued','running'))
+             ON CONFLICT(scan_id) DO UPDATE SET
+               execution_finished=excluded.execution_finished,
+               coverage_complete=excluded.coverage_complete,
+               discovered_urls=excluded.discovered_urls,
+               visited_urls=excluded.visited_urls,
+               failed_urls=excluded.failed_urls,
+               skipped_urls=excluded.skipped_urls,
+               pending_urls=excluded.pending_urls,
+               truncated_responses=excluded.truncated_responses,
+               request_budget_exhausted=excluded.request_budget_exhausted,
+               limitation_reason=excluded.limitation_reason,
+               updated_at=CURRENT_TIMESTAMP",
+            params![
+                scan_id,
+                i64::from(coverage.execution_finished),
+                i64::from(coverage.coverage_complete),
+                coverage.discovered_urls as i64,
+                coverage.visited_urls as i64,
+                coverage.failed_urls as i64,
+                coverage.skipped_urls as i64,
+                coverage.pending_urls as i64,
+                coverage.truncated_responses as i64,
+                i64::from(coverage.request_budget_exhausted),
+                coverage.limitation_reason,
+            ],
+        )?;
+        if count != 1 {
+            return Err(WebSecurityStoreError::State(
+                "scan is missing or terminal; coverage receipt was not saved".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn scan_coverage(
+        &self,
+        scan_id: &str,
+    ) -> Result<Option<WebScanCoverageRecord>, WebSecurityStoreError> {
+        self.database.connection().query_row(
+            "SELECT scan_id, execution_finished, coverage_complete,
+                    discovered_urls, visited_urls, failed_urls, skipped_urls,
+                    pending_urls, truncated_responses, request_budget_exhausted,
+                    limitation_reason
+             FROM web_security_scan_coverage WHERE scan_id=?1",
+            [scan_id],
+            |row| Ok(WebScanCoverageRecord {
+                scan_id: row.get(0)?,
+                execution_finished: row.get::<_, i64>(1)? != 0,
+                coverage_complete: row.get::<_, i64>(2)? != 0,
+                discovered_urls: nonnegative(row.get(3)?),
+                visited_urls: nonnegative(row.get(4)?),
+                failed_urls: nonnegative(row.get(5)?),
+                skipped_urls: nonnegative(row.get(6)?),
+                pending_urls: nonnegative(row.get(7)?),
+                truncated_responses: nonnegative(row.get(8)?),
+                request_budget_exhausted: row.get::<_, i64>(9)? != 0,
+                limitation_reason: row.get(10)?,
+            }),
+        ).optional().map_err(Into::into)
+    }
+
+    /// Commit coverage and terminal status atomically. A crash must never
+    /// leave a completed scan without its independent coverage receipt.
+    pub fn complete_with_coverage(
+        &self,
+        scan_id: &str,
+        endpoints: usize,
+        requests: usize,
+        findings: usize,
+        coverage: &WebScanCoverageRecord,
+    ) -> Result<(), WebSecurityStoreError> {
+        if !coverage.execution_finished {
+            return Err(WebSecurityStoreError::InvalidConfig(
+                "terminal coverage receipt must represent finished execution".into(),
+            ));
+        }
+        let transaction = self.database.connection().unchecked_transaction()?;
+        self.record_coverage(scan_id, coverage)?;
+        self.update_progress(scan_id, "completed", "completed", endpoints, requests, findings)?;
+        transaction.commit()?;
+        Ok(())
     }
 
     pub fn update_progress(
@@ -1217,6 +1346,7 @@ impl<'a> AuthorizedWebSecurityStore<'a> {
         let scan = self
             .get_scan(scan_id)?
             .ok_or_else(|| WebSecurityStoreError::NotFound(scan_id.to_string()))?;
+        let coverage = self.scan_coverage(scan_id)?;
         let findings = self.list_findings(scan_id, &WebFindingFilter::default(), MAX_LIST)?;
         let endpoints = self.list_endpoints(scan_id, MAX_LIST)?;
         let source_endpoint_links = self.list_source_endpoint_links(scan_id, MAX_LIST)?;
@@ -1242,7 +1372,10 @@ impl<'a> AuthorizedWebSecurityStore<'a> {
             return Ok(serde_json::to_string_pretty(&json!({
                 "title": "CodeTwin Authorized Application Security Report",
                 "generated_at": generated_at,
-                "scan": scan,
+                "scan": scan.clone(),
+                "observed_scope_coverage": coverage.clone(),
+                "coverage_warning": if scan.status == "completed" && coverage.as_ref().is_some_and(|c| c.coverage_complete)
+                    { None } else { Some("Partial or unmeasured coverage. Completed execution does not establish comprehensive security testing.") },
                 "methodology": "Bounded authorized crawling, passive response analysis, and non-destructive active probes.",
                 "endpoint_inventory": endpoints,
                 "source_endpoint_links": source_endpoint_links,
@@ -1275,6 +1408,28 @@ impl<'a> AuthorizedWebSecurityStore<'a> {
             scan.requests_performed,
             findings.len()
         ));
+        report.push_str("## Observed Scope Coverage\n\n");
+        match &coverage {
+            Some(value) => {
+                report.push_str(&format!(
+                    "Coverage: **{}**  \nExecution finished: **{}**  \nDiscovered URLs: **{}**  \nVisited: **{}**  \nFailed: **{}**  \nSkipped: **{}**  \nPending: **{}**  \nTruncated responses: **{}**  \nRequest budget exhausted: **{}**\n\n",
+                    if value.coverage_complete && scan.status == "completed" { "Complete for observed eligible scope" } else { "Partial Coverage / interrupted" },
+                    value.execution_finished,
+                    value.discovered_urls,
+                    value.visited_urls,
+                    value.failed_urls,
+                    value.skipped_urls,
+                    value.pending_urls,
+                    value.truncated_responses,
+                    value.request_budget_exhausted
+                ));
+                if let Some(reason) = &value.limitation_reason {
+                    report.push_str(&format!("Limitations: {}\n\n", reason));
+                }
+            }
+            None => report.push_str("Coverage: **Unknown** (legacy, interrupted, or still-running scan without a completion receipt).\n\n"),
+        }
+        report.push_str("Completion only refers to known, observed scope; undiscovered routes cannot be certified.\n\n");
         report.push_str("Severity summary: ");
         for (severity, count) in &severity_summary {
             report.push_str(&format!("**{}:** {}  ", severity, count));
@@ -2164,6 +2319,51 @@ mod tests {
         assert_eq!(merged.response_header_names, vec!["content-type"]);
         assert_eq!(merged.cookie_names, vec!["session"]);
         assert!(merged.route_template.is_some());
+    }
+
+    #[test]
+    fn partial_coverage_survives_persistence_and_both_report_formats() {
+        let database = Database::open_in_memory().expect("database");
+        let store = AuthorizedWebSecurityStore::new(&database);
+        let scan = store.create_scan(&create()).expect("scan");
+        let receipt = super::WebScanCoverageRecord {
+            scan_id: scan.id.clone(),
+            execution_finished: true,
+            coverage_complete: false,
+            discovered_urls: 2_001,
+            visited_urls: 100,
+            failed_urls: 1,
+            skipped_urls: 0,
+            pending_urls: 1_900,
+            truncated_responses: 0,
+            request_budget_exhausted: true,
+            limitation_reason: Some("request budget exhausted".into()),
+        };
+        let bad_receipt = super::WebScanCoverageRecord {
+            coverage_complete: true,
+            ..receipt.clone()
+        };
+        assert!(store.complete_with_coverage(&scan.id, 101, 100, 0, &bad_receipt).is_err());
+        assert_eq!(store.get_scan(&scan.id).unwrap().unwrap().status, "queued");
+        assert!(store.scan_coverage(&scan.id).unwrap().is_none());
+
+        store.complete_with_coverage(&scan.id, 101, 100, 0, &receipt)
+            .expect("atomic coverage and completion");
+        assert_eq!(store.scan_coverage(&scan.id).unwrap(), Some(receipt));
+
+        let md = store.generate_report(&scan.id, "markdown").expect("markdown report");
+        assert!(md.contains("Partial Coverage"));
+        assert!(md.contains("1_900") == false);
+        assert!(md.contains("1900"));
+        let json: serde_json::Value = serde_json::from_str(
+            &store.generate_report(&scan.id, "json").expect("json report")
+        ).expect("valid json");
+        assert_eq!(json["observed_scope_coverage"]["pending_urls"], 1_900);
+        assert_eq!(json["observed_scope_coverage"]["coverage_complete"], false);
+        assert!(json["coverage_warning"].as_str().unwrap().contains("Partial"));
+
+        let invalid = super::WebScanCoverageRecord { coverage_complete: true, ..store.scan_coverage(&scan.id).unwrap().unwrap() };
+        assert!(store.record_coverage(&scan.id, &invalid).is_err());
     }
 
     #[test]
