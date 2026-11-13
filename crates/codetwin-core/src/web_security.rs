@@ -1391,7 +1391,10 @@ impl<'a> AuthorizedWebSecurityStore<'a> {
                 "findings"=>"SELECT COUNT(*) FROM web_security_findings WHERE scan_id=?1",
                 "evidence"=>"SELECT COUNT(*) FROM web_security_evidence e
                     JOIN web_security_findings f ON f.id=e.finding_id WHERE f.scan_id=?1",
-                "source_links"=>"SELECT COUNT(*) FROM web_source_endpoint_links WHERE scan_id=?1",
+                "source_links"=>"SELECT COUNT(*) FROM web_source_endpoint_links l
+                    JOIN source_routes sr ON sr.id=l.source_route_id
+                    JOIN files f ON f.id=sr.file_id
+                    WHERE l.scan_id=?1",
                 _=>return Err(WebSecurityStoreError::InvalidConfig("unknown export section".into())),
             };
             let value:i64=tx.query_row(query,[scan_id],|row|row.get(0))?;
@@ -2738,8 +2741,10 @@ mod tests {
         // The internal persisted records still carry the exact scoped URL.
         assert!(store.list_endpoints(&scan.id,1).unwrap()[0].url
             .contains("PRIVATE_IN_REPORT"));
-        assert_eq!(store.generate_report(&scan.id,"json").unwrap()
-            .contains("\"endpoints_truncated\": true"),true);
+        let preview:serde_json::Value=serde_json::from_str(
+            &store.generate_report(&scan.id,"json").unwrap()
+        ).unwrap();
+        assert_eq!(preview["export_detail_coverage"]["endpoints_truncated"],true);
     }
 
     #[test]
