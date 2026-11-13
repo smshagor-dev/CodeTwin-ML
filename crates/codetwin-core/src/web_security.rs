@@ -7,7 +7,7 @@ use sha2::{Digest, Sha256};
 use thiserror::Error;
 use url::Url;
 
-use crate::Database;
+use crate::{web_report_redaction, Database};
 
 const MAX_LIST: usize = 500;
 const MAX_SOURCE_ROUTES: usize = 2_000;
@@ -1350,15 +1350,35 @@ impl<'a> AuthorizedWebSecurityStore<'a> {
         let findings = self.list_findings(scan_id, &WebFindingFilter::default(), MAX_LIST)?;
         let endpoints = self.list_endpoints(scan_id, MAX_LIST)?;
         let source_endpoint_links = self.list_source_endpoint_links(scan_id, MAX_LIST)?;
+        // Report records are capped per existing UI APIs. Always publish the
+        // actual database totals instead of silently implying full inventory.
+        let endpoint_total: i64 = self.database.connection().query_row(
+            "SELECT COUNT(*) FROM web_security_endpoints WHERE scan_id=?1",
+            [scan_id],|row|row.get(0)
+        )?;
+        let finding_total: i64 = self.database.connection().query_row(
+            "SELECT COUNT(*) FROM web_security_findings WHERE scan_id=?1",
+            [scan_id],|row|row.get(0)
+        )?;
+        let endpoint_total=nonnegative(endpoint_total);
+        let finding_total=nonnegative(finding_total);
         let generated_at: String =
             self.database
                 .connection()
                 .query_row("SELECT CURRENT_TIMESTAMP", [], |row| row.get(0))?;
+        // Full-database severity totals, not a misleading summary of only
+        // the first MAX_LIST finding rows returned for report details.
         let mut severity_summary = std::collections::BTreeMap::<String, usize>::new();
-        for finding in &findings {
-            *severity_summary
-                .entry(finding.severity.clone())
-                .or_default() += 1;
+        let mut severity_stmt=self.database.connection().prepare(
+            "SELECT severity,COUNT(*) FROM web_security_findings
+             WHERE scan_id=?1 GROUP BY severity ORDER BY severity"
+        )?;
+        let severity_rows=severity_stmt.query_map([scan_id],|row| {
+            Ok((row.get::<_,String>(0)?,row.get::<_,i64>(1)?))
+        })?;
+        for row in severity_rows {
+            let (severity,total)=row?;
+            severity_summary.insert(severity,nonnegative(total));
         }
         let mut report_findings = Vec::with_capacity(findings.len());
         for finding in &findings {
@@ -1369,7 +1389,8 @@ impl<'a> AuthorizedWebSecurityStore<'a> {
         }
 
         if format.eq_ignore_ascii_case("json") {
-            return Ok(serde_json::to_string_pretty(&json!({
+            // Export a sanitized copy: scoped worker URLs remain intact.
+            let mut exported=json!({
                 "title": "CodeTwin Authorized Application Security Report",
                 "generated_at": generated_at,
                 "scan": scan.clone(),
@@ -1379,15 +1400,27 @@ impl<'a> AuthorizedWebSecurityStore<'a> {
                 "methodology": "Bounded authorized crawling, passive response analysis, and non-destructive active probes.",
                 "endpoint_inventory": endpoints,
                 "source_endpoint_links": source_endpoint_links,
+                "export_detail_coverage": {
+                    "endpoint_rows_total": endpoint_total,
+                    "endpoint_rows_included": endpoints.len(),
+                    "endpoints_truncated": endpoint_total > endpoints.len(),
+                    "finding_rows_total": finding_total,
+                    "finding_rows_included": findings.len(),
+                    "findings_truncated": finding_total > findings.len()
+                },
                 "severity_summary": severity_summary,
                 "findings": report_findings,
                 "limitations": [
                     "Automated testing can produce false positives and false negatives.",
                     "Potential and Likely findings require human review.",
                     "Confirmed is reserved for reproducible evidence observed by an implemented bounded probe.",
-                    "Source correlation is heuristic unless independently verified."
-                ]
-            }))?);
+                    "Source correlation is heuristic unless independently verified.",
+                    "Review free-text findings and legacy records before sharing externally."
+                ],
+                "export_redaction": "HTTP(S) URL queries and user-info removed; recognized sensitive metadata keys masked. Private scanner state is unchanged."
+            });
+            web_report_redaction::redact_value(&mut exported);
+            return Ok(serde_json::to_string_pretty(&exported)?);
         }
 
         if !format.eq_ignore_ascii_case("markdown") {
@@ -1406,7 +1439,7 @@ impl<'a> AuthorizedWebSecurityStore<'a> {
             scan.status,
             scan.endpoints_discovered,
             scan.requests_performed,
-            findings.len()
+            finding_total
         ));
         report.push_str("## Observed Scope Coverage\n\n");
         match &coverage {
@@ -1439,20 +1472,30 @@ impl<'a> AuthorizedWebSecurityStore<'a> {
             .get("object_policy_result")
         {
             report.push_str("## Object Access Policy Check\n\n");
-            report.push_str(&format!("```json\n{}\n```\n\nExpected principal/object inputs and credentials are not persisted in scan configuration. Finding evidence may contain response excerpts. Rechecks require fresh sessions and policy evidence.\n\n", serde_json::to_string_pretty(policy)?));
+            let mut safe_policy=policy.clone();
+            web_report_redaction::redact_value(&mut safe_policy);
+            report.push_str(&format!("```json\n{}\n```\n\nEvidence is redacted for sharing. Rechecks require fresh sessions and policy evidence.\n\n", serde_json::to_string_pretty(&safe_policy)?));
         }
         report.push_str("## Scope & Authorization\n\n");
         report.push_str(
             "The scan record contains explicit authorization confirmation and the exact bounded scope/configuration used for execution. Authentication metadata records only whether credentials were supplied and custom header names; secret values are not persisted.\n\n",
         );
         report.push_str("Scope configuration JSON:\n\n");
-        report.push_str(&scan.scope_json);
+        report.push_str(&web_report_redaction::redact_json_string(&scan.scope_json));
         report.push_str("\n\n");
         report.push_str("## Methodology\n\n");
         report.push_str(
             "Bounded target discovery and crawling, passive HTTP/header/cookie analysis, and explicitly enabled non-destructive active probes. CodeTwin does not perform password brute force, database dumping, unrelated record retrieval, persistence, destructive commands, lateral movement, monitoring evasion, or denial-of-service testing.\n\n",
         );
         report.push_str("## Target Inventory\n\n");
+        report.push_str(&format!(
+            "Stored endpoint rows: **{}**; listed in this Markdown report: **{}**.{}\n\n",
+            endpoint_total,
+            endpoints.len().min(200),
+            if endpoint_total > endpoints.len().min(200) {
+                " This is a partial detail export; the remaining rows are not shown."
+            } else { "" },
+        ));
         for endpoint in endpoints.iter().take(200) {
             report.push_str(&format!(
                 "- {} {} — {}\n",
@@ -1472,7 +1515,7 @@ impl<'a> AuthorizedWebSecurityStore<'a> {
                 report.push_str(&format!(
                     "- **{} {}** → `{}`{} — {} match, {:.0}% confidence",
                     link.source_method,
-                    link.source_path_template,
+                    web_report_redaction::redact_location(&link.source_path_template),
                     link.source_relative_path,
                     link.source_handler_name
                         .as_ref()
@@ -1492,6 +1535,13 @@ impl<'a> AuthorizedWebSecurityStore<'a> {
             report.push('\n');
         }
         report.push_str("## Findings\n\n");
+        report.push_str(&format!(
+            "Stored finding rows: **{}**; listed in this report: **{}**.{}\n\n",
+            finding_total,findings.len(),
+            if finding_total > findings.len() {
+                " This is a partial detail export; the remaining findings are not shown."
+            } else { "" },
+        ));
         if findings.is_empty() {
             report.push_str(
                 "No findings were observed by the executed checks. This is not a guarantee that the application is vulnerability-free.\n\n",
@@ -1538,18 +1588,19 @@ impl<'a> AuthorizedWebSecurityStore<'a> {
                     report.push_str(&format!(
                         "- {} — request: `{}`; response: `{}`\n",
                         item.summary,
-                        bounded_text(&item.request_metadata_json, 800),
-                        bounded_text(&item.response_metadata_json, 1_200),
+                        bounded_text(&web_report_redaction::redact_json_string(&item.request_metadata_json), 800),
+                        bounded_text(&web_report_redaction::redact_json_string(&item.response_metadata_json), 1_200),
                     ));
                 }
                 report.push('\n');
             }
         }
+        report.push_str("## Export Privacy\n\nURL query values and URL credentials are removed from exports; recognized sensitive JSON keys are masked. Review free-text and legacy records before external distribution. Private request records remain unchanged.\n\n");
         report.push_str("## Testing Limitations\n\n");
         report.push_str(
             "- Automated security testing can produce false positives and false negatives.\n- Potential and Likely findings require human review.\n- Confirmed is reserved for reproducible evidence observed by a bounded implemented probe; it does not imply broader compromise.\n- Source attribution may be exact/template-backed when a persisted source-route link exists; fallback filename/symbol correlation remains heuristic.\n",
         );
-        Ok(report)
+        Ok(web_report_redaction::redact_text(&report))
     }
 
     fn get_finding_by_id(
@@ -2319,6 +2370,140 @@ mod tests {
         assert_eq!(merged.response_header_names, vec!["content-type"]);
         assert_eq!(merged.cookie_names, vec!["session"]);
         assert!(merged.route_template.is_some());
+    }
+
+    #[test]
+    fn shareable_json_and_markdown_exports_hide_legacy_query_values_without_data_loss() {
+        let database=Database::open_in_memory().unwrap();
+        let store=AuthorizedWebSecurityStore::new(&database);
+        let mut input=create();
+        input.target_url="https://example.test/root?campaign=EXPOSE_ME".into();
+        input.scope_json=serde_json::json!({
+            "target_url":input.target_url.clone(),
+            "authorization_confirmed":true,
+            "request_headers":{"Authorization":"Bearer EXPOSE_ME"}
+        }).to_string();
+        input.config_json=serde_json::json!({
+            "scope":{"target_url":input.target_url.clone()},
+            "api_key":"EXPOSE_ME",
+            "checks":{"sql_injection":true}
+        }).to_string();
+        input.auth_metadata_json=serde_json::json!({
+            "bearer_supplied":true,
+            "client_secret":"EXPOSE_ME"
+        }).to_string();
+        let scan=store.create_scan(&input).unwrap();
+        let url="https://example.test/api/items?ticket=EXPOSE_ME";
+        let endpoint=store.record_endpoint(&scan.id,&WebEndpointInput {
+            url:url.into(),route_template:Some(url.into()),method:"GET".into(),
+            depth:1,source:"html".into(),parameter_names:vec!["ticket".into()],
+            parameter_locations:Default::default(),
+            response_header_names:vec!["content-type".into()],
+            cookie_names:vec!["session".into()],
+            content_type:Some("application/json".into()),
+            status_code:Some(200),
+            redirect_to:Some("https://example.test/next?next=EXPOSE_ME".into()),
+        }).unwrap();
+        let finding=store.record_finding(&scan.id,&WebFindingInput {
+            fingerprint:"privacy-export".into(),category:"information_disclosure".into(),
+            severity:"low".into(),confidence:"Potential".into(),
+            target:scan.target_url.clone(),endpoint_url:url.into(),
+            method:"GET".into(),parameter_name:Some("ticket".into()),
+            title:"Potential exposed query".into(),
+            description:format!("Inspect GET {url} before sharing"),
+            reproduction_summary:"Authorized passive GET".into(),
+            impact:"Sensitive request values might be disclosed".into(),
+            remediation:"Remove secret query parameters".into(),
+            references:vec!["CWE-200".into()],source:None,
+        }).unwrap();
+        store.record_evidence(&finding.id,&WebEvidenceInput {
+            summary:format!("GET {url} returned an HTTP response"),
+            request_metadata_json:serde_json::json!({
+                "url":url,"Authorization":"Bearer EXPOSE_ME",
+                "query":"https://example.test/api/items?ticket=EXPOSE_ME"
+            }).to_string(),
+            response_metadata_json:serde_json::json!({
+                "status":200,
+                "body_excerpt":"EXPOSE_ME",
+                "headers":{"Set-Cookie":"session=EXPOSE_ME"},
+                "redirect_to":"https://example.test/next?ticket=EXPOSE_ME"
+            }).to_string(),
+        }).unwrap();
+        for format in ["json","markdown"] {
+            let report=store.generate_report(&scan.id,format).unwrap();
+            assert!(!report.contains("EXPOSE_ME"),"{format} leaked a query or secret");
+            assert!(!report.contains("Bearer EXPOSE_ME"));
+            assert!(report.contains("https://example.test/api/items"));
+            assert!(report.contains("https://example.test/root"));
+            assert!(report.contains("CWE-200"));
+            assert!(report.contains("200"));
+        }
+        let exported:serde_json::Value=serde_json::from_str(
+            &store.generate_report(&scan.id,"json").unwrap()
+        ).unwrap();
+        assert_eq!(exported["scan"]["target_url"],"https://example.test/root");
+        assert_eq!(exported["endpoint_inventory"][0]["url"],
+                   "https://example.test/api/items");
+        assert_eq!(exported["endpoint_inventory"][0]["status_code"],200);
+        assert_eq!(exported["findings"][0]["finding"]["endpoint_url"],
+                   "https://example.test/api/items");
+        assert_eq!(exported["findings"][0]["finding"]["severity"],"low");
+        assert_eq!(store.list_endpoints(&scan.id,10).unwrap()[0].url,url);
+        assert_eq!(endpoint.url,url);
+        assert!(store.get_scan(&scan.id).unwrap().unwrap().target_url
+            .contains("EXPOSE_ME"),"only exported copy is redacted");
+        assert!(store.finding_evidence(&finding.id,10).unwrap()[0]
+            .response_metadata_json.contains("EXPOSE_ME"));
+    }
+
+    #[test]
+    fn capped_report_details_disclose_true_totals_and_severity_summary() {
+        let database=Database::open_in_memory().unwrap();
+        let store=AuthorizedWebSecurityStore::new(&database);
+        let scan=store.create_scan(&create()).unwrap();
+        for index in 0..205 {
+            let url=format!("http://localhost:8080/resource/{index}?value=EXPOSE_ME");
+            store.record_endpoint(&scan.id,&WebEndpointInput {
+                url,route_template:None,method:"GET".into(),depth:1,
+                source:"observed".into(),parameter_names:vec!["value".into()],
+                parameter_locations:Default::default(),response_header_names:vec![],
+                cookie_names:vec![],content_type:Some("text/html".into()),
+                status_code:Some(200),redirect_to:None,
+            }).unwrap();
+        }
+        for index in 0..501 {
+            store.record_finding(&scan.id,&WebFindingInput {
+                fingerprint:format!("fp-{index}"),
+                category:"security_headers".into(),severity:"low".into(),
+                confidence:"Potential".into(),
+                target:"http://localhost:8080".into(),
+                endpoint_url:"http://localhost:8080/".into(),method:"GET".into(),
+                parameter_name:None,title:format!("Header observation {index}"),
+                description:"Observed bounded response".into(),
+                reproduction_summary:"Review response".into(),
+                impact:"Potential defense-in-depth gap".into(),
+                remediation:"Add relevant header".into(),
+                references:vec![],source:None,
+            }).unwrap();
+        }
+        let report:serde_json::Value=serde_json::from_str(
+            &store.generate_report(&scan.id,"json").unwrap()
+        ).unwrap();
+        assert_eq!(report["endpoint_inventory"].as_array().unwrap().len(),205);
+        assert_eq!(report["export_detail_coverage"]["endpoint_rows_total"],205);
+        assert_eq!(report["export_detail_coverage"]["endpoints_truncated"],false);
+        assert_eq!(report["export_detail_coverage"]["finding_rows_total"],501);
+        assert_eq!(report["export_detail_coverage"]["finding_rows_included"],500);
+        assert_eq!(report["export_detail_coverage"]["findings_truncated"],true);
+        assert_eq!(report["severity_summary"]["low"],501);
+        let markdown=store.generate_report(&scan.id,"markdown").unwrap();
+        assert!(markdown.contains("Stored endpoint rows: **205**"));
+        assert!(markdown.contains("listed in this Markdown report: **200**"));
+        assert!(markdown.contains("Stored finding rows: **501**"));
+        assert!(markdown.contains("listed in this report: **500**"));
+        assert!(!markdown.contains("EXPOSE_ME"));
+        assert_eq!(store.list_findings(&scan.id,&Default::default(),500)
+            .unwrap().len(),500);
     }
 
     #[test]

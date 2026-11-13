@@ -161,3 +161,19 @@ New branch `passive-evidence-privacy-guards` stacks on #407. Earlier stacked dra
 - **Known privacy gap, deliberately not disguised:** historical database rows, the exact `web_discovery_items` queue, `web_security_endpoints` records and report endpoint inventory can still contain query values. This milestone does **not** encrypt the queue, redact every exported report field, or sanitize previously saved findings. A separate migration/report-export privacy review is required before claiming all URL query data private.
 
 Build/test status: code and Rust tests committed, but no Rust compiler, Windows runtime, or working GitHub-hosted runner available here. Do not label release ready.
+
+---
+
+## Milestone 9 — redacted shareable security-report exports (stacked draft)
+
+Branch `redacted-security-report-exports` builds on PR #408; earlier #402–#408 remain stacked. **Code authored and committed; Rust execution still blocked by unavailable runner/toolchain.**
+
+**Implemented:**
+- New private `web_report_redaction` module. Export-only JSON sanitizer recursively strips HTTP(S) URL query values, fragments and credentials, including inside historical `scope_json`, `config_json`, authentication metadata and serialized request/response evidence. Recognized sensitive JSON key values (tokens, passwords, cookies, session identifiers, authorization, headers/body excerpts) are masked; URL query values in relative route templates and redirect locations are also omitted.
+- `AuthorizedWebSecurityStore::generate_report` now sanitizes a **copy** before JSON serialization. Markdown export sanitizes embedded JSON, source route templates, stored evidence JSON and HTTP URL literals in report text; the underlying `web_security_scans`, `web_security_endpoints`, `web_security_findings` and private resumable queue are not modified.
+- Both report formats indicate privacy limitations: recognize that arbitrary free text, filenames and legacy metadata may still require human review before external sharing. No blanket assertion of leak-proof exports or encrypted database storage.
+- Corrected another existing coverage ambiguity: report details use existing bounded APIs (JSON first 500 endpoint/finding rows; Markdown first 200 endpoints and 500 findings). JSON now exposes `export_detail_coverage` showing included/total counts and truncation booleans; Markdown states the exact stored/listed counts and marks partial detail exports.
+- Finding severity summary is now computed over **all persisted findings with a single SQL aggregate**, not only the first 500 exported records. Report header uses actual persisted finding count, not the truncated `findings.len()`.
+- Added Rust unit tests for credential/unknown-query redaction, nested JSON and historical evidence sanitization, relative route/redirect query redaction, and a persistence integration test proving raw private URLs remain intact while both export formats omit the marked query/evidence value. Added a 205-endpoint/501-finding fixture to verify transparent capped detail counts and exact severity totals.
+
+**Limitations not resolved:** Stored records still contain full scoped URLs, shareable report redaction cannot automatically recognize every free-text secret, and report detail export remains bounded rather than streaming all rows. This does not imply complete coverage of undiscovered or skipped URLs. Existing CI shows jobs failing before a runner starts; all Rust tests and physical Windows/Chromium E2E remain unexecuted.

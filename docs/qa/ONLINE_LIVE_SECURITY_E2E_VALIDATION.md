@@ -211,3 +211,32 @@ No unlimited-page, 100% website coverage, source review success, compiled binary
 Exact CI failure details and operator actions: `docs/qa/GITHUB_ACTIONS_RUNNER_STARTUP_BLOCKER_2026-11-13.md`.
 
 After hosted runner allocation works, run `python scripts/check_web_discovery_migrations.py`, `cargo fmt --all -- --check`, `cargo check --workspace --all-targets --locked`, `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, `npm ci`, `npm run typecheck`, `npm run test` and `npm run build`. Confirm behavior in a packaged Windows build with a local authorized site, not with arbitrary Internet targets.
+
+---
+
+## Milestone 9 report privacy and detail-integrity verification (2026-11-13)
+
+| Validation | Status | Evidence |
+|---|---|---|
+| JSON export redacts stored query/auth/response metadata | **Rust test authored, not executed** | `shareable_json_and_markdown_exports_hide_legacy_query_values_without_data_loss`; covers target/scope JSON, endpoint URL/redirect, legacy finding URL, request Authorization metadata, response Set-Cookie/body excerpt, exact private-record retention |
+| Markdown export redacts URLs and nested JSON | **Rust test authored, not executed** | Same persistent fixture and `web_report_redaction::tests::markdown_literal_urls_and_encoded_json_are_redacted` |
+| Relative route/redirect query sanitization | **Rust test authored, not executed** | `web_report_redaction::tests::relative_route_templates_never_export_query_values` |
+| 205 endpoints / 501 findings | **Rust test authored, not executed** | `capped_report_details_disclose_true_totals_and_severity_summary`: expect Markdown 200/205, JSON findings 500/501, full severity low=501 |
+| Full export or encryption of raw queue/database URLs | **Not implemented** | Report detail windows remain bounded and database records remain exact; all-data export and at-rest protection are separate tasks |
+| Cargo, Python migration smoke, npm and Windows Chromium physical testing | **Not executed in this environment** | GitHub hosted runners failed before steps, and no local rustc/cargo available |
+
+Required checks on a functioning CI/Windows runner:
+
+```bash
+cargo fmt --all -- --check
+cargo check --workspace --all-targets --locked
+cargo test -p codetwin-core shareable_json_and_markdown_exports_hide_legacy_query_values_without_data_loss -- --nocapture
+cargo test -p codetwin-core capped_report_details_disclose_true_totals_and_severity_summary -- --nocapture
+cargo test -p codetwin-core web_report_redaction -- --nocapture
+cargo test --workspace
+cargo clippy --workspace --all-targets -- -D warnings
+python scripts/check_web_discovery_migrations.py
+npm ci && npm run typecheck && npm run test && npm run build
+```
+
+Perform report-export inspection using **only synthetic/owned fixtures**, then verify the authorized Windows app workflow. Source code tests are not a substitute for executed passing results.
