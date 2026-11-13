@@ -927,8 +927,11 @@ export const workspaceApi = {
   generateWebSecurityReport(scanId: string, format: "markdown" | "json") {
     return invoke<string>("generate_web_security_report", { scanId, format });
   },
-  exportWebSecurityReport(scanId: string, format: "markdown" | "json" | "jsonl", path: string) {
+  exportWebSecurityReport(scanId: string, format: "markdown" | "json", path: string) {
     return invoke<string>("export_web_security_report", { scanId, format, path });
+  },
+  exportFullWebSecurityJsonl(scanId: string, path: string) {
+    return invoke<string>("export_full_web_security_jsonl", { scanId, path });
   },
 };
 
