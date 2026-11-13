@@ -75,7 +75,7 @@ export function WebDiscoveryInventory({
         {" "}· {discovery.queued.toLocaleString()} queued
         {" "}· {discovery.leased.toLocaleString()} in progress
       </p>
-      <label>
+      <label className="ws-websec-inventory-progress">
         <span>Observed URL processing: {percent}%</span>
         <progress
           aria-label="Observed URL processing progress"
