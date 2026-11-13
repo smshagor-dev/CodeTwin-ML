@@ -2330,6 +2330,90 @@ mod tests {
     }
 
     #[test]
+    fn shareable_json_and_markdown_exports_hide_legacy_query_values_without_data_loss() {
+        let database=Database::open_in_memory().unwrap();
+        let store=AuthorizedWebSecurityStore::new(&database);
+        let mut input=create();
+        input.target_url="https://example.test/root?campaign=EXPOSE_ME".into();
+        input.scope_json=serde_json::json!({
+            "target_url":input.target_url,
+            "authorization_confirmed":true,
+            "request_headers":{"Authorization":"Bearer EXPOSE_ME"}
+        }).to_string();
+        input.config_json=serde_json::json!({
+            "scope":{"target_url":input.target_url},
+            "api_key":"EXPOSE_ME",
+            "checks":{"sql_injection":true}
+        }).to_string();
+        input.auth_metadata_json=serde_json::json!({
+            "bearer_supplied":true,
+            "client_secret":"EXPOSE_ME"
+        }).to_string();
+        let scan=store.create_scan(&input).unwrap();
+        let url="https://example.test/api/items?ticket=EXPOSE_ME";
+        let endpoint=store.record_endpoint(&scan.id,&WebEndpointInput {
+            url:url.into(),route_template:Some(url.into()),method:"GET".into(),
+            depth:1,source:"html".into(),parameter_names:vec!["ticket".into()],
+            parameter_locations:Default::default(),
+            response_header_names:vec!["content-type".into()],
+            cookie_names:vec!["session".into()],
+            content_type:Some("application/json".into()),
+            status_code:Some(200),
+            redirect_to:Some("https://example.test/next?next=EXPOSE_ME".into()),
+        }).unwrap();
+        let finding=store.record_finding(&scan.id,&WebFindingInput {
+            fingerprint:"privacy-export".into(),category:"information_disclosure".into(),
+            severity:"low".into(),confidence:"Potential".into(),
+            target:scan.target_url.clone(),endpoint_url:url.into(),
+            method:"GET".into(),parameter_name:Some("ticket".into()),
+            title:"Potential exposed query".into(),
+            description:format!("Inspect GET {url} before sharing"),
+            reproduction_summary:"Authorized passive GET".into(),
+            impact:"Sensitive request values might be disclosed".into(),
+            remediation:"Remove secret query parameters".into(),
+            references:vec!["CWE-200".into()],source:None,
+        }).unwrap();
+        store.record_evidence(&finding.id,&WebEvidenceInput {
+            summary:format!("GET {url} returned an HTTP response"),
+            request_metadata_json:serde_json::json!({
+                "url":url,"Authorization":"Bearer EXPOSE_ME",
+                "query":"https://example.test/api/items?ticket=EXPOSE_ME"
+            }).to_string(),
+            response_metadata_json:serde_json::json!({
+                "status":200,
+                "body_excerpt":"EXPOSE_ME",
+                "headers":{"Set-Cookie":"session=EXPOSE_ME"},
+                "redirect_to":"https://example.test/next?ticket=EXPOSE_ME"
+            }).to_string(),
+        }).unwrap();
+        for format in ["json","markdown"] {
+            let report=store.generate_report(&scan.id,format).unwrap();
+            assert!(!report.contains("EXPOSE_ME"),"{format} leaked a query or secret");
+            assert!(!report.contains("Bearer EXPOSE_ME"));
+            assert!(report.contains("https://example.test/api/items"));
+            assert!(report.contains("https://example.test/root"));
+            assert!(report.contains("CWE-200"));
+            assert!(report.contains("200"));
+        }
+        let exported:serde_json::Value=serde_json::from_str(
+            &store.generate_report(&scan.id,"json").unwrap()
+        ).unwrap();
+        assert_eq!(exported["scan"]["target_url"],"https://example.test/root");
+        assert_eq!(exported["endpoint_inventory"][0]["url"],
+                   "https://example.test/api/items");
+        assert_eq!(exported["endpoint_inventory"][0]["status_code"],200);
+        assert_eq!(exported["findings"][0]["finding"]["endpoint_url"],
+                   "https://example.test/api/items");
+        assert_eq!(exported["findings"][0]["finding"]["severity"],"low");
+        assert_eq!(store.list_endpoints(&scan.id,10).unwrap()[0].url,url);
+        assert_eq!(endpoint.url,url);
+        assert!(store.get_scan(&scan.id).unwrap().unwrap().target_url
+            .contains("EXPOSE_ME"),"only exported copy is redacted");
+        assert!(store.finding_evidence(&finding.id,10).unwrap()[0]
+            .response_metadata_json.contains("EXPOSE_ME"));
+    }
+
+    #[test]
     fn partial_coverage_survives_persistence_and_both_report_formats() {
         let database = Database::open_in_memory().expect("database");
         let store = AuthorizedWebSecurityStore::new(&database);
