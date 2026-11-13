@@ -45,7 +45,7 @@ pub(crate) fn redact_location(raw: &str) -> String {
         && (raw.starts_with('/') || raw.starts_with("./")
             || raw.starts_with("../") || raw.contains('?'))
     {
-        return raw.split(['?','#']).next().unwrap_or("").to_string();
+        return raw.split(|ch:char| ch=='?' || ch=='#').next().unwrap_or("").to_string();
     }
     redact_text(raw)
 }
