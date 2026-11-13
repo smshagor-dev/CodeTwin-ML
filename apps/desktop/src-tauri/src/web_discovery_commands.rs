@@ -293,6 +293,13 @@ fn run_worker(database_path: &PathBuf, id: &str) -> Result<(),String> {
                 links.dedup_by(|a,b|a.as_str()==b.as_str());
                 let mut approved=Vec::new();
                 let mut withheld_sensitive=0usize;
+                // Match the privileged queue's byte/resource limit so a
+                // bounded HTTP response cannot fail its entire receipt after
+                // analyzing thousands of safe links. Omitted candidates are
+                // recorded honestly instead.
+                let mut queued_link_bytes=0usize;
+                const MAX_RESPONSE_LINK_BYTES: usize=32*1024*1024;
+                const MAX_STORED_URL_BYTES: usize=16_384;
                 for candidate in links {
                     // External origins and excluded paths are NOT queued.
                     let Ok(candidate)=policy.normalize_and_assert(candidate.as_str()) else { continue };
@@ -308,14 +315,25 @@ fn run_worker(database_path: &PathBuf, id: &str) -> Result<(),String> {
                         continue;
                     }
                     let next_depth=lease.depth.saturating_add(1);
+                    let next_url=candidate.to_string();
+                    if next_url.len()>MAX_STORED_URL_BYTES
+                        || queued_link_bytes.saturating_add(next_url.len())
+                            > MAX_RESPONSE_LINK_BYTES
+                    {
+                        withheld_sensitive+=1;
+                        continue;
+                    }
+                    queued_link_bytes+=next_url.len();
                     approved.push(WebDiscoveryLink {
-                        url:candidate.to_string(),depth:next_depth,
+                        url:next_url,depth:next_depth,
                         skipped:next_depth>policy.config().max_crawl_depth
                             || potentially_mutating_navigation(&candidate),
                     });
                 }
-                let omitted=approved.len().saturating_sub(2048)+withheld_sensitive;
-                approved.truncate(2048);
+                // No fixed 2048-URL truncation: every scoped candidate that
+                // fits this response's byte budget is inserted in bounded
+                // SQLite batches. Per-run request/depth limits remain.
+                let omitted=withheld_sensitive;
                 // Correlate a persisted browser-observed GET with its HTTP
                 // analysis without carrying any cookies or browser payloads.
                 let browser_source:Option<String>=db.connection().query_row(
