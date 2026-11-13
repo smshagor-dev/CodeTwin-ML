@@ -60,3 +60,35 @@ npm run build
 ```
 
 The smoke check validates an *equivalent migration reproduction*, not the actual shipped migration invoked through `Database::migrate()`. Compilation and package testing remain release gates.
+
+---
+
+## Milestone 3 validation and provenance (2026-11-13)
+
+| Verification | Actual result | Evidence/limitation |
+|---|---|---|
+| Latest main and stacked PR prerequisites | Checked | PR #400 and #402 remain draft, based on `20cb419` baseline |
+| SQLite v84 equivalent schema validation | PASS | Local Python SQLite 3.46.1 manually reproduced v84 additions including browser duplicate counters; tested origin FK, source GET-only CHECK, cascade, and down-migration |
+| Shipped migration validation automation | Authored, NOT EXECUTED in repo | `scripts/check_web_discovery_migrations.py` reads actual v83/v84 SQL and runs upgrade/rollback tests; Python CI wired |
+| Anonymous browser GET redaction/filtered-handoff tests | Authored, NOT EXECUTED | `browser.rs`, `web_discovery_queue.rs`, `web_discovery_commands.rs` |
+| Rust `cargo test` and `cargo clippy` | BLOCKED | No Rust/Cargo toolchain in this execution environment |
+| Frontend typecheck/build | NOT EXECUTED | No checked-out project dependencies |
+| Live Playwright Chromium + real HTTP handoff | NOT EXECUTED | No compiled desktop/bundled Chromium in available environment |
+| Physical Windows app acceptance | NOT EXECUTED | No Windows desktop access |
+| GitHub Actions | NOT GREEN | Existing runner allocation failure; do not infer source correctness or failure from empty jobs |
+
+### Validation commands
+```bash
+python scripts/check_web_discovery_migrations.py
+cargo fmt --all -- --check
+cargo test -p codetwin-core web_discovery_queue -- --nocapture
+cargo test -p web-security-testing safe_anonymous_get_handoff_url -- --nocapture
+cargo test -p codetwin-desktop supervised_browser_handoff_filters_post_queries_private_ids_and_foreign_origins -- --nocapture
+cargo test -p codetwin-desktop real_loopback_http_resumes_after_budget_pause_and_preserves_receipts -- --nocapture
+cargo clippy -p codetwin-core -p web-security-testing -p codetwin-desktop --all-targets -- -D warnings
+npm run typecheck
+npm run test
+npm run build
+```
+
+Do not mark Milestone 3 release-ready or merge until the Rust/desktop tests and packaged-binary validation are executed.

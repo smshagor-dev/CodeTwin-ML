@@ -441,6 +441,27 @@ fn location(value: &str, secrets: &[String]) -> String {
     u.set_path(&path);
     crate::evidence::redact_url_with_secrets(&u, secrets)
 }
+/// Only browser-observed URLs that remain identical after the browser's
+/// evidence redactor may be copied into a durable anonymous HTTP queue.
+/// Queries, credential-bearing URL authorities, dynamic identifiers and
+/// potentially mutating navigation are deliberately excluded.
+pub fn safe_anonymous_get_handoff_url(raw: &str) -> Option<String> {
+    let mut url = url::Url::parse(raw).ok()?;
+    if !matches!(url.scheme(), "http" | "https")
+        || !url.username().is_empty() || url.password().is_some()
+        || url.query().is_some()
+    {
+        return None;
+    }
+    url.set_fragment(None);
+    if potentially_mutating_navigation(&url)
+        || location(url.as_str(), &[]) != url.to_string()
+    {
+        return None;
+    }
+    Some(url.to_string())
+}
+
 pub fn potentially_mutating_navigation(url: &url::Url) -> bool {
     let mut path = url.path().to_string();
     for _ in 0..2 {
@@ -704,7 +725,9 @@ pub fn explore(
                                 .cloned()
                                 .collect();
                             reply = json!({"type":"response","id":value["id"],"allowed":true,"status":response.status,"headers":headers,"content_type":response.content_type,"response_sha256":hash(&response.body),"body_base64":base64(&response.body)});
-                            // Preserve exact URLs only in the in-memory contract input, never persistence.
+                            // Exact URLs remain ephemeral by default. Only a
+                            // redaction-stable, query-free anonymous GET subset
+                            // can cross an explicit owner-opted durable handoff.
                             if report.seeds.len() < 500 {
                                 report.seeds.push(SourceEndpointSeed {
                                     method: method.into(),
@@ -909,6 +932,24 @@ mod tests {
         assert_eq!(combined_status("completed", "cancelled"), "cancelled");
         assert_eq!(combined_status("completed", "completed"), "completed");
     }
+    #[test]
+    fn durable_anonymous_handoff_only_accepts_unmodified_safe_urls() {
+        assert_eq!(
+            safe_anonymous_get_handoff_url("https://example.test/catalog#cards"),
+            Some("https://example.test/catalog".to_string())
+        );
+        for url in [
+            "https://example.test/catalog?q=private",
+            "https://example.test/users/alice",
+            "https://example.test/transactions/123456",
+            "https://example.test/refund",
+            "https://me:password@example.test/catalog",
+            "javascript:alert(1)",
+        ] {
+            assert!(safe_anonymous_get_handoff_url(url).is_none(), "{url}");
+        }
+    }
+
     #[test]
     fn redaction_covers_nested_identity_secrets_queries_and_resource_identifiers() {
         let auth = AuthContext {

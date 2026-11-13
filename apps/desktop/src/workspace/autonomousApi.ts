@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { Contract, Plan, Report } from "./adversarialApi";
+import type { WebDiscoveryStatus } from "./types";
 export type BrowserReport = {
   status: string;
   pages_visited: number;
@@ -65,6 +66,7 @@ export type AutonomousSession = {
     };
     unverified?: string;
     remaining_budget?: number;
+    http_handoff?: WebDiscoveryStatus;
   } | null;
   error: string | null;
 };
@@ -92,6 +94,7 @@ export const autonomousApi = {
     contract: Contract | null;
     environment: string;
     project_id: string | null;
+    durable_http_handoff?: boolean;
   }) => invoke<string>("p22_start", { request }),
   approve: (id: string, digest: string, stateChangesApproved: boolean) =>
     invoke<void>("p22_approve", {

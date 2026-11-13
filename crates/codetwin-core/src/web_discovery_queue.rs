@@ -37,6 +37,13 @@ pub struct WebDiscoveryStatus {
     pub requests_observed: u64,
     pub response_bytes: u64,
     pub message: Option<String>,
+    /// Origin of safe GET seeds; credentials and browser DOM data are not persisted.
+    pub browser_session_id: Option<String>,
+    pub browser_candidates: u64,
+    pub browser_accepted: u64,
+    pub browser_rejected: u64,
+    pub browser_duplicates: u64,
+    pub browser_incomplete: bool,
 }
 
 impl WebDiscoveryStatus {
@@ -47,6 +54,7 @@ impl WebDiscoveryStatus {
     pub fn coverage_complete(&self) -> bool {
         self.status == "completed" && self.remaining() == 0 && self.failed == 0
             && self.skipped == 0 && self.omitted_links == 0 && self.truncated == 0
+            && !self.browser_incomplete && self.browser_rejected == 0
     }
 }
 
@@ -129,7 +137,9 @@ impl<'a> WebDiscoveryQueue<'a> {
         self.db.connection().query_row(
             "SELECT scan_id,status,queued_count,leased_count,completed_count,
                     failed_count,skipped_count,omitted_links,truncated_count,
-                    requests_observed,response_bytes,message
+                    requests_observed,response_bytes,message,
+                    browser_session_id,browser_candidates,browser_accepted,
+                    browser_rejected,browser_duplicates,browser_incomplete
              FROM web_discovery_runs WHERE scan_id=?1",
             [scan_id],
             |row| Ok(WebDiscoveryStatus {
@@ -139,8 +149,119 @@ impl<'a> WebDiscoveryQueue<'a> {
                 skipped:count(row.get(6)?),omitted_links:count(row.get(7)?),
                 truncated:count(row.get(8)?),requests_observed:count(row.get(9)?),
                 response_bytes:count(row.get(10)?),message:row.get(11)?,
+                browser_session_id:row.get(12)?,
+                browser_candidates:count(row.get(13)?),
+                browser_accepted:count(row.get(14)?),
+                browser_rejected:count(row.get(15)?),
+                browser_duplicates:count(row.get(16)?),
+                browser_incomplete:row.get::<_,i64>(17)? != 0,
             }),
         ).optional().map_err(err)?.ok_or_else(|| "discovery run not found".into())
+    }
+
+    /// Attach a Rust-observed anonymous browser GET inventory to an existing
+    /// queued HTTP discovery scan. The browser session must be live and bound
+    /// to this origin. The caller has already applied browser evidence
+    /// redaction checks and per-request ScopePolicy validation.
+    ///
+    /// All accepted URLs and provenance entries are persisted atomically,
+    /// before any HTTP queue worker is launched. Unsafe or duplicate seeds
+    /// cannot be mistaken for new requests or verified vulnerabilities.
+    pub fn attach_anonymous_browser_gets(
+        &self,
+        scan_id: &str,
+        browser_session_id: &str,
+        raw_urls: &[String],
+        rejected_before: usize,
+        browser_incomplete: bool,
+    ) -> Result<WebDiscoveryStatus, String> {
+        if !browser_session_id.starts_with("p22-") || browser_session_id.len() > 128
+            || raw_urls.len().saturating_add(rejected_before) > 500
+        {
+            return Err("invalid or oversized browser handoff receipt".into());
+        }
+        let scan = AuthorizedWebSecurityStore::new(self.db).get_scan(scan_id)
+            .map_err(err)?.ok_or("scan missing")?;
+        let metadata: serde_json::Value = serde_json::from_str(&scan.auth_metadata_json)
+            .map_err(err)?;
+        if metadata["mode"] != "anonymous_browser_http_handoff"
+            || metadata["browser_session_id"] != browser_session_id
+        {
+            return Err("scan was not prepared for this browser handoff".into());
+        }
+        let target = self.origin(scan_id)?;
+        let session_origin: Option<String> = self.db.connection().query_row(
+            "SELECT target_origin FROM autonomous_sessions
+             WHERE id=?1 AND status='running'",
+            [browser_session_id], |row| row.get(0)
+        ).optional().map_err(err)?;
+        if session_origin.as_deref() != Some(target.origin().ascii_serialization().as_str()) {
+            return Err("browser session missing, terminal, or from a different origin".into());
+        }
+
+        let mut valid = std::collections::BTreeSet::new();
+        let mut rejected = rejected_before;
+        let mut safe_observations = 0usize;
+        for raw in raw_urls {
+            match Self::checked_url(&target, raw) {
+                Ok(url) if Url::parse(&url).ok().is_some_and(|u| u.query().is_none()) => {
+                    safe_observations += 1;
+                    valid.insert(url);
+                }
+                _ => rejected += 1,
+            }
+        }
+        let tx = self.db.connection().unchecked_transaction().map_err(err)?;
+        // The work queue is started but its background worker has not launched
+        // yet. Do not extend cancelled or terminal executions.
+        let eligible: i64 = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM web_discovery_runs
+                           WHERE scan_id=?1 AND status='running'
+                             AND browser_session_id IS NULL)",
+            [scan_id],|row|row.get(0)
+        ).map_err(err)?;
+        if eligible != 1 {
+            return Err("browser handoff queue is not in a fresh running state".into());
+        }
+        let mut accepted = 0usize;
+        for url in &valid {
+            tx.execute(
+                "INSERT INTO web_discovery_items(scan_id,url,depth,status)
+                 VALUES(?1,?2,0,'queued')
+                 ON CONFLICT(scan_id,url) DO NOTHING",
+                params![scan_id,url]
+            ).map_err(err)?;
+            accepted += tx.execute(
+                "INSERT INTO web_discovery_browser_sources(
+                   scan_id,url,browser_session_id,method,identity_kind)
+                 VALUES(?1,?2,?3,'GET','anonymous')
+                 ON CONFLICT(scan_id,url) DO NOTHING",
+                params![scan_id,url,browser_session_id]
+            ).map_err(err)?;
+        }
+        let candidate_count = raw_urls.len().saturating_add(rejected_before);
+        // Duplicate safe observations are intentionally not coverage failures.
+        let total_rejected = rejected;
+        let duplicates = safe_observations.saturating_sub(valid.len());
+        let incomplete = browser_incomplete || accepted == 0;
+        tx.execute(
+            "UPDATE web_discovery_runs SET browser_session_id=?2,
+                 browser_candidates=?3,browser_accepted=?4,browser_rejected=?5,
+                 browser_duplicates=?6,browser_incomplete=?7,
+                 omitted_links=omitted_links+?5,
+                 updated_at=CURRENT_TIMESTAMP
+             WHERE scan_id=?1 AND status='running'",
+            params![
+                scan_id,browser_session_id,
+                i64::try_from(candidate_count).unwrap_or(i64::MAX),
+                i64::try_from(accepted).unwrap_or(i64::MAX),
+                i64::try_from(total_rejected).unwrap_or(i64::MAX),
+                i64::try_from(duplicates).unwrap_or(i64::MAX),
+                i64::from(incomplete)
+            ]
+        ).map_err(err)?;
+        tx.commit().map_err(err)?;
+        self.get(scan_id)
     }
 
     /// One atomic UPDATE claims a single eligible GET. Lease owner is a
@@ -328,7 +449,8 @@ impl<'a> WebDiscoveryQueue<'a> {
         if transitioned == 0 { return Ok(None); }
         let current = self.get(scan_id)?;
         let complete = current.failed == 0 && current.skipped == 0
-            && current.omitted_links == 0 && current.truncated == 0;
+            && current.omitted_links == 0 && current.truncated == 0
+            && current.browser_rejected == 0 && !current.browser_incomplete;
         let coverage = WebScanCoverageRecord {
             scan_id:scan_id.into(),execution_finished:true,coverage_complete:complete,
             discovered_urls:usize::try_from(current.known_urls()).unwrap_or(usize::MAX),
@@ -338,7 +460,7 @@ impl<'a> WebDiscoveryQueue<'a> {
             pending_urls:0,
             truncated_responses:usize::try_from(current.truncated).unwrap_or(usize::MAX),
             request_budget_exhausted:false,
-            limitation_reason:(!complete).then_some("HTTP errors, skipped links or truncated responses; observed-scope coverage is partial".into()),
+            limitation_reason:(!complete).then_some("HTTP errors, skipped/truncated URLs, omitted browser candidates or partial Chromium discovery; observed-scope coverage is incomplete".into()),
         };
         let store = AuthorizedWebSecurityStore::new(self.db);
         store.record_coverage(scan_id,&coverage).map_err(err)?;
@@ -488,6 +610,74 @@ mod tests {
             }],omitted_links:0,
         }).is_err());
         assert_eq!(q.get(&id).unwrap().leased,1);
+    }
+
+    #[test]
+    fn anonymous_browser_handoff_is_durable_deduplicated_and_incomplete_on_withheld_urls() {
+        let db = Database::open_in_memory().unwrap();
+        crate::autonomous_store::AutonomousStore(&db)
+            .create("p22-anon", "http://127.0.0.1:8057", 10).unwrap();
+        let scan = AuthorizedWebSecurityStore::new(&db).create_scan(&WebScanCreate {
+            website_id:None,project_id:None,target_url:"http://127.0.0.1:8057/".into(),
+            authorization_confirmed:true,scope_json:"{}".into(),config_json:"{}".into(),
+            auth_metadata_json:serde_json::json!({
+                "mode":"anonymous_browser_http_handoff",
+                "browser_session_id":"p22-anon"
+            }).to_string(),
+        }).unwrap();
+        let q=WebDiscoveryQueue::new(&db);
+        q.start(&scan.id).unwrap();
+        let status=q.attach_anonymous_browser_gets(&scan.id,"p22-anon", &[
+            "http://127.0.0.1:8057/catalog".into(),
+            "http://127.0.0.1:8057/catalog#fragment".into(),
+            "http://127.0.0.1:8057/?api_key=secret".into(),
+            "https://external.test/catalog".into(),
+        ], 1, true).unwrap();
+        assert_eq!(status.browser_candidates,5);
+        assert_eq!(status.browser_accepted,1);
+        assert_eq!(status.browser_rejected,3);
+        assert_eq!(status.browser_duplicates,1);
+        assert_eq!(status.queued,2); // root + one safe browser URL
+        assert_eq!(status.omitted_links,3);
+        assert!(status.browser_incomplete);
+        assert!(!status.coverage_complete());
+        let source_count: i64=db.connection().query_row(
+            "SELECT COUNT(*) FROM web_discovery_browser_sources
+             WHERE scan_id=?1 AND browser_session_id='p22-anon'",
+            [&scan.id],|row|row.get(0)
+        ).unwrap();
+        assert_eq!(source_count,1);
+        let stored_urls: String=db.connection().query_row(
+            "SELECT group_concat(url,'|') FROM web_discovery_items WHERE scan_id=?1",
+            [&scan.id],|row|row.get(0)
+        ).unwrap();
+        assert!(!stored_urls.contains("secret"));
+        assert!(!stored_urls.contains("external.test"));
+        assert!(q.attach_anonymous_browser_gets(
+            &scan.id,"p22-anon",&["http://127.0.0.1:8057/catalog".into()],0,false
+        ).is_err()); // one handoff per scan
+    }
+
+    #[test]
+    fn browser_handoff_rejects_unrelated_sessions_and_preserves_unseeded_queue() {
+        let db=Database::open_in_memory().unwrap();
+        crate::autonomous_store::AutonomousStore(&db)
+            .create("p22-other", "https://outside.test", 10).unwrap();
+        let scan=AuthorizedWebSecurityStore::new(&db).create_scan(&WebScanCreate {
+            website_id:None,project_id:None,target_url:"http://127.0.0.1:8057/".into(),
+            authorization_confirmed:true,scope_json:"{}".into(),config_json:"{}".into(),
+            auth_metadata_json:serde_json::json!({
+                "mode":"anonymous_browser_http_handoff",
+                "browser_session_id":"p22-other"
+            }).to_string(),
+        }).unwrap();
+        let q=WebDiscoveryQueue::new(&db);
+        q.start(&scan.id).unwrap();
+        assert!(q.attach_anonymous_browser_gets(
+            &scan.id,"p22-other",&["http://127.0.0.1:8057/catalog".into()],0,false
+        ).is_err());
+        assert_eq!(q.get(&scan.id).unwrap().queued,1);
+        assert_eq!(q.get(&scan.id).unwrap().browser_accepted,0);
     }
 
     #[test]

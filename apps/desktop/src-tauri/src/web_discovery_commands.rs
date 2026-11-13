@@ -11,14 +11,14 @@ use codetwin_core::{
 };
 use web_security_testing::{
     browser::potentially_mutating_navigation, extract_links_for_queue,
-    AuthContext, RequestBudget, ScopePolicy, ScopedRequester, ScanConfig,
+    AuthContext, RequestBudget, ScopePolicy, ScopedRequester, ScanConfig, SourceEndpointSeed,
 };
 use crate::{with_database, AppState};
 use crate::web_security_commands::WebScanStartRequest;
 
 static WORKER_SERIAL: AtomicU64 = AtomicU64::new(1);
 
-fn strict_scope(config: &ScanConfig) -> Result<ScopePolicy,String> {
+pub(crate) fn strict_scope(config: &ScanConfig) -> Result<ScopePolicy,String> {
     if config.scope.active_testing || config.scope.allow_non_idempotent_methods {
         return Err("resumable discovery is GET-only; active tests use the normal scan".into());
     }
@@ -44,7 +44,7 @@ fn strict_scope(config: &ScanConfig) -> Result<ScopePolicy,String> {
     Ok(policy)
 }
 
-fn launch(database_path: PathBuf, id: String) {
+pub(crate) fn launch(database_path: PathBuf, id: String) {
     tauri::async_runtime::spawn_blocking(move || {
         let outcome=std::panic::catch_unwind(std::panic::AssertUnwindSafe(
             || run_worker(&database_path, &id)
@@ -58,6 +58,70 @@ fn launch(database_path: PathBuf, id: String) {
             let _ = WebDiscoveryQueue::new(&db).pause(&id, &format!("Worker stopped: {failure}"));
         }
     });
+}
+
+/// Handoff from a just-finished anonymous browser into the *durable* GET
+/// queue. The input is the browser supervisor's ephemeral, actual-response
+/// seed inventory, NOT an IPC-supplied arbitrary URL list.
+pub(crate) fn start_browser_http_handoff(
+    db: &Database,
+    browser_session_id: &str,
+    config: &ScanConfig,
+    project_id: Option<&str>,
+    seeds: &[SourceEndpointSeed],
+    browser_incomplete: bool,
+) -> Result<codetwin_core::web_discovery_queue::WebDiscoveryStatus, String> {
+    let policy = strict_scope(config)?;
+    if !config.scope.authorization_confirmed || seeds.len() > 500 {
+        return Err("browser handoff requires approved scope and bounded observed seeds".into());
+    }
+    let mut safe = Vec::new();
+    let mut rejected = 0usize;
+    for seed in seeds {
+        if seed.method != "GET" || seed.source_label != "browser_observed" {
+            rejected += 1;
+            continue;
+        }
+        let Some(normalized) =
+            web_security_testing::browser::safe_anonymous_get_handoff_url(&seed.url)
+        else {
+            rejected += 1;
+            continue;
+        };
+        match policy.normalize_and_assert(&normalized) {
+            Ok(url) if url.origin() == policy.target().origin() => safe.push(url.to_string()),
+            _ => rejected += 1,
+        }
+    }
+
+    let store = AuthorizedWebSecurityStore::new(db);
+    let scan = store.create_scan(&WebScanCreate {
+        website_id: None,
+        project_id: project_id.map(str::to_string),
+        target_url: config.scope.target_url.clone(),
+        authorization_confirmed: true,
+        scope_json: serde_json::to_string(&config.scope).map_err(|e| e.to_string())?,
+        config_json: serde_json::to_string(config).map_err(|e| e.to_string())?,
+        auth_metadata_json: serde_json::json!({
+            "mode": "anonymous_browser_http_handoff",
+            "browser_session_id": browser_session_id,
+        }).to_string(),
+    }).map_err(|e|e.to_string())?;
+    let queue = WebDiscoveryQueue::new(db);
+    let attached = (|| {
+        queue.start(&scan.id)?;
+        queue.attach_anonymous_browser_gets(
+            &scan.id,browser_session_id,&safe,rejected,browser_incomplete
+        )
+    })();
+    match attached {
+        Ok(status) => Ok(status),
+        Err(error) => {
+            let _ = queue.pause(&scan.id,"Browser seed handoff validation failed");
+            let _ = store.fail_scan(&scan.id,&format!("Browser handoff rejected: {error}"));
+            Err(error)
+        }
+    }
 }
 
 #[tauri::command]
@@ -328,6 +392,55 @@ mod tests {
             let _=TcpStream::connect(self.url.trim_end_matches('/').trim_start_matches("http://"));
             if let Some(handle)=self.handle.take(){let _=handle.join();}
         }
+    }
+
+    #[test]
+    fn supervised_browser_handoff_filters_post_queries_private_ids_and_foreign_origins() {
+        let db=Database::open_in_memory().unwrap();
+        codetwin_core::autonomous_store::AutonomousStore(&db)
+            .create("p22-anonymous", "http://127.0.0.1:8057", 1).unwrap();
+        let config=ScanConfig {
+            scope:ScopeConfig {
+                target_url:"http://127.0.0.1:8057/".into(),
+                allowed_hostnames:vec!["127.0.0.1".into()],
+                allowed_subdomains:vec![],allowed_paths:vec!["/".into()],
+                excluded_paths:vec![],max_crawl_depth:2,max_requests:20,
+                concurrency:1,timeout_ms:2000,response_limit_bytes:128_000,
+                redirect_limit:1,retry_limit:0,active_testing:false,
+                allow_non_idempotent_methods:false,allow_private_networks:true,
+                enable_timing_probes:false,authorization_confirmed:true,
+            },
+            checks:CheckConfig::default(),
+        };
+        let seed=|method:&str,url:&str| SourceEndpointSeed {
+            method:method.into(),url:url.into(),discovery_url:None,
+            parameter_names:vec![],parameter_locations:Default::default(),
+            content_type:Some("text/html".into()),
+            source_label:"browser_observed".into(),
+        };
+        let result=start_browser_http_handoff(
+            &db,"p22-anonymous",&config,None,&[
+                seed("GET","http://127.0.0.1:8057/catalog"),
+                seed("POST","http://127.0.0.1:8057/refund"),
+                seed("GET","http://127.0.0.1:8057/users/alice"),
+                seed("GET","http://127.0.0.1:8057/catalog?access_token=secret"),
+                seed("GET","https://foreign.test/catalog"),
+            ],false
+        ).unwrap();
+        assert_eq!(result.queued,2); // root and approved browser catalog
+        assert_eq!(result.browser_accepted,1);
+        assert_eq!(result.browser_rejected,4);
+        assert_eq!(result.omitted_links,4);
+        assert!(!result.coverage_complete());
+        let rows: String=db.connection().query_row(
+            "SELECT group_concat(url,'|') FROM web_discovery_items WHERE scan_id=?1",
+            [&result.scan_id],|row|row.get(0)
+        ).unwrap();
+        assert!(rows.contains("/catalog"));
+        assert!(!rows.contains("alice"));
+        assert!(!rows.contains("secret"));
+        assert!(!rows.contains("foreign.test"));
+        assert!(!rows.contains("refund"));
     }
 
     #[test]

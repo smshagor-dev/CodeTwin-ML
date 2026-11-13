@@ -7,6 +7,8 @@ import {
   type AutonomousEvent,
 } from "../autonomousApi";
 import { parseContract, type Contract, type Workflow } from "../adversarialApi";
+import { workspaceApi } from "../api";
+import type { WebDiscoveryStatus } from "../types";
 import { DESKTOP_BACKEND, useWorkspace } from "../WorkspaceContext";
 import { PageHeader } from "../ui";
 import { Graph } from "./AdversarialPage";
@@ -17,13 +19,15 @@ export function AutonomousPage() {
   const [environment, setEnvironment] = useState("local");
   const [authorized, setAuthorized] = useState(false),
     [mutation, setMutation] = useState(false),
-    [headless, setHeadless] = useState(false);
+    [headless, setHeadless] = useState(false),
+    [durableHandoff, setDurableHandoff] = useState(false);
   const [contract, setContract] = useState<Contract | null>(null),
     [identity, setIdentity] = useState("anonymous"),
     [budget, setBudget] = useState(900);
   const [sessions, setSessions] = useState<AutonomousSession[]>([]),
     [detail, setDetail] = useState<AutonomousSession | null>(null),
-    [events, setEvents] = useState<AutonomousEvent[]>([]);
+    [events, setEvents] = useState<AutonomousEvent[]>([]),
+    [handoffProgress, setHandoffProgress] = useState<WebDiscoveryStatus | null>(null);
   const [error, setError] = useState<string | null>(null),
     [pollError, setPollError] = useState<string | null>(null),
     [busy, setBusy] = useState(false),
@@ -39,6 +43,7 @@ export function AutonomousPage() {
     cursor.current = 0;
     setEvents([]);
     setDetail(null);
+    setHandoffProgress(null);
     setMutation(false);
   }, []);
   const refresh = useCallback(async () => {
@@ -57,6 +62,14 @@ export function AutonomousPage() {
       ]);
       if (!mounted.current || selected.current !== id) return;
       setDetail(session);
+      const queuedScanId = session.report?.http_handoff?.scan_id;
+      if (queuedScanId) {
+        const live = await workspaceApi.getResumableWebDiscovery(queuedScanId);
+        if (!mounted.current || selected.current !== id) return;
+        setHandoffProgress(live);
+      } else {
+        setHandoffProgress(null);
+      }
       setPollError(null);
       if (newEvents.length) {
         cursor.current = Math.max(
@@ -106,6 +119,7 @@ export function AutonomousPage() {
     const token = ++generation.current;
     setContract(null);
     setAuthorized(false);
+    setDurableHandoff(false);
     setMutation(false);
     setError(null);
     try {
@@ -139,6 +153,8 @@ export function AutonomousPage() {
         throw new Error("Use an HTTP(S) target without embedded credentials.");
       if (contract && contract.scope.target_url !== url)
         throw new Error("Reload a contract matching this target.");
+      if (durableHandoff && contract)
+        throw new Error("Durable HTTP handoff is available only for anonymous browser exploration.");
       const scope: Contract["scope"] = contract
         ? {
             ...contract.scope,
@@ -176,6 +192,7 @@ export function AutonomousPage() {
         contract: contract ? { ...contract, scope } : null,
         environment,
         project_id: activeProjectId ?? null,
+        durable_http_handoff: durableHandoff && !contract,
       });
       select(id);
       await refresh();
@@ -377,6 +394,18 @@ export function AutonomousPage() {
           />
           Run headless (otherwise watch the real browser)
         </label>
+        {!contract && (
+          <label>
+            <input
+              type="checkbox"
+              checked={durableHandoff}
+              disabled={busy}
+              onChange={(e) => setDurableHandoff(e.target.checked)}
+            />
+            Persist safe anonymous browser GET routes and continue HTTP discovery
+            with a resumable SQLite queue (no active vulnerability testing).
+          </label>
+        )}
         <label>
           <input
             type="checkbox"
@@ -468,6 +497,33 @@ export function AutonomousPage() {
                 {detail.report?.remaining_budget ?? "see audit events"}
               </span>
             </div>
+            {detail.report?.http_handoff && (
+              <section aria-label="Browser to durable HTTP discovery">
+                <h3>Durable HTTP discovery handoff</h3>
+                <p>
+                  Scan ID: <code>{detail.report.http_handoff.scan_id}</code>
+                  {" "}· Status: <strong>{handoffProgress?.status ?? "loading"}</strong>
+                </p>
+                <p>
+                  Browser GET candidates: {handoffProgress?.browser_candidates ?? detail.report.http_handoff.browser_candidates}
+                  {" "}· Safe observations: {handoffProgress?.browser_accepted ?? detail.report.http_handoff.browser_accepted}
+                  {" "}· Withheld: {handoffProgress?.browser_rejected ?? detail.report.http_handoff.browser_rejected}
+                  {" "}· Duplicates: {handoffProgress?.browser_duplicates ?? detail.report.http_handoff.browser_duplicates}
+                </p>
+                {handoffProgress && (
+                  <p>
+                    HTTP completed: {handoffProgress.completed}
+                    {" "}· Queued: {handoffProgress.queued}
+                    {" "}· Leased: {handoffProgress.leased}
+                    {" "}· Failed: {handoffProgress.failed}
+                  </p>
+                )}
+                <p>
+                  This is read-only HTTP discovery, not verified vulnerability testing.
+                  Pause/resume and renewed authorization are available in Workspace Web Security.
+                </p>
+              </section>
+            )}
             <button disabled={!running} onClick={() => void cancel()}>
               Cancel
             </button>
