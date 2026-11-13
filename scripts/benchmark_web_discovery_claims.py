@@ -32,7 +32,7 @@ INDEXED_PICK = """
          ORDER BY i.next_attempt_ms,i.depth,i.id LIMIT 1),
         (SELECT i.id FROM web_discovery_items i
          WHERE i.scan_id=?1 AND i.status='queued'
-           AND i.next_attempt_ms=0
+           AND i.next_attempt_ms<=0
          ORDER BY i.depth,i.id LIMIT 1)
     )
     WHERE EXISTS(SELECT 1 FROM web_discovery_runs
@@ -49,7 +49,7 @@ ATOMIC_CLAIM = """
          ORDER BY i.next_attempt_ms,i.depth,i.id LIMIT 1),
         (SELECT i.id FROM web_discovery_items i
          WHERE i.scan_id=?1 AND i.status='queued'
-           AND i.next_attempt_ms=0 ORDER BY i.depth,i.id LIMIT 1)
+           AND i.next_attempt_ms<=0 ORDER BY i.depth,i.id LIMIT 1)
     ) AND status='queued' AND next_attempt_ms<=?4
       AND EXISTS(SELECT 1 FROM web_discovery_runs
                  WHERE scan_id=?1 AND status='running')
