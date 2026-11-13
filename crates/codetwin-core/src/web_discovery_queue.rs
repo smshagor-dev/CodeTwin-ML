@@ -984,6 +984,109 @@ mod tests {
     }
 
     #[test]
+    fn inventory_keyset_pages_are_bounded_redacted_and_cross_scan_isolated() {
+        let db=Database::open_in_memory().unwrap();
+        let first=scan(&db);
+        let other=scan(&db);
+        let queue=WebDiscoveryQueue::new(&db);
+        queue.start(&first).unwrap();
+        queue.start(&other).unwrap();
+        let origin="http://127.0.0.1:8057";
+        for i in 0..511 {
+            db.connection().execute(
+                "INSERT INTO web_discovery_items(scan_id,url,depth)
+                 VALUES(?1,?2,1)",
+                params![first,format!("{origin}/items/{i}?private_token_value=abc123")],
+            ).unwrap();
+        }
+        let mut page=queue.inventory_page(&first,None,Some(10_000)).unwrap();
+        assert_eq!(page.items.len(),250,"page size is bounded, not total inventory");
+        assert_eq!(page.observed_stored_rows,512);
+        assert!(!page.items.iter().any(|i|i.display_url.contains("abc123")));
+        assert!(page.items.iter().any(|i|i.display_url.contains("query redacted")));
+        assert!(page.items.iter().any(|i|i.display_url.contains(":id")));
+        assert!(page.next_cursor.is_some());
+        let snapshot=page.snapshot_max_id;
+        let mut visited=std::collections::BTreeSet::new();
+        let mut all_rows=0;
+        loop {
+            assert!(page.items.len()<=250);
+            for item in &page.items {
+                assert!(visited.insert(item.id),"duplicate inventory cursor row");
+                all_rows+=1;
+                assert!(!item.display_url.contains("abc123"));
+            }
+            let Some(cursor)=page.next_cursor else { break; };
+            // Insert a new in-scope URL while the client is paginating.
+            // The original snapshot remains frozen at its initial watermark.
+            if all_rows==250 {
+                db.connection().execute(
+                    "INSERT INTO web_discovery_items(scan_id,url,depth)
+                     VALUES(?1,?2,1)",
+                    params![first,format!("{origin}/late-arrival")],
+                ).unwrap();
+            }
+            page=queue.inventory_page(&first,Some(&cursor),Some(250)).unwrap();
+            assert_eq!(page.snapshot_max_id,snapshot);
+        }
+        assert_eq!(all_rows,512);
+        let fresh=queue.inventory_page(&first,None,Some(250)).unwrap();
+        assert!(fresh.snapshot_max_id>snapshot);
+        assert_eq!(fresh.observed_stored_rows,513);
+        let foreign=queue.inventory_page(&other,None,Some(250)).unwrap();
+        assert_eq!(foreign.items.len(),1);
+        assert_eq!(foreign.observed_stored_rows,1);
+    }
+
+    #[test]
+    fn inventory_rejects_malformed_cursor_and_hides_sensitive_path_segments() {
+        let db=Database::open_in_memory().unwrap();
+        let id=scan(&db);
+        let queue=WebDiscoveryQueue::new(&db);
+        queue.start(&id).unwrap();
+        for cursor in ["",":","0:0","1:-1","2:1","nan:3","1:2","1:0",
+                       "999999999999999999999999:1"] {
+            assert!(queue.inventory_page(&id,Some(cursor),Some(20)).is_err(),
+                "cursor should be refused: {cursor}");
+        }
+        assert!(queue.inventory_page(&id,None,Some(0)).is_err());
+        assert_eq!(queue.inventory_page(&id,None,Some(20)).unwrap().items.len(),1);
+        for raw in [
+            "https://test.local/users/alice?auth=token-value",
+            "https://test.local/accounts/12345",
+            "https://test.local/sessions/0123456789abcdef01234567",
+            "https://test.local/profile/jane%40test.local",
+        ] {
+            let safe=inventory_display_url(raw);
+            assert!(!safe.contains("alice"));
+            assert!(!safe.contains("12345"));
+            assert!(!safe.contains("token-value"));
+            assert!(!safe.contains("0123456789abcdef"));
+            assert!(!safe.contains("jane"));
+        }
+    }
+
+    #[test]
+    fn inventory_labels_browser_provenance_without_exposing_session_id() {
+        let db=Database::open_in_memory().unwrap();
+        crate::autonomous_store::AutonomousStore(&db)
+            .create("p22-inventory", "http://127.0.0.1:8057", 10).unwrap();
+        let id=scan(&db);
+        let queue=WebDiscoveryQueue::new(&db);
+        queue.start(&id).unwrap();
+        db.connection().execute(
+            "INSERT INTO web_discovery_browser_sources(
+               scan_id,url,browser_session_id,method,identity_kind)
+             VALUES (?1,'http://127.0.0.1:8057/','p22-inventory','GET','anonymous')",
+            [&id],
+        ).unwrap();
+        let page=queue.inventory_page(&id,None,Some(10)).unwrap();
+        assert_eq!(page.items.len(),1);
+        assert!(page.items[0].browser_observed);
+        assert!(!page.items[0].display_url.contains("p22-inventory"));
+    }
+
+    #[test]
     fn cancellation_disallows_future_claims_and_resume() {
         let db=Database::open_in_memory().unwrap();
         let id=scan(&db);
