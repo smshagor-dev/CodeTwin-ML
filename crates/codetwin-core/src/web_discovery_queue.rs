@@ -1050,6 +1050,29 @@ mod tests {
     }
 
     #[test]
+    fn nonpositive_legacy_ready_timestamp_is_not_stranded() {
+        let db=Database::open_in_memory().unwrap();
+        let id=scan(&db);
+        let queue=WebDiscoveryQueue::new(&db);
+        queue.start(&id).unwrap();
+        // DB versions before v88 did not constrain next_attempt_ms >= 0.
+        // Nonpositive legacy timestamps must remain eligible.
+        db.connection().execute(
+            "UPDATE web_discovery_items SET next_attempt_ms=?2
+             WHERE scan_id=?1",
+            params![id,now_ms().saturating_add(60_000)],
+        ).unwrap();
+        db.connection().execute(
+            "INSERT INTO web_discovery_items(scan_id,url,depth,status,next_attempt_ms)
+             VALUES(?1,'http://127.0.0.1:8057/legacy',1,'queued',-1)",
+            [&id],
+        ).unwrap();
+        let lease=queue.claim(&id,"worker").unwrap().unwrap();
+        assert_eq!(lease.url,"http://127.0.0.1:8057/legacy");
+        assert!(queue.claim(&id,"worker").unwrap().is_none());
+    }
+
+    #[test]
     fn indexed_queue_still_respects_cancelled_scan_and_scope_isolation() {
         let db=Database::open_in_memory().unwrap();
         let first=scan(&db);
