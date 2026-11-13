@@ -6,7 +6,7 @@ use std::{path::PathBuf, sync::{atomic::{AtomicBool, AtomicU64, Ordering}, Arc},
 use codetwin_core::{
     web_discovery_queue::{
         WebDiscoveryQueue, WebDiscoveryStatus, WebDiscoveryReceipt, WebDiscoveryLink,
-        WebDiscoveryPassiveEvidence, WebDiscoveryPassiveFinding,
+        WebDiscoveryPassiveEvidence, WebDiscoveryPassiveFinding, passive_report_url,
     },
     AuthorizedWebSecurityStore, Database, WebEndpointInput, WebFindingInput,
     WebEvidenceInput, WebScanCreate, WebScanRecord,
@@ -377,21 +377,25 @@ fn run_worker(database_path: &PathBuf, id: &str) -> Result<(),String> {
                 );
                 // Do not persist raw bodies, body excerpts, headers (including
                 // potential Set-Cookie), query values or browser DOM content.
-                let mut safe_url=url.clone();
-                safe_url.set_query(None);
-                safe_url.set_fragment(None);
-                let safe_url=safe_url.to_string();
+                let safe_url=passive_report_url(url.as_str())?;
                 let findings=observed_findings.into_iter().map(|finding| {
                     let fingerprint=finding.stable_fingerprint();
                     let mut safe_evidence=Vec::new();
                     for evidence in finding.evidence {
-                        let mut response_meta=evidence.response_metadata;
-                        if let Some(obj)=response_meta.as_object_mut() {
-                            obj.remove("body_excerpt");
-                            obj.remove("headers");
-                            obj.insert("redacted".into(),serde_json::json!(true));
-                            obj.insert("analysis_mode".into(),serde_json::json!("passive_get_only"));
-                        }
+                        // Allowlist instead of removing two known unsafe
+                        // keys: new analyzer metadata cannot accidentally
+                        // persist a response body, cookie or header value.
+                        let meta=&evidence.response_metadata;
+                        let response_meta=serde_json::json!({
+                            "status": meta.get("status"),
+                            "elapsed_ms": meta.get("elapsed_ms"),
+                            "content_type": meta.get("content_type"),
+                            "body_sha256": meta.get("body_sha256"),
+                            "body_bytes": meta.get("body_bytes"),
+                            "truncated": meta.get("truncated"),
+                            "analysis_mode": "passive_get_only",
+                            "redacted": true
+                        });
                         safe_evidence.push(WebEvidenceInput {
                             summary:format!("Passive GET observation: {}",finding.category),
                             request_metadata_json:serde_json::json!({
@@ -404,8 +408,8 @@ fn run_worker(database_path: &PathBuf, id: &str) -> Result<(),String> {
                     WebDiscoveryPassiveFinding {
                         finding:WebFindingInput {
                             fingerprint,category:finding.category,severity:finding.severity,
-                            confidence:finding.confidence,target:finding.target,
-                            endpoint_url:finding.endpoint,method:finding.method,
+                            confidence:finding.confidence,target:safe_url.clone(),
+                            endpoint_url:safe_url.clone(),method:finding.method,
                             parameter_name:finding.parameter,title:finding.title,
                             description:finding.description,
                             reproduction_summary:finding.reproduction_summary,
