@@ -13,7 +13,10 @@ use url::Url;
 
 const LEASE_MS: i64 = 60_000;
 const MAX_RETRIES: i64 = 2;
-const MAX_CHILD_LINKS: usize = 2048;
+// Bounded per-response resource use without an arbitrary fixed URL-count cap.
+// HTTP response byte limits remain the primary source-side bound.
+const MAX_RECEIPT_LINK_BYTES: usize = 32 * 1024 * 1024;
+const INSERT_BATCH_ITEMS: usize = 256;
 const MAX_QUEUED_URL_BYTES: usize = 16_384;
 
 fn now_ms() -> i64 {
@@ -54,6 +57,11 @@ pub struct WebDiscoveryStatus {
     pub passive_missing: u64,
     pub findings: u64,
     pub evidence: u64,
+    /// Scoped child URLs seen in acknowledged responses, excluding self-links.
+    pub candidate_links: u64,
+    pub inserted_links: u64,
+    pub duplicate_links: u64,
+    pub ingestion_batches: u64,
 }
 
 impl WebDiscoveryStatus {
@@ -237,7 +245,8 @@ impl<'a> WebDiscoveryQueue<'a> {
                     browser_session_id,browser_candidates,browser_accepted,
                     browser_rejected,browser_duplicates,browser_incomplete,
                     passive_required,passive_checked_count,passive_missing_count,
-                    finding_count,evidence_count
+                    finding_count,evidence_count,
+                    candidate_links,inserted_links,duplicate_links,ingestion_batches
              FROM web_discovery_runs WHERE scan_id=?1",
             [scan_id],
             |row| Ok(WebDiscoveryStatus {
@@ -258,6 +267,10 @@ impl<'a> WebDiscoveryQueue<'a> {
                 passive_missing:count(row.get(20)?),
                 findings:count(row.get(21)?),
                 evidence:count(row.get(22)?),
+                candidate_links:count(row.get(23)?),
+                inserted_links:count(row.get(24)?),
+                duplicate_links:count(row.get(25)?),
+                ingestion_batches:count(row.get(26)?),
             }),
         ).optional().map_err(err)?.ok_or_else(|| "discovery run not found".into())
     }
@@ -551,12 +564,17 @@ impl<'a> WebDiscoveryQueue<'a> {
                 return Err("passive payload does not correspond to the leased GET response".into());
             }
         }
-        if receipt.links.len() > MAX_CHILD_LINKS { return Err("per-response link budget exceeded".into()); }
         let target = self.origin(&lease.scan_id)?;
         let mut children = Vec::with_capacity(receipt.links.len());
+        let mut candidate_bytes=0usize;
         for link in receipt.links {
             let url = Self::checked_url(&target, &link.url)?;
-            if url != lease.url { children.push((url, link.depth, link.skipped)); }
+            if url == lease.url { continue; }
+            candidate_bytes = candidate_bytes.saturating_add(url.len());
+            if candidate_bytes > MAX_RECEIPT_LINK_BYTES {
+                return Err("per-response URL inventory exceeds safe ingestion byte budget".into());
+            }
+            children.push((url, link.depth, link.skipped));
         }
         let error_message = receipt.failure.as_deref().map(|s| s.chars().take(500).collect::<String>());
         let (next_status, retry_at) = if error_message.is_none() {
@@ -602,24 +620,52 @@ impl<'a> WebDiscoveryQueue<'a> {
                 [&lease.scan_id]
             ).map_err(err)?;
         }
+        let mut inserted = 0usize;
+        let mut ingestion_batches = 0usize;
         if next_status == "completed" {
-            for (url,depth,skipped) in children {
-                tx.execute(
-                    "INSERT INTO web_discovery_items(scan_id,url,depth,status)
-                     VALUES(?1,?2,?3,?4) ON CONFLICT(scan_id,url) DO NOTHING",
-                    params![lease.scan_id,url,i64::try_from(depth).unwrap_or(i64::MAX),
-                        if skipped {"skipped"} else {"queued"}]
-                ).map_err(err)?;
+            // JSON1 accepts a fixed two-parameter statement independent of the
+            // number of discovered URLs. Small chunks keep SQL parameter counts,
+            // JSON buffers and temporary allocations bounded. All chunks and
+            // the parent response receipt share one transaction.
+            let mut insert = tx.prepare_cached(
+                "INSERT INTO web_discovery_items(scan_id,url,depth,status)
+                 SELECT ?1,
+                    json_extract(value,'$[0]'),
+                    CAST(json_extract(value,'$[1]') AS INTEGER),
+                    CASE WHEN json_extract(value,'$[2]')=1 THEN 'skipped'
+                         ELSE 'queued' END
+                 FROM json_each(?2) WHERE 1
+                 ON CONFLICT(scan_id,url) DO NOTHING"
+            ).map_err(err)?;
+            for batch in children.chunks(INSERT_BATCH_ITEMS) {
+                let encoded: Vec<_> = batch.iter()
+                    .map(|(url,depth,skipped)| {
+                        (url, i64::try_from(*depth).unwrap_or(i64::MAX), skipped)
+                    }).collect();
+                let payload = serde_json::to_string(&encoded).map_err(err)?;
+                inserted += insert.execute(params![lease.scan_id,payload]).map_err(err)?;
+                ingestion_batches += 1;
             }
         }
+        let candidates = if next_status=="completed" { children.len() } else { 0 };
+        let duplicates = candidates.saturating_sub(inserted);
         tx.execute(
             "UPDATE web_discovery_runs SET requests_observed=requests_observed+1,
                     response_bytes=response_bytes+?2,omitted_links=omitted_links+?3,
-                    truncated_count=truncated_count+?4,updated_at=CURRENT_TIMESTAMP
+                    truncated_count=truncated_count+?4,
+                    candidate_links=candidate_links+?5,
+                    inserted_links=inserted_links+?6,
+                    duplicate_links=duplicate_links+?7,
+                    ingestion_batches=ingestion_batches+?8,
+                    updated_at=CURRENT_TIMESTAMP
              WHERE scan_id=?1",
             params![lease.scan_id,i64::try_from(receipt.response_bytes).unwrap_or(i64::MAX),
                 i64::try_from(receipt.omitted_links).unwrap_or(i64::MAX),
-                i64::from(receipt.truncated)]
+                i64::from(receipt.truncated),
+                i64::try_from(candidates).unwrap_or(i64::MAX),
+                i64::try_from(inserted).unwrap_or(i64::MAX),
+                i64::try_from(duplicates).unwrap_or(i64::MAX),
+                i64::try_from(ingestion_batches).unwrap_or(i64::MAX)]
         ).map_err(err)?;
         tx.commit().map_err(err)
     }
