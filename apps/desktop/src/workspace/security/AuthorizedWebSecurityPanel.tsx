@@ -339,6 +339,16 @@ export function AuthorizedWebSecurityPanel() {
                 {" "}{discovery.failed} failed · {discovery.skipped} skipped
               </p>
               <p>{discovery.requests_observed} acknowledged outcomes · {discovery.omitted_links} omitted links · {discovery.truncated} truncated responses</p>
+              {discovery.passive_required && (
+                <p>
+                  Passive HTTP checks: {discovery.passive_checked} pages ·
+                  {" "}{discovery.findings} observed findings ·
+                  {" "}{discovery.evidence} redacted evidence records
+                  {discovery.passive_missing > 0 && (
+                    <> · {discovery.passive_missing} legacy pages not passively checked</>
+                  )}
+                </p>
+              )}
               {discovery.browser_session_id && (
                 <p>
                   Browser source: <code>{discovery.browser_session_id}</code>

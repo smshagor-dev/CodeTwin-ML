@@ -3,7 +3,9 @@
 //! A GET may be repeated after an interruption: HTTP is at-least-once, never
 //! advertised as exactly-once across a process crash. No cookies/tokens stored.
 
-use crate::{web_security::{AuthorizedWebSecurityStore, WebScanCoverageRecord}, Database};
+use crate::{web_security::{
+    AuthorizedWebSecurityStore, WebScanCoverageRecord, WebEndpointInput, WebFindingInput, WebEvidenceInput,
+}, Database};
 use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::{time::{SystemTime, UNIX_EPOCH}, convert::TryFrom};
@@ -44,6 +46,13 @@ pub struct WebDiscoveryStatus {
     pub browser_rejected: u64,
     pub browser_duplicates: u64,
     pub browser_incomplete: bool,
+    /// True when this run must atomically store passive analysis per response.
+    pub passive_required: bool,
+    pub passive_checked: u64,
+    /// Responses completed before passive analysis was enabled.
+    pub passive_missing: u64,
+    pub findings: u64,
+    pub evidence: u64,
 }
 
 impl WebDiscoveryStatus {
@@ -55,6 +64,8 @@ impl WebDiscoveryStatus {
         self.status == "completed" && self.remaining() == 0 && self.failed == 0
             && self.skipped == 0 && self.omitted_links == 0 && self.truncated == 0
             && !self.browser_incomplete && self.browser_rejected == 0
+            && (!self.passive_required || (self.passive_missing == 0
+                && self.passive_checked == self.completed))
     }
 }
 
@@ -84,6 +95,19 @@ pub struct WebDiscoveryReceipt {
     pub links: Vec<WebDiscoveryLink>,
     /// Number of raw links omitted by the bounded per-response parser.
     pub omitted_links: usize,
+}
+
+/// Only trusted native supervisor code may construct this payload. No raw
+/// response bodies, authentication tokens or DOM data are persisted.
+#[derive(Debug, Clone)]
+pub struct WebDiscoveryPassiveFinding {
+    pub finding: WebFindingInput,
+    pub evidence: Vec<WebEvidenceInput>,
+}
+#[derive(Debug, Clone)]
+pub struct WebDiscoveryPassiveEvidence {
+    pub endpoint: WebEndpointInput,
+    pub findings: Vec<WebDiscoveryPassiveFinding>,
 }
 
 pub struct WebDiscoveryQueue<'a> { db: &'a Database }
@@ -139,7 +163,9 @@ impl<'a> WebDiscoveryQueue<'a> {
                     failed_count,skipped_count,omitted_links,truncated_count,
                     requests_observed,response_bytes,message,
                     browser_session_id,browser_candidates,browser_accepted,
-                    browser_rejected,browser_duplicates,browser_incomplete
+                    browser_rejected,browser_duplicates,browser_incomplete,
+                    passive_required,passive_checked_count,passive_missing_count,
+                    finding_count,evidence_count
              FROM web_discovery_runs WHERE scan_id=?1",
             [scan_id],
             |row| Ok(WebDiscoveryStatus {
@@ -155,6 +181,11 @@ impl<'a> WebDiscoveryQueue<'a> {
                 browser_rejected:count(row.get(15)?),
                 browser_duplicates:count(row.get(16)?),
                 browser_incomplete:row.get::<_,i64>(17)? != 0,
+                passive_required:row.get::<_,i64>(18)? != 0,
+                passive_checked:count(row.get(19)?),
+                passive_missing:count(row.get(20)?),
+                findings:count(row.get(21)?),
+                evidence:count(row.get(22)?),
             }),
         ).optional().map_err(err)?.ok_or_else(|| "discovery run not found".into())
     }
@@ -264,6 +295,22 @@ impl<'a> WebDiscoveryQueue<'a> {
         self.get(scan_id)
     }
 
+    /// Opt in to passive response checking before taking any new leases.
+    /// Earlier completed items are explicitly counted as analysis gaps.
+    /// No active/non-idempotent tests are enabled by this operation.
+    pub fn enable_passive_analysis(&self, scan_id: &str) -> Result<WebDiscoveryStatus, String> {
+        let changed=self.db.connection().execute(
+            "UPDATE web_discovery_runs SET passive_required=1,
+               passive_missing_count=CASE WHEN passive_required=0
+                   THEN completed_count ELSE passive_missing_count END,
+               updated_at=CURRENT_TIMESTAMP
+             WHERE scan_id=?1 AND status='running'",
+            [scan_id]
+        ).map_err(err)?;
+        if changed!=1 { return Err("passive analysis requires a running discovery job".into()); }
+        self.get(scan_id)
+    }
+
     /// One atomic UPDATE claims a single eligible GET. Lease owner is a
     /// per-worker unpredictable identifier. A stale worker cannot acknowledge
     /// results after recovery or lease takeover.
@@ -315,6 +362,32 @@ impl<'a> WebDiscoveryQueue<'a> {
         worker: &str,
         receipt: WebDiscoveryReceipt,
     ) -> Result<(), String> {
+        self.acknowledge_with_passive_evidence(lease,worker,receipt,None)
+    }
+
+    /// Atomically commit an HTTP URL receipt, its endpoint, passive findings,
+    /// redacted finding evidence and newly-discovered child URLs. Any error
+    /// rolls *everything* back, retaining the lease for retry or recovery.
+    pub fn acknowledge_with_passive_evidence(
+        &self,
+        lease: &WebDiscoveryLease,
+        worker: &str,
+        receipt: WebDiscoveryReceipt,
+        passive: Option<WebDiscoveryPassiveEvidence>,
+    ) -> Result<(), String> {
+        if let Some(payload)=passive.as_ref() {
+            if receipt.failure.is_some()
+                || receipt.status_code.is_none()
+                || payload.endpoint.method != "GET"
+                || payload.endpoint.url != lease.url
+                || payload.endpoint.status_code != receipt.status_code
+                || payload.endpoint.depth != lease.depth
+                || payload.findings.iter().any(|entry| entry.finding.method != "GET"
+                    || entry.finding.endpoint_url != lease.url)
+            {
+                return Err("passive payload does not correspond to the leased GET response".into());
+            }
+        }
         if receipt.links.len() > MAX_CHILD_LINKS { return Err("per-response link budget exceeded".into()); }
         let target = self.origin(&lease.scan_id)?;
         let mut children = Vec::with_capacity(receipt.links.len());
@@ -342,6 +415,30 @@ impl<'a> WebDiscoveryQueue<'a> {
                 i64::from(receipt.truncated),error_message,worker,now_ms()]
         ).map_err(err)?;
         if changed != 1 { return Err("lease expired, cancelled or owned by another worker".into()); }
+        if receipt.failure.is_none() {
+            let required: i64 = tx.query_row(
+                "SELECT passive_required FROM web_discovery_runs WHERE scan_id=?1",
+                [&lease.scan_id],|row|row.get(0)
+            ).map_err(err)?;
+            if required != 0 && passive.is_none() {
+                return Err("passive analysis required for every acknowledged response".into());
+            }
+        }
+        if let Some(payload)=passive {
+            let store=AuthorizedWebSecurityStore::new(self.db);
+            store.record_endpoint(&lease.scan_id,&payload.endpoint).map_err(err)?;
+            for entry in payload.findings {
+                let saved=store.record_finding(&lease.scan_id,&entry.finding).map_err(err)?;
+                for evidence in entry.evidence {
+                    store.record_evidence(&saved.id,&evidence).map_err(err)?;
+                }
+            }
+            tx.execute(
+                "UPDATE web_discovery_runs SET passive_checked_count=passive_checked_count+1
+                 WHERE scan_id=?1",
+                [&lease.scan_id]
+            ).map_err(err)?;
+        }
         if next_status == "completed" {
             for (url,depth,skipped) in children {
                 tx.execute(
@@ -450,7 +547,9 @@ impl<'a> WebDiscoveryQueue<'a> {
         let current = self.get(scan_id)?;
         let complete = current.failed == 0 && current.skipped == 0
             && current.omitted_links == 0 && current.truncated == 0
-            && current.browser_rejected == 0 && !current.browser_incomplete;
+            && current.browser_rejected == 0 && !current.browser_incomplete
+            && (!current.passive_required || (current.passive_missing == 0
+                && current.passive_checked == current.completed));
         let coverage = WebScanCoverageRecord {
             scan_id:scan_id.into(),execution_finished:true,coverage_complete:complete,
             discovered_urls:usize::try_from(current.known_urls()).unwrap_or(usize::MAX),
@@ -460,13 +559,14 @@ impl<'a> WebDiscoveryQueue<'a> {
             pending_urls:0,
             truncated_responses:usize::try_from(current.truncated).unwrap_or(usize::MAX),
             request_budget_exhausted:false,
-            limitation_reason:(!complete).then_some("HTTP errors, skipped/truncated URLs, omitted browser candidates or partial Chromium discovery; observed-scope coverage is incomplete".into()),
+            limitation_reason:(!complete).then_some("HTTP errors, skipped/truncated URLs, omitted browser candidates, partial Chromium discovery, or missing passive response checks; observed-scope coverage is incomplete".into()),
         };
         let store = AuthorizedWebSecurityStore::new(self.db);
         store.record_coverage(scan_id,&coverage).map_err(err)?;
         store.update_progress(scan_id,"completed","completed",
             usize::try_from(current.known_urls()).unwrap_or(usize::MAX),
-            usize::try_from(current.requests_observed).unwrap_or(usize::MAX),0).map_err(err)?;
+            usize::try_from(current.requests_observed).unwrap_or(usize::MAX),
+            usize::try_from(current.findings).unwrap_or(usize::MAX)).map_err(err)?;
         tx.execute(
             "UPDATE web_discovery_runs SET message=?2,updated_at=CURRENT_TIMESTAMP
              WHERE scan_id=?1 AND status='completed'",
@@ -489,6 +589,154 @@ mod tests {
             authorization_confirmed:true,scope_json:"{}".into(),config_json:"{}".into(),
             auth_metadata_json:"{}".into(),
         }).unwrap().id
+    }
+
+    fn passive_payload(url: &str, valid: bool) -> WebDiscoveryPassiveEvidence {
+        WebDiscoveryPassiveEvidence {
+            endpoint: WebEndpointInput {
+                url:url.into(),route_template:None,method:"GET".into(),
+                depth:0,source:"resumable_http_discovery".into(),
+                parameter_names:vec![],parameter_locations:Default::default(),
+                response_header_names:vec![],cookie_names:vec![],
+                content_type:Some("text/html".into()),status_code:Some(200),
+                redirect_to:None,
+            },
+            findings:vec![WebDiscoveryPassiveFinding {
+                finding: WebFindingInput {
+                    fingerprint:"missing-csp".into(),category:"csp".into(),
+                    severity:"medium".into(),confidence:"Likely".into(),
+                    target:url.into(),endpoint_url:url.into(),method:"GET".into(),
+                    parameter_name:None,title:"CSP missing".into(),
+                    description:"Header absent in observed HTML response".into(),
+                    reproduction_summary:"Inspect response headers".into(),
+                    impact:"Defense-in-depth may be reduced".into(),
+                    remediation:"Add Content-Security-Policy".into(),
+                    references:vec![],source:None,
+                },
+                evidence:vec![WebEvidenceInput {
+                    summary:"Passive GET observation".into(),
+                    request_metadata_json:serde_json::json!({"method":"GET","url":url}).to_string(),
+                    response_metadata_json:if valid {
+                        serde_json::json!({"status":200,"body_sha256":"abc","redacted":true}).to_string()
+                    } else { "{bad json".into() },
+                }],
+            }],
+        }
+    }
+
+    #[test]
+    fn passive_findings_evidence_endpoint_and_queue_receipt_are_one_transaction() {
+        let db=Database::open_in_memory().unwrap();
+        let id=scan(&db);
+        let q=WebDiscoveryQueue::new(&db);
+        q.start(&id).unwrap();
+        q.enable_passive_analysis(&id).unwrap();
+        let lease=q.claim(&id,"worker").unwrap().unwrap();
+        let receipt=|| WebDiscoveryReceipt {
+            status_code:Some(200),response_bytes:80,truncated:false,
+            failure:None,links:vec![WebDiscoveryLink {
+                url:"http://127.0.0.1:8057/next".into(),depth:1,skipped:false,
+            }],omitted_links:0,
+        };
+        // Invalid evidence must unwind the endpoint, finding, discovered
+        // child, counter changes AND leased URL status together.
+        assert!(q.acknowledge_with_passive_evidence(
+            &lease,"worker",receipt(),Some(passive_payload(&lease.url,false))
+        ).is_err());
+        let pending=q.get(&id).unwrap();
+        assert_eq!((pending.queued,pending.leased,pending.completed),(0,1,0));
+        assert_eq!((pending.passive_checked,pending.findings,pending.evidence),(0,0,0));
+        let store=AuthorizedWebSecurityStore::new(&db);
+        assert_eq!(store.list_endpoints(&id,20).unwrap().len(),0);
+        assert!(store.list_findings(&id,&Default::default(),20).unwrap().is_empty());
+        q.acknowledge_with_passive_evidence(
+            &lease,"worker",receipt(),Some(passive_payload(&lease.url,true))
+        ).unwrap();
+        let after=q.get(&id).unwrap();
+        assert_eq!((after.queued,after.completed,after.passive_checked),(1,1,1));
+        assert_eq!((after.findings,after.evidence),(1,1));
+        assert_eq!(store.list_endpoints(&id,20).unwrap().len(),1);
+        assert_eq!(store.list_findings(&id,&Default::default(),20).unwrap().len(),1);
+        assert!(q.acknowledge_with_passive_evidence(
+            &lease,"worker",receipt(),Some(passive_payload(&lease.url,true))
+        ).is_err());
+        assert_eq!((q.get(&id).unwrap().findings,q.get(&id).unwrap().evidence),(1,1));
+
+        let next=q.claim(&id,"worker").unwrap().unwrap();
+        q.acknowledge_with_passive_evidence(
+            &next,"worker",WebDiscoveryReceipt {
+                status_code:Some(200),response_bytes:10,truncated:false,
+                failure:None,links:vec![],omitted_links:0,
+            },Some(WebDiscoveryPassiveEvidence {
+                endpoint:WebEndpointInput {
+                    url:next.url.clone(),route_template:None,method:"GET".into(),
+                    depth:next.depth,source:"resumable_http_discovery".into(),
+                    parameter_names:vec![],parameter_locations:Default::default(),
+                    response_header_names:vec![],cookie_names:vec![],
+                    content_type:Some("text/html".into()),status_code:Some(200),
+                    redirect_to:None,
+                },findings:vec![],
+            })
+        ).unwrap();
+        assert!(q.finalize_if_drained(&id).unwrap().is_some());
+        let done=q.get(&id).unwrap();
+        assert!(done.coverage_complete());
+        assert_eq!((done.passive_checked,done.findings,done.evidence),(2,1,1));
+        let final_scan=store.get_scan(&id).unwrap().unwrap();
+        assert_eq!(final_scan.findings_count,1);
+        assert_eq!(store.scan_coverage(&id).unwrap().unwrap().visited_urls,2);
+    }
+
+    #[test]
+    fn required_passive_analysis_cannot_be_skipped_or_backdated() {
+        let db=Database::open_in_memory().unwrap();
+        let id=scan(&db);
+        let q=WebDiscoveryQueue::new(&db);
+        q.start(&id).unwrap();
+        q.enable_passive_analysis(&id).unwrap();
+        let lease=q.claim(&id,"worker").unwrap().unwrap();
+        assert!(q.acknowledge(&lease,"worker",WebDiscoveryReceipt {
+            status_code:Some(200),response_bytes:10,truncated:false,
+            failure:None,links:vec![],omitted_links:0,
+        }).is_err());
+        assert_eq!(q.get(&id).unwrap().leased,1);
+        q.acknowledge_with_passive_evidence(
+            &lease,"worker",WebDiscoveryReceipt {
+                status_code:Some(200),response_bytes:10,truncated:false,
+                failure:None,links:vec![],omitted_links:0,
+            },Some(WebDiscoveryPassiveEvidence {
+                endpoint:WebEndpointInput {
+                    url:lease.url.clone(),route_template:None,method:"GET".into(),
+                    depth:0,source:"resumable_http_discovery".into(),
+                    parameter_names:vec![],parameter_locations:Default::default(),
+                    response_header_names:vec![],cookie_names:vec![],
+                    content_type:Some("text/html".into()),status_code:Some(200),
+                    redirect_to:None,
+                },findings:vec![],
+            })
+        ).unwrap();
+        assert!(q.finalize_if_drained(&id).unwrap().is_some());
+        assert!(q.get(&id).unwrap().coverage_complete());
+    }
+
+    #[test]
+    fn legacy_unchecked_pages_remain_explicit_partial_coverage_after_upgrade() {
+        let db=Database::open_in_memory().unwrap();
+        let id=scan(&db);
+        let q=WebDiscoveryQueue::new(&db);
+        q.start(&id).unwrap();
+        let lease=q.claim(&id,"old-worker").unwrap().unwrap();
+        q.acknowledge(&lease,"old-worker",WebDiscoveryReceipt {
+            status_code:Some(200),response_bytes:10,truncated:false,
+            failure:None,links:vec![],omitted_links:0,
+        }).unwrap();
+        let status=q.enable_passive_analysis(&id).unwrap();
+        assert_eq!(status.passive_missing,1);
+        assert_eq!(status.passive_checked,0);
+        q.finalize_if_drained(&id).unwrap().unwrap();
+        assert!(!q.get(&id).unwrap().coverage_complete());
+        assert!(!AuthorizedWebSecurityStore::new(&db)
+            .scan_coverage(&id).unwrap().unwrap().coverage_complete);
     }
 
     #[test]

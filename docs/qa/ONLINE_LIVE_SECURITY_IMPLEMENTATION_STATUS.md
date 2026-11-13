@@ -74,3 +74,20 @@ Important limitations:
 - PR #400 and #402 must be validated and merged/rebased first.
 
 Follow-up priorities: trustworthy passive-finding persistence inside queued HTTP execution; browser/HTTP evidence correlation; benchmarked pagination for very large scopes; physical Windows acceptance and CI runner repair.
+
+---
+
+## Milestone 4 — Durable passive HTTP findings and redacted evidence (stacked draft)
+
+**Status: implemented in Rust source and SQLite v85, but Cargo/Windows builds have not executed.** Depends on reviewable PR #403, which depends on PRs #402 and #400.
+
+- The existing non-destructive `web_security_testing::passive::analyze_response` is reused by the real `ScopedRequester`-backed queued HTTP GET worker. It evaluates actual response status, headers and a bounded body. No mutation, SQL-injection payloads or authentication bypass tests are added to this mode.
+- A new `WebDiscoveryPassiveEvidence` payload passes the actual endpoint, passive `WebFindingInput`s and `WebEvidenceInput`s into `WebDiscoveryQueue::acknowledge_with_passive_evidence`.
+- The leased URL receipt, child URL discovery, endpoint, deduplicated findings and evidence are written **inside the same SQLite transaction**. If validation or any insertion fails, all writes roll back and the lease remains available for recovery.
+- Evidence metadata excludes raw response bodies, body excerpts, full headers (including Set-Cookie), and query parameter values. The original body SHA-256, status, elapsed time, content type and truncation flag remain for review. Individual findings retain their `Potential`/`Likely`/ `Confirmed` classification from the existing passive analyzer, not upgraded to confirmed by a successful GET.
+- Reversible schema v85 adds durable passive-analysis-required, checked-page and legacy-gap receipts, and trigger-maintained insert-only counters for **unique** findings and evidence. Legacy finished pages that were not passively analyzed prevent a new "complete" coverage claim after upgrade.
+- Desktop Workspace and autonomous browser handoff views display checked pages, findings and evidence counts. Terminal web scan counters read SQLite receipts rather than inferred UI updates.
+- Regression tests authored: invalid evidence JSON must roll back all endpoint/finding/child/receipt writes; replay cannot inflate counts; zero-finding pages receive durable checked receipts; legacy unreviewed pages stay partial; loopback HTTP test checks real finding persistence and that a synthetic sensitive body marker is never persisted as evidence.
+- `scripts/check_web_discovery_migrations.py`, already wired into CI on PR #403, now checks real migration **v85** triggers, distinct counts, rollback and downgrade as well as v83/v84.
+
+Known limitations remain: no actual Cargo/build/Windows validation in this environment; browser and active vulnerability testing have not been unified into an unlimited engine; the original bounded scope and per-run budgets remain. This implementation does not claim 100% completeness for unknown URLs.

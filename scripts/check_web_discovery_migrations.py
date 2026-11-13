@@ -24,9 +24,18 @@ def main() -> None:
         target_origin TEXT NOT NULL,
         status TEXT NOT NULL
     );
+    CREATE TABLE web_security_findings (
+        id TEXT PRIMARY KEY,
+        scan_id TEXT NOT NULL REFERENCES web_security_scans(id) ON DELETE CASCADE
+    );
+    CREATE TABLE web_security_evidence (
+        id TEXT PRIMARY KEY,
+        finding_id TEXT NOT NULL REFERENCES web_security_findings(id) ON DELETE CASCADE
+    );
     """)
     apply(db, "0083_web_discovery_queue.sql")
     apply(db, "0084_browser_http_handoff.sql")
+    apply(db, "0085_web_passive_evidence.sql")
     db.execute("INSERT INTO web_security_scans(id) VALUES('scan')")
     db.execute(
         "INSERT INTO autonomous_sessions(id,target_origin,status) "
@@ -81,6 +90,45 @@ def main() -> None:
         "browser_accepted,browser_rejected,browser_duplicates,browser_incomplete "
         "FROM web_discovery_runs"
     ).fetchone() == (1, 1, 4, 1, 2, 1, 1)
+    # Simulate passive findings and evidence stored in the same SQLite
+    # transaction as the URL receipt; triggers only count *new* rows.
+    db.execute(
+        "UPDATE web_discovery_runs SET passive_required=1,"
+        "passive_missing_count=1 WHERE scan_id='scan'"
+    )
+    db.execute(
+        "INSERT INTO web_security_findings(id,scan_id) VALUES('f1','scan')"
+    )
+    db.execute(
+        "INSERT INTO web_security_evidence(id,finding_id) VALUES('e1','f1')"
+    )
+    db.execute(
+        "INSERT OR IGNORE INTO web_security_findings(id,scan_id) VALUES('f1','scan')"
+    )
+    db.execute(
+        "INSERT OR IGNORE INTO web_security_evidence(id,finding_id) VALUES('e1','f1')"
+    )
+    assert db.execute(
+        "SELECT passive_required,passive_missing_count,finding_count,evidence_count "
+        "FROM web_discovery_runs WHERE scan_id='scan'"
+    ).fetchone() == (1,1,1,1)
+    # New evidence/finding rows must roll back together if any statement
+    # inside the explicit receipt transaction fails.
+    db.commit()
+    db.execute("BEGIN")
+    db.execute(
+        "INSERT INTO web_security_findings(id,scan_id) VALUES('rollback','scan')"
+    )
+    db.execute(
+        "INSERT INTO web_security_evidence(id,finding_id) VALUES('rollback_e','rollback')"
+    )
+    assert db.execute(
+        "SELECT finding_count,evidence_count FROM web_discovery_runs WHERE scan_id='scan'"
+    ).fetchone() == (2,2)
+    db.rollback()
+    assert db.execute(
+        "SELECT finding_count,evidence_count FROM web_discovery_runs WHERE scan_id='scan'"
+    ).fetchone() == (1,1)
 
     def reject(statement: str) -> None:
         try:
@@ -106,6 +154,14 @@ def main() -> None:
         UPDATE web_discovery_runs SET browser_incomplete=3
         WHERE scan_id='scan'
     """)
+    reject("""
+        UPDATE web_discovery_runs SET passive_required=3
+        WHERE scan_id='scan'
+    """)
+    reject("""
+        UPDATE web_discovery_runs SET passive_checked_count=-1
+        WHERE scan_id='scan'
+    """)
     db.execute("DELETE FROM web_security_scans WHERE id='scan'")
     assert db.execute(
         "SELECT COUNT(*) FROM web_discovery_browser_sources"
@@ -113,6 +169,7 @@ def main() -> None:
     assert db.execute(
         "SELECT COUNT(*) FROM web_discovery_items"
     ).fetchone() == (0,)
+    apply(db, "0085_web_passive_evidence.down.sql")
     apply(db, "0084_browser_http_handoff.down.sql")
     apply(db, "0083_web_discovery_queue.down.sql")
     for table in [
@@ -125,7 +182,7 @@ def main() -> None:
             (table,),
         ).fetchone() == (0,)
     db.close()
-    print("PASS: shipped v83/v84 SQLite queue, handoff, triggers, FK and rollback")
+    print("PASS: shipped v83/v84/v85 SQLite queue, handoff, passive findings/evidence, FK and rollback")
 
 
 if __name__ == "__main__":

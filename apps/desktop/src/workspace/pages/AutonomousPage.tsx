@@ -516,6 +516,9 @@ export function AutonomousPage() {
                     {" "}· Queued: {handoffProgress.queued}
                     {" "}· Leased: {handoffProgress.leased}
                     {" "}· Failed: {handoffProgress.failed}
+                    {" "}· Passive checks: {handoffProgress.passive_checked}
+                    {" "}· Findings: {handoffProgress.findings}
+                    {" "}· Evidence: {handoffProgress.evidence}
                   </p>
                 )}
                 <p>
