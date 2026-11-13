@@ -6,6 +6,7 @@ pub use access_policy::{
 };
 mod active;
 mod discover;
+pub use discover::extract_links_for_queue;
 mod evidence;
 mod javascript;
 mod operator;

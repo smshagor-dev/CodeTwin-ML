@@ -876,6 +876,21 @@ export const workspaceApi = {
   startWebSecurityScan(request: WebScanStartRequest) {
     return invoke<WebScanRecord>("start_web_security_scan", { request });
   },
+  startResumableWebDiscovery(request: WebScanStartRequest) {
+    return invoke<WebScanRecord>("start_resumable_web_discovery", { request });
+  },
+  getResumableWebDiscovery(scanId: string) {
+    return invoke<import("./types").WebDiscoveryStatus | null>("get_resumable_web_discovery", { scanId });
+  },
+  pauseResumableWebDiscovery(scanId: string) {
+    return invoke<import("./types").WebDiscoveryStatus>("pause_resumable_web_discovery", { scanId });
+  },
+  resumeResumableWebDiscovery(scanId: string, reauthorized: boolean) {
+    return invoke<import("./types").WebDiscoveryStatus>("resume_resumable_web_discovery", { scanId, reauthorized });
+  },
+  cancelResumableWebDiscovery(scanId: string) {
+    return invoke<import("./types").WebDiscoveryStatus>("cancel_resumable_web_discovery", { scanId });
+  },
   cancelWebSecurityScan(scanId: string) {
     return invoke<boolean>("cancel_web_security_scan", { scanId });
   },

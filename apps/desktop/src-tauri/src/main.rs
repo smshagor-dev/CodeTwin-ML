@@ -23,6 +23,7 @@ mod soc_commands;
 mod supply_chain_commands;
 mod web_policy_commands;
 mod web_security_commands;
+mod web_discovery_commands;
 mod workflow_commands;
 mod workspace_commands;
 
@@ -1281,6 +1282,11 @@ fn main() {
             codetwin_core::deep_scan_queue::ScanQueue::new(&database)
                 .recover_interrupted()
                 .map_err(std::io::Error::other)?;
+            // Previously leased HTTP GETs remain queued; restart never replays
+            // them without a new, explicit operator authorization.
+            codetwin_core::web_discovery_queue::WebDiscoveryQueue::new(&database)
+                .recover_interrupted()
+                .map_err(std::io::Error::other)?;
             let repair_backup_root = app_data_dir.join("repair-backups");
             RepairApplicationService::new(&database)
                 .recover_interrupted_applications(&repair_backup_root)
@@ -1612,6 +1618,11 @@ fn main() {
             rollback_security_fix,
             run_security_fix_validation,
             start_web_security_scan,
+            web_discovery_commands::start_resumable_web_discovery,
+            web_discovery_commands::get_resumable_web_discovery,
+            web_discovery_commands::pause_resumable_web_discovery,
+            web_discovery_commands::resume_resumable_web_discovery,
+            web_discovery_commands::cancel_resumable_web_discovery,
             get_web_security_coverage,
             cancel_web_security_scan,
             get_web_security_scan,

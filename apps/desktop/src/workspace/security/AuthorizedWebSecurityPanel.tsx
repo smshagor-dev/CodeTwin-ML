@@ -9,6 +9,7 @@ import type {
   WebFindingRecord,
   WebScanRecord,
   WebScanCoverageRecord,
+  WebDiscoveryStatus,
   WebSourceEndpointLinkRecord,
   WebScanStartRequest,
 } from "../types";
@@ -32,6 +33,8 @@ export function AuthorizedWebSecurityPanel() {
   const [selectedScanId, setSelectedScanId] = useState<string | null>(null);
   const [scan, setScan] = useState<WebScanRecord | null>(null);
   const [coverage, setCoverage] = useState<WebScanCoverageRecord | null>(null);
+  const [discovery, setDiscovery] = useState<WebDiscoveryStatus | null>(null);
+  const [resumeAuthorized, setResumeAuthorized] = useState(false);
   const [endpoints, setEndpoints] = useState<WebEndpointRecord[]>([]);
   const [sourceLinks, setSourceLinks] = useState<WebSourceEndpointLinkRecord[]>([]);
   const [findings, setFindings] = useState<WebFindingRecord[]>([]);
@@ -60,9 +63,10 @@ export function AuthorizedWebSecurityPanel() {
   }, []);
 
   const refreshSelected = useCallback(async (scanId: string) => {
-    const [nextScan, nextCoverage, nextEndpoints, nextSourceLinks, nextFindings] = await Promise.all([
+    const [nextScan, nextCoverage, nextDiscovery, nextEndpoints, nextSourceLinks, nextFindings] = await Promise.all([
       workspaceApi.getWebSecurityScan(scanId),
       workspaceApi.getWebSecurityCoverage(scanId),
+      workspaceApi.getResumableWebDiscovery(scanId),
       workspaceApi.listWebSecurityEndpoints(scanId, 500),
       workspaceApi.listWebSourceEndpointLinks(scanId, 500),
       workspaceApi.listWebSecurityFindings(scanId, {
@@ -75,6 +79,7 @@ export function AuthorizedWebSecurityPanel() {
     ]);
     setScan(nextScan);
     setCoverage(nextCoverage);
+    setDiscovery(nextDiscovery);
     setEndpoints(nextEndpoints);
     setSourceLinks(nextSourceLinks);
     setFindings(nextFindings);
@@ -96,6 +101,7 @@ export function AuthorizedWebSecurityPanel() {
     if (!selectedScanId) {
       setScan(null);
       setCoverage(null);
+      setDiscovery(null);
       setEndpoints([]);
       setSourceLinks([]);
       setFindings([]);
@@ -184,9 +190,13 @@ export function AuthorizedWebSecurityPanel() {
   async function cancel() {
     if (!scan) return;
     try {
-      const cancelled = await workspaceApi.cancelWebSecurityScan(scan.id);
-      if (!cancelled) {
-        setToast({ tone: "info", message: "The scan is no longer running." });
+      if (discovery) {
+        await workspaceApi.cancelResumableWebDiscovery(scan.id);
+      } else {
+        const cancelled = await workspaceApi.cancelWebSecurityScan(scan.id);
+        if (!cancelled) {
+          setToast({ tone: "info", message: "The scan is no longer running." });
+        }
       }
       await refreshSelected(scan.id);
       await refreshHistory();
@@ -195,6 +205,41 @@ export function AuthorizedWebSecurityPanel() {
     }
   }
 
+  async function startDiscovery(request: WebScanStartRequest) {
+    setStarting(true);
+    try {
+      const started = await workspaceApi.startResumableWebDiscovery(request);
+      setComposerOpen(false);
+      setSelectedScanId(started.id);
+      setScan(started);
+      await refreshHistory();
+      setToast({ tone: "success", message: "Resumable anonymous HTTP discovery started. Active testing is not included." });
+    } catch (error) {
+      setToast({ tone: "error", message: "Could not start discovery: " + String(error) });
+      throw error;
+    } finally {
+      setStarting(false);
+    }
+  }
+  async function pauseDiscovery() {
+    if (!scan) return;
+    try {
+      setDiscovery(await workspaceApi.pauseResumableWebDiscovery(scan.id));
+      await refreshSelected(scan.id);
+    } catch (error) {
+      setToast({ tone: "error", message: "Pause failed: " + String(error) });
+    }
+  }
+  async function resumeDiscovery() {
+    if (!scan || !resumeAuthorized) return;
+    try {
+      setDiscovery(await workspaceApi.resumeResumableWebDiscovery(scan.id, true));
+      setResumeAuthorized(false);
+      await refreshSelected(scan.id);
+    } catch (error) {
+      setToast({ tone: "error", message: "Resume failed: " + String(error) });
+    }
+  }
   async function updateFindingStatus(status: WebFindingRecord["status"]) {
     if (!selectedFinding) return;
     try {
@@ -285,6 +330,36 @@ export function AuthorizedWebSecurityPanel() {
               </>
             )}
           </Panel>
+
+          {discovery && (
+            <Panel title="Resumable anonymous HTTP discovery">
+              <strong>{discovery.status}</strong>
+              <p>
+                {discovery.completed} completed · {discovery.queued} queued · {discovery.leased} leased ·
+                {" "}{discovery.failed} failed · {discovery.skipped} skipped
+              </p>
+              <p>{discovery.requests_observed} acknowledged outcomes · {discovery.omitted_links} omitted links · {discovery.truncated} truncated responses</p>
+              {discovery.message && <p role="status">{discovery.message}</p>}
+              <small>Target-origin GET-only queue; resumed runs may repeat an interrupted GET. No active probes, authenticated sessions or Chromium in this mode.</small>
+              <div className="ws-button-row">
+                {discovery.status === "running" && (
+                  <button className="ws-button ws-button-secondary" onClick={() => void pauseDiscovery()}>Pause discovery</button>
+                )}
+                {discovery.status === "paused" && (
+                  <>
+                    <label className="ws-check-field">
+                      <input type="checkbox" checked={resumeAuthorized}
+                        onChange={event => setResumeAuthorized(event.target.checked)}/>
+                      <span>I confirm renewed authorization to resume scoped GET requests.</span>
+                    </label>
+                    <button className="ws-button ws-button-primary" disabled={!resumeAuthorized}
+                      onClick={() => void resumeDiscovery()}>Resume discovery</button>
+                    <button className="ws-button ws-button-secondary" onClick={() => void cancel()}>Cancel discovery</button>
+                  </>
+                )}
+              </div>
+            </Panel>
+          )}
 
           {objectPolicyOutcome && <Panel title="Object policy outcome"><strong>{objectPolicyOutcome.status.replace(/([a-z])([A-Z])/g, "$1 $2")}</strong><p>{objectPolicyOutcome.reason}</p><small>Classification depends on the supplied application policy. Rechecks require fresh sessions and expected protected content.</small></Panel>}
 
@@ -481,6 +556,7 @@ export function AuthorizedWebSecurityPanel() {
         busy={starting}
         onClose={() => setComposerOpen(false)}
         onStart={start}
+        onStartDiscovery={startDiscovery}
       />
 
       <Modal
