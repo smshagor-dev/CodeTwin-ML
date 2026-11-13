@@ -1479,7 +1479,7 @@ impl<'a> AuthorizedWebSecurityStore<'a> {
                 report.push_str(&format!(
                     "- **{} {}** → `{}`{} — {} match, {:.0}% confidence",
                     link.source_method,
-                    link.source_path_template,
+                    web_report_redaction::redact_location(&link.source_path_template),
                     link.source_relative_path,
                     link.source_handler_name
                         .as_ref()
