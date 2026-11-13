@@ -14,6 +14,7 @@ use url::Url;
 const LEASE_MS: i64 = 60_000;
 const MAX_RETRIES: i64 = 2;
 const MAX_CHILD_LINKS: usize = 2048;
+const MAX_QUEUED_URL_BYTES: usize = 16_384;
 
 fn now_ms() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH)
@@ -185,6 +186,9 @@ impl<'a> WebDiscoveryQueue<'a> {
     /// credentials, fragments or arbitrary protocols. The live requester
     /// revalidates *all* host, path and DNS pinning scope constraints.
     fn checked_url(target: &Url, raw: &str) -> Result<String, String> {
+        if raw.len() > MAX_QUEUED_URL_BYTES {
+            return Err("individual URL exceeds the safe storage/IPC size limit".into());
+        }
         let mut url = Url::parse(raw).map_err(err)?;
         if !matches!(url.scheme(), "http" | "https")
             || url.origin() != target.origin()
@@ -198,7 +202,11 @@ impl<'a> WebDiscoveryQueue<'a> {
             return Err("sensitive query parameters cannot be persisted in a URL queue".into());
         }
         url.set_fragment(None);
-        Ok(url.to_string())
+        let normalized = url.to_string();
+        if normalized.len() > MAX_QUEUED_URL_BYTES {
+            return Err("canonical URL exceeds safe storage size limit".into());
+        }
+        Ok(normalized)
     }
 
     pub fn start(&self, scan_id: &str) -> Result<WebDiscoveryStatus, String> {
@@ -1050,6 +1058,10 @@ mod tests {
                 "cursor should be refused: {cursor}");
         }
         assert!(queue.inventory_page(&id,None,Some(0)).is_err());
+        let massive=format!("http://127.0.0.1:8057/{}", "a".repeat(17_000));
+        assert!(WebDiscoveryQueue::checked_url(
+            &Url::parse("http://127.0.0.1:8057/").unwrap(),&massive
+        ).is_err());
         assert_eq!(queue.inventory_page(&id,None,Some(20)).unwrap().items.len(),1);
         assert_eq!(queue.inventory_page(&id,Some("1:0"),Some(20)).unwrap().items.len(),1);
         for raw in [
