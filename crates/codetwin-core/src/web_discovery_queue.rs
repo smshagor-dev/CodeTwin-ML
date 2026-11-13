@@ -27,6 +27,21 @@ fn now_ms() -> i64 {
 fn err(e: impl std::fmt::Display) -> String { e.to_string() }
 fn count(x: i64) -> u64 { u64::try_from(x).unwrap_or(0) }
 
+/// Only a display/analysis reference, never a replay target. The authorized
+/// GET worker keeps the exact queued URL in the private queue while reports,
+/// findings and evidence omit query values (including unexpected secret names).
+pub fn passive_report_url(raw: &str) -> Result<String, String> {
+    let mut url=Url::parse(raw).map_err(err)?;
+    if !matches!(url.scheme(),"http"|"https") {
+        return Err("passive report URL must be HTTP(S)".into());
+    }
+    url.set_query(None);
+    url.set_fragment(None);
+    url.set_username("").map_err(err)?;
+    url.set_password(None).map_err(err)?;
+    Ok(url.to_string())
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct WebDiscoveryStatus {
     pub scan_id: String,
@@ -565,6 +580,7 @@ impl<'a> WebDiscoveryQueue<'a> {
         passive: Option<WebDiscoveryPassiveEvidence>,
     ) -> Result<(), String> {
         if let Some(payload)=passive.as_ref() {
+            let safe_report_url=passive_report_url(&lease.url)?;
             if receipt.failure.is_some()
                 || receipt.status_code.is_none()
                 || payload.endpoint.method != "GET"
@@ -572,7 +588,8 @@ impl<'a> WebDiscoveryQueue<'a> {
                 || payload.endpoint.status_code != receipt.status_code
                 || payload.endpoint.depth != lease.depth
                 || payload.findings.iter().any(|entry| entry.finding.method != "GET"
-                    || entry.finding.endpoint_url != lease.url)
+                    || entry.finding.endpoint_url != safe_report_url
+                    || entry.finding.target != safe_report_url)
             {
                 return Err("passive payload does not correspond to the leased GET response".into());
             }
