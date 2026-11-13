@@ -271,7 +271,9 @@ export function AuthorizedWebSecurityPanel() {
     try {
       const path = await chooseWebSecurityReportPath(format);
       if (!path) return;
-      const saved = await workspaceApi.exportWebSecurityReport(scan.id, format, path);
+      const saved = format === "jsonl"
+        ? await workspaceApi.exportFullWebSecurityJsonl(scan.id, path)
+        : await workspaceApi.exportWebSecurityReport(scan.id, format, path);
       setToast({ tone: "success", message: "Security report exported to " + saved });
     } catch (error) {
       setToast({ tone: "error", message: "Could not export report: " + String(error) });
