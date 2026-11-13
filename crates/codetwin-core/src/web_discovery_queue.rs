@@ -509,7 +509,7 @@ impl<'a> WebDiscoveryQueue<'a> {
                  -- Fast first-attempt path skips all deferred retry rows.
                  (SELECT i.id FROM web_discovery_items i
                   WHERE i.scan_id=?1 AND i.status='queued'
-                    AND i.next_attempt_ms=0
+                    AND i.next_attempt_ms<=0
                   ORDER BY i.depth,i.id LIMIT 1)
              )
                AND status='queued' AND next_attempt_ms<=?4
