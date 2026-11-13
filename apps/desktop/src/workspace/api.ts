@@ -882,6 +882,9 @@ export const workspaceApi = {
   getResumableWebDiscovery(scanId: string) {
     return invoke<import("./types").WebDiscoveryStatus | null>("get_resumable_web_discovery", { scanId });
   },
+  listResumableWebInventory(scanId: string, cursor: string | null, limit = 100) {
+    return invoke<import("./types").WebInventoryPage>("list_resumable_web_inventory", { scanId, cursor, limit });
+  },
   pauseResumableWebDiscovery(scanId: string) {
     return invoke<import("./types").WebDiscoveryStatus>("pause_resumable_web_discovery", { scanId });
   },

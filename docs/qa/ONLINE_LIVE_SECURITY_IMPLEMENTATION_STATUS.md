@@ -91,3 +91,20 @@ Follow-up priorities: trustworthy passive-finding persistence inside queued HTTP
 - `scripts/check_web_discovery_migrations.py`, already wired into CI on PR #403, now checks real migration **v85** triggers, distinct counts, rollback and downgrade as well as v83/v84.
 
 Known limitations remain: no actual Cargo/build/Windows validation in this environment; browser and active vulnerability testing have not been unified into an unlimited engine; the original bounded scope and per-run budgets remain. This implementation does not claim 100% completeness for unknown URLs.
+
+---
+
+## Milestone 5 — Database-backed URL inventory pagination (stacked draft)
+
+This milestone adds an **unbounded persisted URL inventory with bounded per-page reads**, distinct from the request budget and crawler discovery limits. The desktop no longer needs to pretend that a 500-row endpoint list represents every discovered URL.
+
+Implemented:
+- New SQLite v86 `idx_web_discovery_inventory_page(scan_id,id)` index, reversible down migration and registered schema version.
+- Core `WebDiscoveryQueue::inventory_page(scan_id,cursor,limit)`: **keyset ID > last_id**, frozen upper row-ID watermark, ordered bounded `LIMIT page_size+1` (page max 250 rows). No `OFFSET`, no loading all queued URLs. A new first page can include URLs inserted after an earlier snapshot.
+- Rows include depth, lease/completion status, attempts, HTTP status, response bytes, truncation and anonymous Chromium provenance. Query values and common object identifiers are redacted before the renderer sees an URL; the private SQLite worker still holds exact scoped URLs.
+- Dedicated Tauri read-only `list_resumable_web_inventory` IPC, typed React API, responsive paged Workspace Web Security UI, next/previous/reset/refresh and **indexed jump-to-row-ID** controls, and progress measured **only over currently known inventory**. The full website or undiscovered routes are not claimed covered.
+- Rust regression cases authored for malformed/stale cursors, cross-scan isolation, browser source provenance, 500+ queued rows with bound 250, and snapshot behavior during late URL insertion. `scripts/check_web_discovery_migrations.py` now exercises **shipped v83-v86 SQL**, keyset query plan/index, growing 20,003 URL inventory and downgrade.
+
+**What does not change:** Browser seed cap (500), per-HTTP-response link cap (2048), configured request/depth budgets, explicit scan authorization, pause/resume gating, and CPU/network throughput limits. New URLs are limited to 16 KiB **per URL** to prevent oversized individual rows; this is not a global URL-count cap. The UI can page arbitrarily many stored rows, but this milestone does NOT make arbitrary websites instantly scannable or guarantee ingestion of millions of unique URLs. Existing `list_web_security_endpoints` still has its original 500-row view for the older scan mode; this new table reads the separate persistent queue directly.
+
+Acceptance requires real Cargo/TypeScript/Windows tests. Earlier stacked PRs #400, #402, #403 and #404 are not yet validated or merged.

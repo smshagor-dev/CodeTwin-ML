@@ -123,3 +123,31 @@ npm run build
 ```
 
 No source-level or Windows E2E test is marked passed before it actually runs. Review remains blocked on PR #400/#402/#403 validation.
+
+---
+
+## Milestone 5 validation record (2026-11-13)
+
+| Verification | Result | Evidence and limitations |
+|---|---|---|
+| Local SQLite synthetic inventory | **PASS (equivalent schema)** | SQLite 3.46.1, 20,000 unique rows, 80 pages of 250, row watermark preserved when a URL was inserted mid-walk; `EXPLAIN QUERY PLAN` selected `idx_web_discovery_inventory_page`; simulated in-memory DB, not CodeTwin production worker |
+| Shipped SQL v83-v86 checks | **Authored, NOT EXECUTED** | `python scripts/check_web_discovery_migrations.py`; CI Python job now includes v86 index, 20k rows, watermark and down migration |
+| Rust backend pagination tests | **Authored, NOT EXECUTED** | `cargo test -p codetwin-core inventory_ -- --nocapture` |
+| Desktop typed API / table | **Source added, NOT BUILT** | Tauri `list_resumable_web_inventory`, typed `WebInventoryPage`, `WebDiscoveryInventory` component |
+| Hardware/Windows Chromium E2E | **NOT EXECUTED** | No Windows desktop or Rust toolchain available |
+| Real 200k/2m website run | **NOT EXECUTED** | Synthetic stored inventory is not a measured network crawl |
+
+Follow-up integration commands:
+
+```sh
+python scripts/check_web_discovery_migrations.py
+cargo fmt --all -- --check
+cargo test -p codetwin-core inventory_ -- --nocapture
+cargo clippy -p codetwin-core -p codetwin-desktop --all-targets -- -D warnings
+cargo check -p codetwin-desktop --locked
+npm run typecheck
+npm run test
+npm run build
+```
+
+Do not merge this stacked draft or label it release ready until builds, regressions and physical testing are complete.

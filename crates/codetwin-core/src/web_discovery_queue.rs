@@ -14,6 +14,7 @@ use url::Url;
 const LEASE_MS: i64 = 60_000;
 const MAX_RETRIES: i64 = 2;
 const MAX_CHILD_LINKS: usize = 2048;
+const MAX_QUEUED_URL_BYTES: usize = 16_384;
 
 fn now_ms() -> i64 {
     SystemTime::now().duration_since(UNIX_EPOCH)
@@ -67,6 +68,70 @@ impl WebDiscoveryStatus {
             && (!self.passive_required || (self.passive_missing == 0
                 && self.passive_checked == self.completed))
     }
+}
+
+/// A single redacted UI row; the exact request URL remains in the
+/// privileged SQLite worker queue and is never returned through this API.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WebInventoryItem {
+    pub id: i64,
+    pub display_url: String,
+    pub depth: usize,
+    pub status: String,
+    pub attempts: u64,
+    pub response_status: Option<u16>,
+    pub response_bytes: u64,
+    pub truncated: bool,
+    pub browser_observed: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WebInventoryPage {
+    pub scan_id: String,
+    pub items: Vec<WebInventoryItem>,
+    pub next_cursor: Option<String>,
+    pub snapshot_max_id: i64,
+    pub limit: usize,
+    /// Observed stored URL count at query time, not a promise that the
+    /// target website has no undiscovered URLs or pages.
+    pub observed_stored_rows: u64,
+    pub omitted_links: u64,
+}
+
+/// A deliberately non-replayable UI representation: all query values are
+/// removed and common dynamic identifiers are masked. The original queued
+/// URL is used only inside the authorized Rust HTTP worker.
+fn inventory_display_url(raw: &str) -> String {
+    let Ok(mut url) = Url::parse(raw) else { return "[invalid queued URL]".into(); };
+    let had_query = url.query().is_some();
+    // Defense in depth for legacy/manually imported database rows: even
+    // if ingestion guards were bypassed, never expose URL authority secrets.
+    let _ = url.set_username("");
+    let _ = url.set_password(None);
+    url.set_query(None);
+    url.set_fragment(None);
+    let mut previous = String::new();
+    let mut segments=Vec::new();
+    for segment in url.path().split('/') {
+        let lower=segment.to_ascii_lowercase();
+        let is_identifier = segment.parse::<u64>().is_ok()
+            || segment.len() > 64
+            || segment.contains('@') || lower.contains("%40")
+            || (segment.len() >= 20
+                && segment.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-'))
+            || [
+                "user","users","profile","profiles","account","accounts",
+                "customer","customers","client","clients","transaction","transactions",
+                "order","orders","invoice","invoices","session","sessions",
+                "token","tokens","key","keys","secret","secrets","patient","patients",
+            ].contains(&previous.as_str());
+        segments.push(if is_identifier { ":id".to_string() } else { segment.into() });
+        previous = lower;
+    }
+    url.set_path(&segments.join("/"));
+    let mut display = url.to_string();
+    if had_query { display.push_str("?[query redacted]"); }
+    display
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -125,6 +190,9 @@ impl<'a> WebDiscoveryQueue<'a> {
     /// credentials, fragments or arbitrary protocols. The live requester
     /// revalidates *all* host, path and DNS pinning scope constraints.
     fn checked_url(target: &Url, raw: &str) -> Result<String, String> {
+        if raw.len() > MAX_QUEUED_URL_BYTES {
+            return Err("individual URL exceeds the safe storage/IPC size limit".into());
+        }
         let mut url = Url::parse(raw).map_err(err)?;
         if !matches!(url.scheme(), "http" | "https")
             || url.origin() != target.origin()
@@ -138,7 +206,11 @@ impl<'a> WebDiscoveryQueue<'a> {
             return Err("sensitive query parameters cannot be persisted in a URL queue".into());
         }
         url.set_fragment(None);
-        Ok(url.to_string())
+        let normalized = url.to_string();
+        if normalized.len() > MAX_QUEUED_URL_BYTES {
+            return Err("canonical URL exceeds safe storage size limit".into());
+        }
+        Ok(normalized)
     }
 
     pub fn start(&self, scan_id: &str) -> Result<WebDiscoveryStatus, String> {
@@ -188,6 +260,97 @@ impl<'a> WebDiscoveryQueue<'a> {
                 evidence:count(row.get(22)?),
             }),
         ).optional().map_err(err)?.ok_or_else(|| "discovery run not found".into())
+    }
+
+    /// Read one bounded, ordered slice of a scan's full SQLite inventory.
+    /// No OFFSET scan, no global URL count materialization and no in-memory
+    /// all-URLs list. Cursor freezes the upper row-id watermark on page one:
+    /// newly discovered URLs appear after starting a fresh inventory view.
+    /// Row statuses remain live and may change while scanning.
+    pub fn inventory_page(
+        &self,
+        scan_id: &str,
+        cursor: Option<&str>,
+        requested_limit: Option<usize>,
+    ) -> Result<WebInventoryPage, String> {
+        // Keep the memory and IPC budget bounded *per page*, never impose a
+        // limit on the number of URLs that can exist in the database.
+        let limit = requested_limit.unwrap_or(100);
+        if limit == 0 { return Err("inventory page size must be greater than zero".into()); }
+        let limit = limit.min(250);
+        let status = self.get(scan_id)?;
+        let (snapshot_max_id,after_id)=if let Some(cursor)=cursor {
+            if cursor.is_empty() || cursor.len() > 48 {
+                return Err("invalid inventory cursor".into());
+            }
+            let (watermark,last) = cursor.split_once(':')
+                .ok_or_else(|| "invalid inventory cursor".to_string())?;
+            let watermark = watermark.parse::<i64>()
+                .map_err(|_| "invalid inventory cursor")?;
+            let last = last.parse::<i64>()
+                .map_err(|_| "invalid inventory cursor")?;
+            if watermark <= 0 || last < 0 || last > watermark {
+                return Err("invalid inventory cursor".into());
+            }
+            (watermark,last)
+        } else {
+            let latest = self.db.connection().query_row(
+                "SELECT COALESCE(MAX(id),0) FROM web_discovery_items WHERE scan_id=?1",
+                [scan_id],|row|row.get(0)
+            ).map_err(err)?;
+            (latest,0i64)
+        };
+        // Validate a potentially user-manipulated cursor against this scan;
+        // only visible rows owned by this scan can ever be returned.
+        let latest_for_scan: i64 = self.db.connection().query_row(
+            "SELECT COALESCE(MAX(id),0) FROM web_discovery_items WHERE scan_id=?1",
+            [scan_id],|row|row.get(0)
+        ).map_err(err)?;
+        if snapshot_max_id > latest_for_scan {
+            return Err("inventory cursor watermark is not valid for this scan".into());
+        }
+
+        let mut stmt=self.db.connection().prepare(
+            "SELECT i.id,i.url,i.depth,i.status,i.attempts,
+                    i.response_status,i.response_bytes,i.truncated,
+                    (b.browser_session_id IS NOT NULL)
+             FROM web_discovery_items i
+             LEFT JOIN web_discovery_browser_sources b
+               ON b.scan_id=i.scan_id AND b.url=i.url
+             WHERE i.scan_id=?1 AND i.id>?2 AND i.id<=?3
+             ORDER BY i.id LIMIT ?4"
+        ).map_err(err)?;
+        let rows=stmt.query_map(
+            params![scan_id,after_id,snapshot_max_id,
+                i64::try_from(limit+1).unwrap_or(251)],
+            |row| {
+                let url: String=row.get(1)?;
+                let response: Option<i64>=row.get(5)?;
+                Ok(WebInventoryItem {
+                    id:row.get(0)?,
+                    display_url:inventory_display_url(&url),
+                    depth:usize::try_from(row.get::<_,i64>(2)?).unwrap_or(0),
+                    status:row.get(3)?,
+                    attempts:count(row.get(4)?),
+                    response_status:response.and_then(|x|u16::try_from(x).ok()),
+                    response_bytes:count(row.get(6)?),
+                    truncated:row.get::<_,i64>(7)? != 0,
+                    browser_observed:row.get::<_,i64>(8)? != 0,
+                })
+            }
+        ).map_err(err)?;
+        let mut items=rows.collect::<Result<Vec<_>,_>>().map_err(err)?;
+        let more=items.len()>limit;
+        items.truncate(limit);
+        let next_cursor=if more {
+            items.last().map(|last|format!("{snapshot_max_id}:{}",last.id))
+        } else { None };
+        Ok(WebInventoryPage {
+            scan_id:scan_id.into(),items,next_cursor,snapshot_max_id,limit,
+            observed_stored_rows:status.queued+status.leased+status.completed
+                +status.failed+status.skipped,
+            omitted_links:status.omitted_links,
+        })
     }
 
     /// Attach a Rust-observed anonymous browser GET inventory to an existing
@@ -830,6 +993,114 @@ mod tests {
         assert_eq!(q.get(&id).unwrap().known_urls(),20_001);
         // No fabricated completion or full website vulnerability claim.
         assert!(!q.get(&id).unwrap().coverage_complete());
+    }
+
+    #[test]
+    fn inventory_keyset_pages_are_bounded_redacted_and_cross_scan_isolated() {
+        let db=Database::open_in_memory().unwrap();
+        let first=scan(&db);
+        let other=scan(&db);
+        let queue=WebDiscoveryQueue::new(&db);
+        queue.start(&first).unwrap();
+        queue.start(&other).unwrap();
+        let origin="http://127.0.0.1:8057";
+        for i in 0..511 {
+            db.connection().execute(
+                "INSERT INTO web_discovery_items(scan_id,url,depth)
+                 VALUES(?1,?2,1)",
+                params![first,format!("{origin}/items/{i}?private_token_value=abc123")],
+            ).unwrap();
+        }
+        let mut page=queue.inventory_page(&first,None,Some(10_000)).unwrap();
+        assert_eq!(page.items.len(),250,"page size is bounded, not total inventory");
+        assert_eq!(page.observed_stored_rows,512);
+        assert!(!page.items.iter().any(|i|i.display_url.contains("abc123")));
+        assert!(page.items.iter().any(|i|i.display_url.contains("query redacted")));
+        assert!(page.items.iter().any(|i|i.display_url.contains(":id")));
+        assert!(page.next_cursor.is_some());
+        let snapshot=page.snapshot_max_id;
+        let mut visited=std::collections::BTreeSet::new();
+        let mut all_rows=0;
+        loop {
+            assert!(page.items.len()<=250);
+            for item in &page.items {
+                assert!(visited.insert(item.id),"duplicate inventory cursor row");
+                all_rows+=1;
+                assert!(!item.display_url.contains("abc123"));
+            }
+            let Some(cursor)=page.next_cursor else { break; };
+            // Insert a new in-scope URL while the client is paginating.
+            // The original snapshot remains frozen at its initial watermark.
+            if all_rows==250 {
+                db.connection().execute(
+                    "INSERT INTO web_discovery_items(scan_id,url,depth)
+                     VALUES(?1,?2,1)",
+                    params![first,format!("{origin}/late-arrival")],
+                ).unwrap();
+            }
+            page=queue.inventory_page(&first,Some(&cursor),Some(250)).unwrap();
+            assert_eq!(page.snapshot_max_id,snapshot);
+        }
+        assert_eq!(all_rows,512);
+        let fresh=queue.inventory_page(&first,None,Some(250)).unwrap();
+        assert!(fresh.snapshot_max_id>snapshot);
+        assert_eq!(fresh.observed_stored_rows,513);
+        let foreign=queue.inventory_page(&other,None,Some(250)).unwrap();
+        assert_eq!(foreign.items.len(),1);
+        assert_eq!(foreign.observed_stored_rows,1);
+    }
+
+    #[test]
+    fn inventory_rejects_malformed_cursor_and_hides_sensitive_path_segments() {
+        let db=Database::open_in_memory().unwrap();
+        let id=scan(&db);
+        let queue=WebDiscoveryQueue::new(&db);
+        queue.start(&id).unwrap();
+        for cursor in ["",":","0:0","1:-1","2:1","nan:3","1:2",
+                       "999999999999999999999999:1"] {
+            assert!(queue.inventory_page(&id,Some(cursor),Some(20)).is_err(),
+                "cursor should be refused: {cursor}");
+        }
+        assert!(queue.inventory_page(&id,None,Some(0)).is_err());
+        let massive=format!("http://127.0.0.1:8057/{}", "a".repeat(17_000));
+        assert!(WebDiscoveryQueue::checked_url(
+            &Url::parse("http://127.0.0.1:8057/").unwrap(),&massive
+        ).is_err());
+        assert_eq!(queue.inventory_page(&id,None,Some(20)).unwrap().items.len(),1);
+        assert_eq!(queue.inventory_page(&id,Some("1:0"),Some(20)).unwrap().items.len(),1);
+        for raw in [
+            "https://test.local/users/alice?auth=token-value",
+            "https://test.local/accounts/12345",
+            "https://test.local/sessions/0123456789abcdef01234567",
+            "https://test.local/profile/jane%40test.local",
+        ] {
+            let safe=inventory_display_url(raw);
+            assert!(!safe.contains("alice"));
+            assert!(!safe.contains("12345"));
+            assert!(!safe.contains("token-value"));
+            assert!(!safe.contains("0123456789abcdef"));
+            assert!(!safe.contains("jane"));
+        }
+    }
+
+    #[test]
+    fn inventory_labels_browser_provenance_without_exposing_session_id() {
+        let db=Database::open_in_memory().unwrap();
+        crate::autonomous_store::AutonomousStore(&db)
+            .create("p22-inventory", "http://127.0.0.1:8057", 10).unwrap();
+        let id=scan(&db);
+        let queue=WebDiscoveryQueue::new(&db);
+        queue.start(&id).unwrap();
+        db.connection().execute(
+            "INSERT INTO web_discovery_browser_sources(
+               scan_id,url,browser_session_id,method,identity_kind)
+             VALUES (?1,'http://127.0.0.1:8057/','p22-inventory','GET','anonymous')",
+            [&id],
+        ).unwrap();
+        let page=queue.inventory_page(&id,None,Some(10)).unwrap();
+        assert_eq!(page.items.len(),1);
+        assert!(page.items[0].browser_observed);
+        assert!(!page.items[0].display_url.contains("p22-inventory"));
     }
 
     #[test]

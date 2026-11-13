@@ -540,6 +540,28 @@ export type WebDiscoveryStatus = {
   evidence: number;
 };
 
+export type WebInventoryItem = {
+  id: number;
+  display_url: string;
+  depth: number;
+  status: "queued" | "leased" | "completed" | "failed" | "skipped";
+  attempts: number;
+  response_status: number | null;
+  response_bytes: number;
+  truncated: boolean;
+  browser_observed: boolean;
+};
+
+export type WebInventoryPage = {
+  scan_id: string;
+  items: WebInventoryItem[];
+  next_cursor: string | null;
+  snapshot_max_id: number;
+  limit: number;
+  observed_stored_rows: number;
+  omitted_links: number;
+};
+
 export type WebScanCoverageRecord = {
   scan_id: string;
   execution_finished: boolean;

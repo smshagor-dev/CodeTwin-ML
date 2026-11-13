@@ -112,7 +112,7 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
-      - name: Verify shipped web discovery migrations and browser provenance
+      - name: Verify v83-v86 URL queue migrations and 20k-item keyset pagination
         run: python scripts/check_web_discovery_migrations.py
       - name: Reject tracked private-key armor
         run: python scripts/check_tracked_private_keys.py
