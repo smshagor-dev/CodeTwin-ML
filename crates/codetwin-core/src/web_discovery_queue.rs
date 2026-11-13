@@ -487,9 +487,11 @@ impl<'a> WebDiscoveryQueue<'a> {
         self.get(scan_id)
     }
 
-    /// One atomic UPDATE claims a single eligible GET. Lease owner is a
-    /// per-worker unpredictable identifier. A stale worker cannot acknowledge
-    /// results after recovery or lease takeover.
+    /// One atomic UPDATE claims a single eligible GET. Separate partial
+    /// indexes avoid scanning a large backlog of delayed retries. Due retries
+    /// take priority over fresh pages to avoid starvation; depth/id ordering
+    /// applies within the ready-first-attempt queue. Lease ownership is
+    /// rechecked on acknowledgement so stale workers cannot commit results.
     pub fn claim(&self, scan_id: &str, worker: &str) -> Result<Option<WebDiscoveryLease>, String> {
         if worker.is_empty() || worker.len() > 128 { return Err("invalid worker identifier".into()); }
         let now = now_ms();
@@ -497,13 +499,24 @@ impl<'a> WebDiscoveryQueue<'a> {
             "UPDATE web_discovery_items SET status='leased',lease_owner=?2,
                     lease_until_ms=?3,attempts=attempts+1,
                     updated_at=CURRENT_TIMESTAMP
-             WHERE id=(
-                 SELECT i.id FROM web_discovery_items i
-                 JOIN web_discovery_runs r ON r.scan_id=i.scan_id
-                 WHERE i.scan_id=?1 AND r.status='running'
-                   AND i.status='queued' AND i.next_attempt_ms<=?4
-                 ORDER BY i.depth,i.id LIMIT 1
+             WHERE id=COALESCE(
+                 -- Time-eligible retries first: no starvation under
+                 -- large or continuously growing fresh URL inventories.
+                 (SELECT i.id FROM web_discovery_items i
+                  WHERE i.scan_id=?1 AND i.status='queued'
+                    AND i.next_attempt_ms>0 AND i.next_attempt_ms<=?4
+                  ORDER BY i.next_attempt_ms,i.depth,i.id LIMIT 1),
+                 -- Fast first-attempt path skips all deferred retry rows.
+                 (SELECT i.id FROM web_discovery_items i
+                  WHERE i.scan_id=?1 AND i.status='queued'
+                    AND i.next_attempt_ms=0
+                  ORDER BY i.depth,i.id LIMIT 1)
              )
+               AND status='queued' AND next_attempt_ms<=?4
+               AND EXISTS(
+                   SELECT 1 FROM web_discovery_runs
+                   WHERE scan_id=?1 AND status='running'
+               )
              RETURNING id,scan_id,url,depth,attempts"
         ).map_err(err)?;
         stmt.query_row(params![scan_id,worker,now.saturating_add(LEASE_MS),now], |row| {
