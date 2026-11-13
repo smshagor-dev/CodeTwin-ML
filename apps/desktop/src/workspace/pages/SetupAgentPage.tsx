@@ -59,7 +59,6 @@ const DATASETS: CatalogDataset[] = [
   { id: "hf-uvid", name: "Unified Vulnerability Intelligence (UVID)", category: "Hugging Face · security", url: "https://huggingface.co/datasets/ismailtasdelen/unified-vulnerability-intelligence-dataset/resolve/main/uvid_v3.jsonl", file: "uvid-v3.jsonl", sizeMb: 20, note: "Aggregated CVE/CWE vulnerability intelligence." },
   { id: "hf-code-vuln-labeled", name: "Code Vulnerability (Labeled)", category: "Hugging Face · security", url: "https://huggingface.co/datasets/lemon42-ai/Code_Vulnerability_Labeled_Dataset/resolve/main/code_vul_dataset.csv", file: "code-vuln-labeled.csv", sizeMb: 8, note: "Labeled vulnerable / safe code samples." },
   { id: "hf-cyber-qa", name: "Cybersecurity Q&A", category: "Hugging Face · security", url: "https://huggingface.co/datasets/rezaduty/cybersecurity-qa-v2/resolve/main/cybersecurity_interview_qa_complete.jsonl", file: "cybersecurity-qa.jsonl", sizeMb: 6, note: "Cybersecurity interview-style Q&A." },
-  { id: "hf-cyber-32k", name: "Cybersecurity 32k Instruction", category: "Hugging Face · security", url: "https://huggingface.co/datasets/Vanessasml/cybersecurity_32k_instruction_input_output/resolve/main/data/train-00000-of-00001.parquet", file: "cybersecurity-32k-instruct.parquet", sizeMb: 15, note: "32k cybersecurity instruction samples (parquet)." },
   // Reference knowledge — official taxonomies & threat intel
   // Vulnerability & weakness taxonomies
   { id: "cwe", name: "MITRE CWE — Weakness Catalog", category: "Reference · taxonomy", url: "https://cwe.mitre.org/data/xml/cwec_latest.xml.zip", file: "cwec_latest.xml.zip", sizeMb: 2, note: "Every CWE weakness definition (XML)." },
@@ -71,11 +70,10 @@ const DATASETS: CatalogDataset[] = [
   // Exploits
   { id: "exploitdb", name: "Exploit-DB — Index", category: "Exploits", url: "https://gitlab.com/exploit-database/exploitdb/-/raw/main/files_exploits.csv", file: "exploitdb-files.csv", sizeMb: 6, note: "Index of public exploits (CSV)." },
   // Payloads & wordlists (SecLists)
-  { id: "seclists-sqli", name: "SecLists — SQL Injection", category: "Payloads & wordlists", url: "https://raw.githubusercontent.com/danielmiessler/SecLists/master/Fuzzing/SQLi/Generic-SQLi.txt", file: "seclists-sqli.txt", sizeMb: 1, note: "Generic SQL injection fuzzing payloads." },
-  { id: "seclists-xss", name: "SecLists — XSS", category: "Payloads & wordlists", url: "https://raw.githubusercontent.com/danielmiessler/SecLists/master/Fuzzing/XSS/XSS-Jhaddix.txt", file: "seclists-xss.txt", sizeMb: 1, note: "Cross-site scripting payloads." },
+  { id: "seclists-xss", name: "SecLists — XSS", category: "Payloads & wordlists", url: "https://raw.githubusercontent.com/danielmiessler/SecLists/master/Fuzzing/XSS/robot-friendly/XSS-RSNAKE.txt", file: "seclists-xss.txt", sizeMb: 1, note: "Cross-site scripting payloads." },
   { id: "seclists-lfi", name: "SecLists — LFI", category: "Payloads & wordlists", url: "https://raw.githubusercontent.com/danielmiessler/SecLists/master/Fuzzing/LFI/LFI-Jhaddix.txt", file: "seclists-lfi.txt", sizeMb: 1, note: "Local-file-inclusion payloads." },
   { id: "seclists-web", name: "SecLists — Web Content Discovery", category: "Payloads & wordlists", url: "https://raw.githubusercontent.com/danielmiessler/SecLists/master/Discovery/Web-Content/common.txt", file: "seclists-web-common.txt", sizeMb: 1, note: "Common web paths for content discovery." },
-  { id: "seclists-pw", name: "SecLists — Top 1000 Passwords", category: "Payloads & wordlists", url: "https://raw.githubusercontent.com/danielmiessler/SecLists/master/Passwords/Common-Credentials/10-million-password-list-top-1000.txt", file: "seclists-top1000-passwords.txt", sizeMb: 1, note: "1,000 most common passwords." },
+  { id: "seclists-pw", name: "SecLists — Top 1000 Passwords", category: "Payloads & wordlists", url: "https://raw.githubusercontent.com/danielmiessler/SecLists/master/Passwords/Common-Credentials/xato-net-10-million-passwords-1000.txt", file: "seclists-top1000-passwords.txt", sizeMb: 1, note: "1,000 most common passwords." },
 ];
 
 type Fit = { label: string; tone: "ok" | "warn" | "info" | "bad" };

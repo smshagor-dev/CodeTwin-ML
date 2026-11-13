@@ -1627,12 +1627,15 @@ fn download_agent_dataset(url: String, file: String, app: tauri::AppHandle) -> R
     {
         use std::os::windows::process::CommandExt;
         let pidfile = dir.join(format!("{file}.pid"));
+        // Download to <file>.part, rename on success, and if it is a .zip, extract
+        // it beside itself so the text inside (e.g. the CWE XML) is agent-readable.
         let ps = format!(
-            "$ErrorActionPreference='Stop'; $PID | Out-File -Encoding ascii -NoNewline '{pid}'; try {{ & curl.exe -L --fail --silent --show-error -o '{part}' '{url}'; if($LASTEXITCODE -eq 0){{ Move-Item -Force '{part}' '{dest}' }} }} finally {{ Remove-Item -Force -ErrorAction SilentlyContinue '{pid}' }}",
+            "$ErrorActionPreference='Stop'; $PID | Out-File -Encoding ascii -NoNewline '{pid}'; try {{ & curl.exe -L --fail --silent --show-error -o '{part}' '{url}'; if($LASTEXITCODE -eq 0){{ Move-Item -Force '{part}' '{dest}'; if('{dest}' -like '*.zip'){{ try {{ Expand-Archive -Force -LiteralPath '{dest}' -DestinationPath '{dir}' }} catch {{}} }} }} }} finally {{ Remove-Item -Force -ErrorAction SilentlyContinue '{pid}' }}",
             pid = pidfile.display(),
             part = part.display(),
             url = url,
-            dest = dest.display()
+            dest = dest.display(),
+            dir = dir.display()
         );
         let mut command = std::process::Command::new("powershell");
         command.args(["-NoProfile", "-NonInteractive", "-Command", &ps]);
