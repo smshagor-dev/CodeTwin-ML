@@ -62,6 +62,88 @@ fn base_url() -> String {
     format!("http://127.0.0.1:{AGENT_PORT}/v1")
 }
 
+/// Lightweight retrieval over the downloaded security datasets so the agent can
+/// draw on them. Scans each text dataset in `agent-datasets` for lines (or, for
+/// minified/long lines, fixed char windows) that match keywords from `query`, and
+/// returns a bounded, source-labelled snippet block. No embeddings — a fast,
+/// offline keyword match that stays well inside the local model's context window.
+fn dataset_context(app: &tauri::AppHandle, query: &str, max_chars: usize) -> String {
+    use std::io::Read;
+    let Ok(base) = data_dir(app) else {
+        return String::new();
+    };
+    let dir = base.join("agent-datasets");
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return String::new();
+    };
+    // Distinct lowercase keywords (len >= 4) from the query, bounded.
+    let mut kws: Vec<String> = Vec::new();
+    for w in query
+        .to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| w.len() >= 4)
+    {
+        if !kws.iter().any(|k| k == w) {
+            kws.push(w.to_string());
+            if kws.len() >= 12 {
+                break;
+            }
+        }
+    }
+    if kws.is_empty() {
+        return String::new();
+    }
+    let mut out = String::new();
+    'files: for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name.ends_with(".part") || name.ends_with(".pid") || name.ends_with(".zip") {
+            continue;
+        }
+        let Ok(f) = std::fs::File::open(entry.path()) else {
+            continue;
+        };
+        // Read at most ~4 MiB so a huge dataset can't stall the lookup.
+        let mut buf = Vec::new();
+        let _ = f.take(4_000_000).read_to_end(&mut buf);
+        let text = String::from_utf8_lossy(&buf);
+        let mut hits = 0usize;
+        for line in text.lines() {
+            // Long/minified lines (e.g. STIX JSON) are scanned in char windows.
+            let windows: Vec<String> = if line.chars().count() > 2000 {
+                line.chars()
+                    .collect::<Vec<_>>()
+                    .chunks(500)
+                    .map(|c| c.iter().collect())
+                    .collect()
+            } else {
+                vec![line.to_string()]
+            };
+            for win in windows {
+                let lw = win.to_lowercase();
+                if kws.iter().any(|k| lw.contains(k)) {
+                    let snippet: String = win.trim().chars().take(300).collect();
+                    if snippet.is_empty() {
+                        continue;
+                    }
+                    let row = format!("[{name}] {snippet}\n");
+                    if out.len() + row.len() > max_chars {
+                        break 'files;
+                    }
+                    out.push_str(&row);
+                    hits += 1;
+                    if hits >= 6 {
+                        break;
+                    }
+                }
+            }
+            if hits >= 6 {
+                break;
+            }
+        }
+    }
+    out
+}
+
 /// Current runtime/connection state for the Setup Agent UI.
 #[derive(Serialize)]
 pub struct AgentStatus {
@@ -398,13 +480,21 @@ pub fn agent_review_file(
         });
     }
 
-    let system = "You are a security code reviewer. Think about what the code does, \
+    let mut system = "You are a security code reviewer. Think about what the code does, \
         then report real security vulnerabilities only (injection, unsafe deserialization, \
         path traversal, hardcoded secrets, missing authz, unsafe eval, SSRF, weak crypto). \
         Do not invent issues. After your reasoning, output a section that starts with the \
         line FINDINGS: and then ONE issue per line in exactly this pipe format:\n\
         <line_number> | <high|medium|low> | <CWE-id or -> | <short title> | <concrete fix>\n\
-        If there are no real vulnerabilities, write FINDINGS: then a single line: NONE";
+        If there are no real vulnerabilities, write FINDINGS: then a single line: NONE"
+        .to_string();
+    // Ground the review in the operator's downloaded security datasets, if any.
+    let sample: String = source.chars().take(1500).collect();
+    let refs = dataset_context(&app, &sample, 700);
+    if !refs.is_empty() {
+        system.push_str("\n\nReference notes from the installed security datasets (may be partial — use only if relevant):\n");
+        system.push_str(&refs);
+    }
 
     // Review the WHOLE file in context-sized windows, so no file is skipped or
     // rejected for being too large; findings from every window are aggregated.
@@ -446,7 +536,7 @@ pub fn agent_review_file(
         let user = format!("File: {relative_path}{header}\n\n{numbered}");
         let request = ChatRequest {
             model: provider.model.clone(),
-            messages: vec![ChatMessage::system(system), ChatMessage::user(user)],
+            messages: vec![ChatMessage::system(system.clone()), ChatMessage::user(user)],
             tools: Vec::new(),
             max_tokens: Some(700),
             temperature: Some(0.1),
@@ -511,13 +601,27 @@ pub fn agent_chat(
         Ok((name, files))
     })?;
 
-    let system = format!(
+    let mut system = format!(
         "You are an on-device AI assistant for the software project \"{name}\". \
          Answer the user's questions about this project — its code, structure, security and tests — \
          concisely and accurately. If something cannot be determined from what you know, say so \
          rather than inventing details. A sample of the project's files:\n{}",
         files.join("\n"),
     );
+
+    // Ground the answer in the operator's downloaded security datasets, retrieved
+    // by keywords from the most recent user message.
+    let last_user = messages
+        .iter()
+        .rev()
+        .find(|m| m.role != "assistant")
+        .map(|m| m.content.as_str())
+        .unwrap_or("");
+    let refs = dataset_context(&app, last_user, 2500);
+    if !refs.is_empty() {
+        system.push_str("\n\nReference snippets from the installed security datasets (CWE, ATT&CK, CAPEC, Exploit-DB, SecLists — may be partial; cite only if relevant):\n");
+        system.push_str(&refs);
+    }
 
     let mut chat: Vec<ChatMessage> = Vec::with_capacity(messages.len() + 1);
     chat.push(ChatMessage::system(system));

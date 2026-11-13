@@ -536,6 +536,15 @@ export const workspaceApi = {
   agentModelsStatus() {
     return invoke<string>("agent_models_status");
   },
+  downloadAgentDataset(url: string, file: string) {
+    return invoke<string>("download_agent_dataset", { url, file });
+  },
+  cancelAgentDatasetDownload(file: string) {
+    return invoke<void>("cancel_agent_dataset_download", { file });
+  },
+  agentDatasetsStatus() {
+    return invoke<string>("agent_datasets_status");
+  },
   agentRuntimeStatus() {
     return invoke<{ runtime_present: boolean; connected: boolean; port: number; model: string | null }>(
       "agent_runtime_status",

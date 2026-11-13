@@ -1579,6 +1579,141 @@ fn cancel_agent_download(file: String, app: tauri::AppHandle) -> Result<(), Stri
     Ok(())
 }
 
+/// Validate a curated dataset download URL: https only, bounded length, and no
+/// characters that could break out of the single-quoted shell argument.
+fn valid_dataset_url(url: &str) -> bool {
+    url.starts_with("https://")
+        && url.len() < 2048
+        && !url.contains('\'')
+        && !url.contains('`')
+        && !url.contains('$')
+        && !url.contains(char::is_whitespace)
+}
+
+fn valid_dataset_file(file: &str) -> bool {
+    !file.is_empty()
+        && file.len() < 200
+        && !file.contains("..")
+        && !file.contains('/')
+        && !file.contains('\\')
+        && file
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+}
+
+fn agent_datasets_dir(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
+    let dir = app
+        .path()
+        .codetwin_data_dir()
+        .map_err(|e| e.to_string())?
+        .join("agent-datasets");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    Ok(dir)
+}
+
+/// Start downloading one cybersecurity dataset file from a curated https URL into
+/// the local `agent-datasets` dir. Mirrors `download_agent_model`: streams to
+/// `<file>.part`, renames on success, progress via `agent_datasets_status`. The
+/// downloaded data stays on this machine for the agent to use offline.
+#[tauri::command]
+fn download_agent_dataset(url: String, file: String, app: tauri::AppHandle) -> Result<String, String> {
+    if !valid_dataset_url(&url) || !valid_dataset_file(&file) {
+        return Err("invalid dataset url or file name".into());
+    }
+    let dir = agent_datasets_dir(&app)?;
+    let dest = dir.join(&file);
+    let part = dir.join(format!("{file}.part"));
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let pidfile = dir.join(format!("{file}.pid"));
+        let ps = format!(
+            "$ErrorActionPreference='Stop'; $PID | Out-File -Encoding ascii -NoNewline '{pid}'; try {{ & curl.exe -L --fail --silent --show-error -o '{part}' '{url}'; if($LASTEXITCODE -eq 0){{ Move-Item -Force '{part}' '{dest}' }} }} finally {{ Remove-Item -Force -ErrorAction SilentlyContinue '{pid}' }}",
+            pid = pidfile.display(),
+            part = part.display(),
+            url = url,
+            dest = dest.display()
+        );
+        let mut command = std::process::Command::new("powershell");
+        command.args(["-NoProfile", "-NonInteractive", "-Command", &ps]);
+        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        command
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        command
+            .spawn()
+            .map_err(|e| format!("could not start download: {e}"))?;
+    }
+    #[cfg(not(windows))]
+    {
+        let sh = format!(
+            "curl -L --fail -s -o '{part}' '{url}' && mv -f '{part}' '{dest}'",
+            part = part.display(),
+            url = url,
+            dest = dest.display()
+        );
+        std::process::Command::new("sh")
+            .arg("-c")
+            .arg(&sh)
+            .spawn()
+            .map_err(|e| format!("could not start download: {e}"))?;
+    }
+    Ok(dest.to_string_lossy().to_string())
+}
+
+/// Downloaded/partial dataset files with sizes (JSON) for the Setup Agent UI.
+#[tauri::command]
+fn agent_datasets_status(app: tauri::AppHandle) -> Result<String, String> {
+    let dir = agent_datasets_dir(&app)?;
+    let mut rows: Vec<serde_json::Value> = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(&dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.ends_with(".pid") {
+                continue;
+            }
+            let size = std::fs::File::open(entry.path())
+                .and_then(|f| f.metadata())
+                .map(|m| m.len())
+                .or_else(|_| entry.metadata().map(|m| m.len()))
+                .unwrap_or(0);
+            let downloading = name.ends_with(".part");
+            rows.push(serde_json::json!({
+                "file": name.trim_end_matches(".part"),
+                "bytes": size,
+                "downloading": downloading,
+            }));
+        }
+    }
+    serde_json::to_string(&rows).map_err(|e| e.to_string())
+}
+
+/// Cancel an in-progress dataset download and remove the partial file.
+#[tauri::command]
+fn cancel_agent_dataset_download(file: String, app: tauri::AppHandle) -> Result<(), String> {
+    if !valid_dataset_file(&file) {
+        return Err("invalid file name".into());
+    }
+    let dir = agent_datasets_dir(&app)?;
+    let pidfile = dir.join(format!("{file}.pid"));
+    #[cfg(windows)]
+    if let Ok(pid) = std::fs::read_to_string(&pidfile) {
+        if let Ok(pid) = pid.trim().parse::<u32>() {
+            use std::os::windows::process::CommandExt;
+            let mut kill = std::process::Command::new("taskkill");
+            kill.args(["/F", "/T", "/PID", &pid.to_string()]);
+            kill.creation_flags(0x0800_0000);
+            kill.stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null());
+            let _ = kill.status();
+        }
+    }
+    let _ = std::fs::remove_file(dir.join(format!("{file}.part")));
+    let _ = std::fs::remove_file(&pidfile);
+    Ok(())
+}
+
 fn main() {
     match release_smoke_request() {
         Ok(Some((fixture, database_path))) => {
@@ -1800,6 +1935,9 @@ fn main() {
             download_agent_model,
             agent_models_status,
             cancel_agent_download,
+            download_agent_dataset,
+            agent_datasets_status,
+            cancel_agent_dataset_download,
             agent_runtime::agent_runtime_status,
             agent_runtime::ensure_agent_runtime,
             agent_runtime::agent_connect,

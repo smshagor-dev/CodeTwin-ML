@@ -46,6 +46,38 @@ const CATALOG: CatalogModel[] = [
   { id: "om-32b", brand: "OpenMind AI Pro", name: "OpenMind AI 32B", kind: "Coder", params: "32B", quant: "Q4_K_M", minVramGb: 20, sizeGb: 20.0, repo: "Qwen/Qwen2.5-Coder-32B-Instruct-GGUF", file: "qwen2.5-coder-32b-instruct-q4_k_m.gguf", note: "Top local coder; AirLLM runs it on low VRAM." },
 ];
 
+// Cybersecurity knowledge datasets the on-device agent can draw on. Each is a
+// single file fetched from a stable official/community source into the local
+// `agent-datasets` folder (offline after download). Grouped by category.
+type CatalogDataset = { id: string; name: string; category: string; url: string; file: string; sizeMb: number; note: string };
+type DatasetFile = { file: string; bytes: number; downloading: boolean };
+
+const DATASETS: CatalogDataset[] = [
+  // Hugging Face — cybersecurity datasets (verified file paths)
+  { id: "hf-cybernative-dpo", name: "CyberNative — Code Vulnerability (DPO)", category: "Hugging Face · security", url: "https://huggingface.co/datasets/CyberNative/Code_Vulnerability_Security_DPO/resolve/main/secure_programming_dpo.json", file: "cybernative-code-vuln-dpo.json", sizeMb: 12, note: "Secure-vs-insecure code pairs across many CWEs." },
+  { id: "hf-trendyol-instruct", name: "Trendyol — Cybersecurity Instruction", category: "Hugging Face · security", url: "https://huggingface.co/datasets/Trendyol/Trendyol-Cybersecurity-Instruction-Tuning-Dataset/resolve/main/CyberSec-Dataset_escaped.jsonl", file: "trendyol-cybersec-instruct.jsonl", sizeMb: 25, note: "Cybersecurity instruction-tuning Q&A." },
+  { id: "hf-uvid", name: "Unified Vulnerability Intelligence (UVID)", category: "Hugging Face · security", url: "https://huggingface.co/datasets/ismailtasdelen/unified-vulnerability-intelligence-dataset/resolve/main/uvid_v3.jsonl", file: "uvid-v3.jsonl", sizeMb: 20, note: "Aggregated CVE/CWE vulnerability intelligence." },
+  { id: "hf-code-vuln-labeled", name: "Code Vulnerability (Labeled)", category: "Hugging Face · security", url: "https://huggingface.co/datasets/lemon42-ai/Code_Vulnerability_Labeled_Dataset/resolve/main/code_vul_dataset.csv", file: "code-vuln-labeled.csv", sizeMb: 8, note: "Labeled vulnerable / safe code samples." },
+  { id: "hf-cyber-qa", name: "Cybersecurity Q&A", category: "Hugging Face · security", url: "https://huggingface.co/datasets/rezaduty/cybersecurity-qa-v2/resolve/main/cybersecurity_interview_qa_complete.jsonl", file: "cybersecurity-qa.jsonl", sizeMb: 6, note: "Cybersecurity interview-style Q&A." },
+  { id: "hf-cyber-32k", name: "Cybersecurity 32k Instruction", category: "Hugging Face · security", url: "https://huggingface.co/datasets/Vanessasml/cybersecurity_32k_instruction_input_output/resolve/main/data/train-00000-of-00001.parquet", file: "cybersecurity-32k-instruct.parquet", sizeMb: 15, note: "32k cybersecurity instruction samples (parquet)." },
+  // Reference knowledge — official taxonomies & threat intel
+  // Vulnerability & weakness taxonomies
+  { id: "cwe", name: "MITRE CWE — Weakness Catalog", category: "Reference · taxonomy", url: "https://cwe.mitre.org/data/xml/cwec_latest.xml.zip", file: "cwec_latest.xml.zip", sizeMb: 2, note: "Every CWE weakness definition (XML)." },
+  { id: "capec", name: "MITRE CAPEC — Attack Patterns", category: "Reference · taxonomy", url: "https://capec.mitre.org/data/xml/capec_latest.xml", file: "capec_latest.xml", sizeMb: 9, note: "Common attack-pattern enumeration (XML)." },
+  // Threat intelligence — MITRE ATT&CK (STIX)
+  { id: "attack-ent", name: "MITRE ATT&CK — Enterprise", category: "Threat intelligence", url: "https://raw.githubusercontent.com/mitre-attack/attack-stix-data/master/enterprise-attack/enterprise-attack.json", file: "attack-enterprise.json", sizeMb: 36, note: "Enterprise tactics, techniques & procedures (STIX)." },
+  { id: "attack-mobile", name: "MITRE ATT&CK — Mobile", category: "Threat intelligence", url: "https://raw.githubusercontent.com/mitre-attack/attack-stix-data/master/mobile-attack/mobile-attack.json", file: "attack-mobile.json", sizeMb: 4, note: "Mobile TTPs (STIX)." },
+  { id: "attack-ics", name: "MITRE ATT&CK — ICS", category: "Threat intelligence", url: "https://raw.githubusercontent.com/mitre-attack/attack-stix-data/master/ics-attack/ics-attack.json", file: "attack-ics.json", sizeMb: 3, note: "Industrial-control-system TTPs (STIX)." },
+  // Exploits
+  { id: "exploitdb", name: "Exploit-DB — Index", category: "Exploits", url: "https://gitlab.com/exploit-database/exploitdb/-/raw/main/files_exploits.csv", file: "exploitdb-files.csv", sizeMb: 6, note: "Index of public exploits (CSV)." },
+  // Payloads & wordlists (SecLists)
+  { id: "seclists-sqli", name: "SecLists — SQL Injection", category: "Payloads & wordlists", url: "https://raw.githubusercontent.com/danielmiessler/SecLists/master/Fuzzing/SQLi/Generic-SQLi.txt", file: "seclists-sqli.txt", sizeMb: 1, note: "Generic SQL injection fuzzing payloads." },
+  { id: "seclists-xss", name: "SecLists — XSS", category: "Payloads & wordlists", url: "https://raw.githubusercontent.com/danielmiessler/SecLists/master/Fuzzing/XSS/XSS-Jhaddix.txt", file: "seclists-xss.txt", sizeMb: 1, note: "Cross-site scripting payloads." },
+  { id: "seclists-lfi", name: "SecLists — LFI", category: "Payloads & wordlists", url: "https://raw.githubusercontent.com/danielmiessler/SecLists/master/Fuzzing/LFI/LFI-Jhaddix.txt", file: "seclists-lfi.txt", sizeMb: 1, note: "Local-file-inclusion payloads." },
+  { id: "seclists-web", name: "SecLists — Web Content Discovery", category: "Payloads & wordlists", url: "https://raw.githubusercontent.com/danielmiessler/SecLists/master/Discovery/Web-Content/common.txt", file: "seclists-web-common.txt", sizeMb: 1, note: "Common web paths for content discovery." },
+  { id: "seclists-pw", name: "SecLists — Top 1000 Passwords", category: "Payloads & wordlists", url: "https://raw.githubusercontent.com/danielmiessler/SecLists/master/Passwords/Common-Credentials/10-million-password-list-top-1000.txt", file: "seclists-top1000-passwords.txt", sizeMb: 1, note: "1,000 most common passwords." },
+];
+
 type Fit = { label: string; tone: "ok" | "warn" | "info" | "bad" };
 function fitFor(vramGb: number, ramGb: number, m: CatalogModel): Fit {
   if (vramGb >= m.minVramGb) return { label: "Runs on your GPU", tone: "ok" };
@@ -68,6 +100,7 @@ export function SetupAgentPage() {
   const [hwError, setHwError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [models, setModels] = useState<ModelFile[]>([]);
+  const [datasets, setDatasets] = useState<DatasetFile[]>([]);
   const [speed, setSpeed] = useState<Record<string, { mbps: number; etaSec: number }>>({});
   const sampleRef = useRef<Record<string, { bytes: number; t: number }[]>>({});
 
@@ -106,12 +139,19 @@ export function SetupAgentPage() {
     } catch { /* models dir may not exist yet */ }
   }, []);
 
+  const refreshDatasets = useCallback(async () => {
+    try {
+      setDatasets(JSON.parse(await workspaceApi.agentDatasetsStatus()) as DatasetFile[]);
+    } catch { /* datasets dir may not exist yet */ }
+  }, []);
+
   useEffect(() => { void detect(); }, [detect]);
   useEffect(() => {
     void refreshModels();
-    const t = window.setInterval(() => void refreshModels(), 1000);
+    void refreshDatasets();
+    const t = window.setInterval(() => { void refreshModels(); void refreshDatasets(); }, 1000);
     return () => window.clearInterval(t);
-  }, [refreshModels]);
+  }, [refreshModels, refreshDatasets]);
 
   // Best VRAM: prefer nvidia-smi's accurate value, else the CIM AdapterRAM.
   const vramMb = useMemo(() => {
@@ -136,6 +176,16 @@ export function SetupAgentPage() {
     }
   }
 
+  async function downloadDataset(d: CatalogDataset) {
+    try {
+      await workspaceApi.downloadAgentDataset(d.url, d.file);
+      setToast({ tone: "success", message: `Downloading ${d.name}. Progress shows below.` });
+      void refreshDatasets();
+    } catch (e) {
+      setToast({ tone: "error", message: "Download could not start: " + String(e) });
+    }
+  }
+
   const byBrand = useMemo(() => {
     const order = ["OpenMind AI Lite", "OpenMind AI Core", "OpenMind AI Pro"];
     const groups = new Map<string, CatalogModel[]>();
@@ -146,6 +196,17 @@ export function SetupAgentPage() {
     }
     return order.filter((b) => groups.has(b)).map((b) => [b, groups.get(b)!] as const);
   }, []);
+
+  const datasetsByCategory = useMemo(() => {
+    const groups = new Map<string, CatalogDataset[]>();
+    for (const d of DATASETS) {
+      const list = groups.get(d.category) ?? [];
+      list.push(d);
+      groups.set(d.category, list);
+    }
+    return [...groups.entries()];
+  }, []);
+  const datasetState = (file: string) => datasets.find((x) => x.file === file);
 
   return (
     <div>
@@ -225,6 +286,54 @@ export function SetupAgentPage() {
         Fit badges compare each model to your detected VRAM/RAM; “CPU / AirLLM” models still run via
         AirLLM’s layer-by-layer execution when VRAM is short.
       </p>
+
+      <div className="sa-datasets-head">
+        <h2>Security datasets</h2>
+        <p>Download cyber-security knowledge the agent can draw on — weakness catalogs, attack patterns, threat intel, exploits and payload lists. Stored locally and used offline.</p>
+      </div>
+      {datasetsByCategory.map(([cat, list]) => (
+        <Panel key={cat} title={cat} action={<span className="ws-count">{list.length} sets</span>}>
+          <div className="sa-grid">
+            {list.map((d) => {
+              const st = datasetState(d.file);
+              const total = d.sizeMb * 1048576;
+              const pct = st && total ? Math.min(100, (st.bytes / total) * 100) : 0;
+              const mb = (b: number) => (b / 1048576).toFixed(1);
+              return (
+                <div key={d.id} className="sa-card">
+                  <div className="sa-card-head">
+                    <span className="sa-fam sa-kind">dataset</span>
+                    <span className="sa-chip sa-info">~{d.sizeMb} MB</span>
+                  </div>
+                  <strong className="sa-base">{d.name}</strong>
+                  <p className="sa-note">{d.note}</p>
+                  <div className="sa-actions">
+                    {st?.downloading ? (
+                      <div className="sa-dl-live">
+                        {total ? <div className="sa-bar"><span style={{ width: `${pct}%` }}/></div> : null}
+                        <div className="sa-dl-row">
+                          <span>{mb(st.bytes)} MB{total ? ` / ~${d.sizeMb} MB · ${pct.toFixed(0)}%` : " downloaded"}</span>
+                        </div>
+                        <button className="ws-button ws-button-secondary" onClick={() => void workspaceApi.cancelAgentDatasetDownload(d.file).then(refreshDatasets).catch(() => {})}>Cancel</button>
+                      </div>
+                    ) : st ? (
+                      <span className="sa-dl sa-ready"><Icon name="check" size={15}/>Downloaded ({mb(st.bytes)} MB)</span>
+                    ) : (
+                      <button className="ws-button ws-button-primary" onClick={() => void downloadDataset(d)}><Icon name="deploy"/>Download</button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </Panel>
+      ))}
+
+      <p className="ws-form-help">
+        Datasets download into this app's local <code>agent-datasets</code> folder and stay on this PC.
+        Sources are official/community security references (MITRE, Exploit-DB, SecLists); a source that
+        moves or rate-limits may fail to download — retry later or pick another.
+      </p>
     </div>
   );
 }
@@ -240,6 +349,9 @@ const AGENT_CSS = `
 .sa-rt-row span:last-child{opacity:.7;font-size:12px}
 .sa-offline{display:flex;gap:8px;align-items:center;margin-top:2px;padding:8px 10px;border-radius:8px;background:rgba(90,200,120,.1);border:1px solid rgba(90,200,120,.35)}
 .sa-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:12px}
+.sa-datasets-head{margin:22px 0 10px;border-top:1px solid rgba(128,128,128,.2);padding-top:18px}
+.sa-datasets-head h2{margin:0 0 4px;font-size:16px}
+.sa-datasets-head p{margin:0;opacity:.7;font-size:13px;max-width:70ch}
 .sa-card{border:1px solid rgba(128,128,128,.25);border-radius:10px;padding:12px;display:flex;flex-direction:column;gap:6px;background:rgba(128,128,128,.04)}
 .sa-card-head{display:flex;justify-content:space-between;align-items:center;gap:8px}
 .sa-base{font-size:14px}

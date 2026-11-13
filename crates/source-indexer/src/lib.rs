@@ -30,9 +30,6 @@ const MAX_SOURCE_BYTES: u64 = 64 * 1024 * 1024;
 // and scan every file/line, however large the repo, and must not stop early or
 // fake a fast finish. The user-facing control for a runaway scan is cancellation
 // (checked every iteration of the walk), not a hidden count/byte/time cap.
-const MAX_PROJECT_SOURCE_FILES: usize = usize::MAX;
-const MAX_PROJECT_SOURCE_BYTES: u64 = u64::MAX;
-const MAX_PROJECT_INDEX_ELAPSED: Duration = Duration::MAX;
 const TYPESCRIPT_DEFINITIONS_QUERY: &str = include_str!("../queries/typescript.scm");
 pub const INDEXER_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const QUERY_VERSION: &str = "definitions-v2-imports-v3-routes-v46-handlers-v35";

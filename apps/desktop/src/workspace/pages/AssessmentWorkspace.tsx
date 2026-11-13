@@ -546,6 +546,15 @@ export function AssessmentWorkspace() {
     if (!projectId) return;
     setScanning(true);
     try {
+      // Scanning requires an ACTIVE on-device agent. If none is connected, send the
+      // operator to Setup Agent to download & connect a model and security datasets
+      // first — agent + dataset setup is the prerequisite for the AI review.
+      const st = await workspaceApi.agentRuntimeStatus().catch(() => null);
+      if (!st?.connected) {
+        setToast({ tone: "error", message: "No active AI agent. Open Account → Setup Agent to download & connect a model and security datasets, then scan." });
+        navigate("setup-agent");
+        return;
+      }
       // Agent-only scan: stream the on-device AI review of the project's source
       // files into this terminal. No static source-index rebuild, no workflow run.
       setRunId(null);
