@@ -194,3 +194,20 @@ No unlimited-page, 100% website coverage, source review success, compiled binary
 | Cargo, frontend, Windows binary, actual browser+HTTP scan | **NOT EXECUTED** | Toolchains and Windows desktop unavailable here; stacked CI has failed before runner steps |
 
 **Release gates:** Run the shipped Python smoke and benchmark; `cargo fmt --all -- --check`; `cargo clippy --workspace --all-targets -- -D warnings`; `cargo test --workspace`; frontend typecheck and build; physical Windows packaged binary; authorized loopback browser-to-HTTP workflow. Verify queue depth/fairness with realistic failure distributions, and do not mistake a SQLite microbenchmark for unlimited website crawling.
+
+---
+
+## Milestone 8 validation (2026-11-13)
+
+| Check | Status | Evidence and caveats |
+|---|---|---|
+| GitHub CI failure diagnosis | **CONFIRMED job-start blocker** | Run 43363089298: 4 jobs, no runner ID/name, `steps: []`, 0 ms billable Ubuntu/Windows. Cause is unknown; inspect GitHub UI annotations and private-repo Actions policies/billing before assuming source failure |
+| Query-bearing passive finding identity | **Rust unit regression authored, NOT EXECUTED** | `passive_finding_references_must_redact_lease_query_values`: raw query finding rejected, query-free target accepted, exact queue URL retained |
+| Passive metadata allowlist | **Rust unit regressions authored, NOT EXECUTED** | `passive_metadata_allowlist_excludes_unknown_sensitive_fields`, `malformed_passive_metadata_does_not_persist_unvalidated_strings` |
+| Query-bearing live loopback HTTP | **Rust integration regression authored, NOT EXECUTED** | `real_loopback_passive_finding_and_evidence_redact_query_values`: 2 safe GETs, findings/evidence omit query/body/header data |
+| Rust compilation and frontend typecheck | **NOT EXECUTED** | Local cargo/rustc absent; GitHub Actions jobs never started; source-level review is not compiled evidence |
+| Global database/report query privacy | **NOT COMPLETE** | Raw URLs remain in private job/endpoint records; legacy data and aggregate exports need separate review |
+
+Exact CI failure details and operator actions: `docs/qa/GITHUB_ACTIONS_RUNNER_STARTUP_BLOCKER_2026-11-13.md`.
+
+After hosted runner allocation works, run `python scripts/check_web_discovery_migrations.py`, `cargo fmt --all -- --check`, `cargo check --workspace --all-targets --locked`, `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, `npm ci`, `npm run typecheck`, `npm run test` and `npm run build`. Confirm behavior in a packaged Windows build with a local authorized site, not with arbitrary Internet targets.

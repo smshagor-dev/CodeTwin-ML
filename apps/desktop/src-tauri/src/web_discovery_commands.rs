@@ -6,7 +6,7 @@ use std::{path::PathBuf, sync::{atomic::{AtomicBool, AtomicU64, Ordering}, Arc},
 use codetwin_core::{
     web_discovery_queue::{
         WebDiscoveryQueue, WebDiscoveryStatus, WebDiscoveryReceipt, WebDiscoveryLink,
-        WebDiscoveryPassiveEvidence, WebDiscoveryPassiveFinding,
+        WebDiscoveryPassiveEvidence, WebDiscoveryPassiveFinding, passive_report_url,
     },
     AuthorizedWebSecurityStore, Database, WebEndpointInput, WebFindingInput,
     WebEvidenceInput, WebScanCreate, WebScanRecord,
@@ -21,6 +21,32 @@ use rusqlite::OptionalExtension;
 use crate::web_security_commands::WebScanStartRequest;
 
 static WORKER_SERIAL: AtomicU64 = AtomicU64::new(1);
+
+/// Explicitly safe, bounded passive response metadata. An analyzer's future
+/// extra fields must never silently enter the persistent finding/evidence
+/// tables (or downloadable scan reports). No response body/header is stored.
+fn safe_passive_response_metadata(value: &serde_json::Value) -> serde_json::Value {
+    let mime=value.get("content_type")
+        .and_then(serde_json::Value::as_str)
+        .and_then(|raw| raw.split(';').next())
+        .map(str::trim)
+        .filter(|raw| !raw.is_empty() && raw.len()<=96
+            && raw.bytes().all(|byte| byte.is_ascii_alphanumeric()
+                || matches!(byte,b'/'|b'+'|b'-'|b'.')));
+    let hash=value.get("body_sha256")
+        .and_then(serde_json::Value::as_str)
+        .filter(|raw| raw.len()==64 && raw.bytes().all(|byte| byte.is_ascii_hexdigit()));
+    serde_json::json!({
+        "status":value.get("status").and_then(serde_json::Value::as_u64),
+        "elapsed_ms":value.get("elapsed_ms").and_then(serde_json::Value::as_u64),
+        "content_type":mime,
+        "body_sha256":hash,
+        "body_bytes":value.get("body_bytes").and_then(serde_json::Value::as_u64),
+        "truncated":value.get("truncated").and_then(serde_json::Value::as_bool),
+        "analysis_mode":"passive_get_only",
+        "redacted":true
+    })
+}
 
 pub(crate) fn strict_scope(config: &ScanConfig) -> Result<ScopePolicy,String> {
     if config.scope.active_testing || config.scope.allow_non_idempotent_methods {
@@ -377,21 +403,17 @@ fn run_worker(database_path: &PathBuf, id: &str) -> Result<(),String> {
                 );
                 // Do not persist raw bodies, body excerpts, headers (including
                 // potential Set-Cookie), query values or browser DOM content.
-                let mut safe_url=url.clone();
-                safe_url.set_query(None);
-                safe_url.set_fragment(None);
-                let safe_url=safe_url.to_string();
+                let safe_url=passive_report_url(url.as_str())?;
                 let findings=observed_findings.into_iter().map(|finding| {
                     let fingerprint=finding.stable_fingerprint();
                     let mut safe_evidence=Vec::new();
                     for evidence in finding.evidence {
-                        let mut response_meta=evidence.response_metadata;
-                        if let Some(obj)=response_meta.as_object_mut() {
-                            obj.remove("body_excerpt");
-                            obj.remove("headers");
-                            obj.insert("redacted".into(),serde_json::json!(true));
-                            obj.insert("analysis_mode".into(),serde_json::json!("passive_get_only"));
-                        }
+                        // Allowlist instead of removing two known unsafe
+                        // keys: new analyzer metadata cannot accidentally
+                        // persist a response body, cookie or header value.
+                        let response_meta=safe_passive_response_metadata(
+                            &evidence.response_metadata
+                        );
                         safe_evidence.push(WebEvidenceInput {
                             summary:format!("Passive GET observation: {}",finding.category),
                             request_metadata_json:serde_json::json!({
@@ -404,8 +426,8 @@ fn run_worker(database_path: &PathBuf, id: &str) -> Result<(),String> {
                     WebDiscoveryPassiveFinding {
                         finding:WebFindingInput {
                             fingerprint,category:finding.category,severity:finding.severity,
-                            confidence:finding.confidence,target:finding.target,
-                            endpoint_url:finding.endpoint,method:finding.method,
+                            confidence:finding.confidence,target:safe_url.clone(),
+                            endpoint_url:safe_url.clone(),method:finding.method,
                             parameter_name:finding.parameter,title:finding.title,
                             description:finding.description,
                             reproduction_summary:finding.reproduction_summary,
@@ -464,6 +486,49 @@ mod tests {
     };
     use web_security_testing::{CheckConfig, ScopeConfig};
 
+    #[test]
+    fn passive_metadata_allowlist_excludes_unknown_sensitive_fields() {
+        let raw=serde_json::json!({
+            "status":200,
+            "elapsed_ms":17,
+            "content_type":"text/html; charset=UTF-8; private=EXPOSE_ME",
+            "body_sha256":"a".repeat(64),
+            "body_bytes":2048,
+            "truncated":false,
+            "body_excerpt":"EXPOSE_ME",
+            "headers":{"Set-Cookie":"session=EXPOSE_ME"},
+            "future_response_snapshot":"EXPOSE_ME",
+            "request_tokens":"EXPOSE_ME"
+        });
+        let sanitized=safe_passive_response_metadata(&raw);
+        let serialized=sanitized.to_string();
+        assert!(!serialized.contains("EXPOSE_ME"));
+        assert!(!serialized.contains("body_excerpt"));
+        assert!(!serialized.contains("headers"));
+        assert_eq!(sanitized["content_type"],"text/html");
+        assert_eq!(sanitized["body_sha256"],"a".repeat(64));
+        assert_eq!(sanitized["analysis_mode"],"passive_get_only");
+        assert_eq!(sanitized["redacted"],true);
+    }
+
+    #[test]
+    fn malformed_passive_metadata_does_not_persist_unvalidated_strings() {
+        let raw=serde_json::json!({
+            "status":"200 confidential",
+            "elapsed_ms":"EXPOSE_ME",
+            "content_type":"text/html\r\nAuthorization: EXPOSE_ME",
+            "body_sha256":"EXPOSE_ME",
+            "body_bytes":"EXPOSE_ME",
+            "truncated":"EXPOSE_ME"
+        });
+        let sanitized=safe_passive_response_metadata(&raw);
+        let serialized=sanitized.to_string();
+        assert!(!serialized.contains("EXPOSE_ME"));
+        assert!(sanitized["content_type"].is_null());
+        assert!(sanitized["body_sha256"].is_null());
+        assert!(sanitized["status"].is_null());
+    }
+
     struct LocalSite {
         url: String,
         stop: Arc<AtomicBool>,
@@ -475,6 +540,10 @@ mod tests {
             let mut index_page=String::from("<html>");
             if link_count==1 {
                 index_page.push_str("<a href=\"/next\">Continue</a>");
+            } else if link_count==2 {
+                index_page.push_str(
+                    "<a href=\"/next?campaign=PRIVATE_QUERY_VALUE\">Continue</a>"
+                );
             } else {
                 for index in 0..link_count {
                     index_page.push_str(&format!("<a href=\"/catalog/{index}\">Item</a>"));
@@ -614,6 +683,68 @@ mod tests {
         assert_eq!(status.passive_checked,1);
         assert!(status.findings>0);
         assert!(!status.coverage_complete());
+    }
+
+    #[test]
+    fn real_loopback_passive_finding_and_evidence_redact_query_values() {
+        let site=LocalSite::start_with_links(2);
+        let temp=tempfile::tempdir().unwrap();
+        let path=temp.path().join("codetwin.sqlite3");
+        let config=ScanConfig {
+            scope:ScopeConfig {
+                target_url:site.url.clone(),
+                allowed_hostnames:vec!["127.0.0.1".into()],
+                allowed_subdomains:vec![],allowed_paths:vec!["/".into()],
+                excluded_paths:vec![],max_crawl_depth:2,max_requests:2,
+                concurrency:1,timeout_ms:2000,response_limit_bytes:128_000,
+                redirect_limit:1,retry_limit:0,active_testing:false,
+                allow_non_idempotent_methods:false,allow_private_networks:true,
+                enable_timing_probes:false,authorization_confirmed:true,
+            },
+            checks:CheckConfig::default(),
+        };
+        let db=Database::open(&path).unwrap();
+        let scan=AuthorizedWebSecurityStore::new(&db).create_scan(&WebScanCreate {
+            website_id:None,project_id:None,
+            target_url:site.url.clone(),authorization_confirmed:true,
+            scope_json:serde_json::to_string(&config.scope).unwrap(),
+            config_json:serde_json::to_string(&config).unwrap(),
+            auth_metadata_json:"{}".into(),
+        }).unwrap();
+        let id=scan.id;
+        WebDiscoveryQueue::new(&db).start(&id).unwrap();
+        drop(db);
+        run_worker(&path,&id).unwrap();
+        let db=Database::open(&path).unwrap();
+        let queue=WebDiscoveryQueue::new(&db);
+        let status=queue.get(&id).unwrap();
+        assert_eq!(status.completed,2);
+        assert_eq!(status.passive_checked,2);
+        assert_eq!(status.status,"completed");
+        let store=AuthorizedWebSecurityStore::new(&db);
+        let findings=store.list_findings(&id,&Default::default(),100).unwrap();
+        assert!(!findings.is_empty());
+        let mut saw_query_page=false;
+        for finding in &findings {
+            assert!(!finding.target.contains("PRIVATE_QUERY_VALUE"));
+            assert!(!finding.endpoint_url.contains("PRIVATE_QUERY_VALUE"));
+            if finding.endpoint_url.ends_with("/next") { saw_query_page=true; }
+            for proof in store.finding_evidence(&finding.id,20).unwrap() {
+                assert!(!proof.request_metadata_json.contains("PRIVATE_QUERY_VALUE"));
+                assert!(!proof.response_metadata_json.contains("PRIVATE_QUERY_VALUE"));
+                assert!(!proof.response_metadata_json.contains("SENSITIVE_PROOF_DO_NOT_SAVE"));
+                assert!(!proof.response_metadata_json.contains("headers"));
+                assert!(!proof.response_metadata_json.contains("body_excerpt"));
+                assert!(proof.response_metadata_json.contains("passive_get_only"));
+            }
+        }
+        assert!(saw_query_page);
+        // Scoped request/retry identity still retains the original URL.
+        let exact:String=db.connection().query_row(
+            "SELECT url FROM web_discovery_items WHERE scan_id=?1 AND depth=1",
+            [&id],|row|row.get(0)
+        ).unwrap();
+        assert!(exact.contains("PRIVATE_QUERY_VALUE"));
     }
 
     #[test]

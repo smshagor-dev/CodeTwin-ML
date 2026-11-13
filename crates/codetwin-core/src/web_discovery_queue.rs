@@ -27,6 +27,22 @@ fn now_ms() -> i64 {
 fn err(e: impl std::fmt::Display) -> String { e.to_string() }
 fn count(x: i64) -> u64 { u64::try_from(x).unwrap_or(0) }
 
+/// Only a display/analysis reference, never a replay target. The authorized
+/// GET worker keeps the exact queued URL in the private queue while passive
+/// finding references and new evidence omit query values. Other stored
+/// endpoint/inventory records may retain exact URLs for scoped work.
+pub fn passive_report_url(raw: &str) -> Result<String, String> {
+    let mut url=Url::parse(raw).map_err(err)?;
+    if !matches!(url.scheme(),"http"|"https") {
+        return Err("passive report URL must be HTTP(S)".into());
+    }
+    url.set_query(None);
+    url.set_fragment(None);
+    url.set_username("").map_err(|_| "cannot strip URL username".to_string())?;
+    url.set_password(None).map_err(|_| "cannot strip URL password".to_string())?;
+    Ok(url.to_string())
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct WebDiscoveryStatus {
     pub scan_id: String,
@@ -565,6 +581,7 @@ impl<'a> WebDiscoveryQueue<'a> {
         passive: Option<WebDiscoveryPassiveEvidence>,
     ) -> Result<(), String> {
         if let Some(payload)=passive.as_ref() {
+            let safe_report_url=passive_report_url(&lease.url)?;
             if receipt.failure.is_some()
                 || receipt.status_code.is_none()
                 || payload.endpoint.method != "GET"
@@ -572,7 +589,8 @@ impl<'a> WebDiscoveryQueue<'a> {
                 || payload.endpoint.status_code != receipt.status_code
                 || payload.endpoint.depth != lease.depth
                 || payload.findings.iter().any(|entry| entry.finding.method != "GET"
-                    || entry.finding.endpoint_url != lease.url)
+                    || entry.finding.endpoint_url != safe_report_url
+                    || entry.finding.target != safe_report_url)
             {
                 return Err("passive payload does not correspond to the leased GET response".into());
             }
@@ -907,6 +925,70 @@ mod tests {
         let final_scan=store.get_scan(&id).unwrap().unwrap();
         assert_eq!(final_scan.findings_count,1);
         assert_eq!(store.scan_coverage(&id).unwrap().unwrap().visited_urls,2);
+    }
+
+    #[test]
+    fn passive_finding_references_must_redact_lease_query_values() {
+        let db=Database::open_in_memory().unwrap();
+        let id=scan(&db);
+        let q=WebDiscoveryQueue::new(&db);
+        q.start(&id).unwrap();
+        let root=q.claim(&id,"worker").unwrap().unwrap();
+        let query_url="http://127.0.0.1:8057/report?campaign=PRIVATE_QUERY_VALUE";
+        q.acknowledge(&root,"worker",WebDiscoveryReceipt {
+            status_code:Some(200),response_bytes:40,truncated:false,
+            failure:None,
+            links:vec![WebDiscoveryLink {
+                url:query_url.into(),depth:1,skipped:false
+            }],
+            omitted_links:0
+        }).unwrap();
+        q.enable_passive_analysis(&id).unwrap();
+        let page=q.claim(&id,"worker").unwrap().unwrap();
+        assert_eq!(page.url,query_url);
+        let receipt=|| WebDiscoveryReceipt {
+            status_code:Some(200),response_bytes:80,truncated:false,
+            failure:None,links:vec![],omitted_links:0,
+        };
+        // The original passive analyzer exposes raw URLs in the
+        // FindingObservation. The persistence boundary must refuse them.
+        let bad=passive_payload(&page.url,true);
+        assert!(q.acknowledge_with_passive_evidence(
+            &page,"worker",receipt(),Some(bad)
+        ).is_err());
+        assert_eq!(q.get(&id).unwrap().leased,1);
+        assert_eq!(q.get(&id).unwrap().findings,0);
+        let expected=passive_report_url(query_url).unwrap();
+        assert_eq!(expected,"http://127.0.0.1:8057/report");
+        let mut good=passive_payload(&page.url,true);
+        good.findings[0].finding.target=expected.clone();
+        good.findings[0].finding.endpoint_url=expected.clone();
+        good.findings[0].evidence[0].request_metadata_json=
+            serde_json::json!({"method":"GET","url":expected}).to_string();
+        q.acknowledge_with_passive_evidence(
+            &page,"worker",receipt(),Some(good)
+        ).unwrap();
+        let finding=AuthorizedWebSecurityStore::new(&db)
+            .list_findings(&id,&Default::default(),10).unwrap();
+        assert_eq!(finding.len(),1);
+        assert!(!finding[0].target.contains("PRIVATE_QUERY_VALUE"));
+        assert!(!finding[0].endpoint_url.contains("PRIVATE_QUERY_VALUE"));
+        assert_eq!(q.get(&id).unwrap().passive_checked,1);
+        // Private queue remains exact for deduplication and scoped requests.
+        assert_eq!(db.connection().query_row(
+            "SELECT url FROM web_discovery_items WHERE scan_id=?1 AND depth=1",
+            [&id],|row|row.get::<_,String>(0)
+        ).unwrap(),query_url);
+    }
+
+    #[test]
+    fn passive_report_url_rejects_non_http_and_credentials_are_stripped() {
+        assert!(passive_report_url("file:///tmp/secret").is_err());
+        assert!(passive_report_url("javascript:alert(1)").is_err());
+        assert_eq!(
+            passive_report_url("https://alice:password@local.test/a?q=token#part").unwrap(),
+            "https://local.test/a"
+        );
     }
 
     #[test]
