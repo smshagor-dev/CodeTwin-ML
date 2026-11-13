@@ -1366,11 +1366,19 @@ impl<'a> AuthorizedWebSecurityStore<'a> {
             self.database
                 .connection()
                 .query_row("SELECT CURRENT_TIMESTAMP", [], |row| row.get(0))?;
+        // Full-database severity totals, not a misleading summary of only
+        // the first MAX_LIST finding rows returned for report details.
         let mut severity_summary = std::collections::BTreeMap::<String, usize>::new();
-        for finding in &findings {
-            *severity_summary
-                .entry(finding.severity.clone())
-                .or_default() += 1;
+        let mut severity_stmt=self.database.connection().prepare(
+            "SELECT severity,COUNT(*) FROM web_security_findings
+             WHERE scan_id=?1 GROUP BY severity ORDER BY severity"
+        )?;
+        let severity_rows=severity_stmt.query_map([scan_id],|row| {
+            Ok((row.get::<_,String>(0)?,row.get::<_,i64>(1)?))
+        })?;
+        for row in severity_rows {
+            let (severity,total)=row?;
+            severity_summary.insert(severity,nonnegative(total));
         }
         let mut report_findings = Vec::with_capacity(findings.len());
         for finding in &findings {
@@ -1431,7 +1439,7 @@ impl<'a> AuthorizedWebSecurityStore<'a> {
             scan.status,
             scan.endpoints_discovered,
             scan.requests_performed,
-            findings.len()
+            finding_total
         ));
         report.push_str("## Observed Scope Coverage\n\n");
         match &coverage {
