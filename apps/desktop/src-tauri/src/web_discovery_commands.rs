@@ -22,6 +22,32 @@ use crate::web_security_commands::WebScanStartRequest;
 
 static WORKER_SERIAL: AtomicU64 = AtomicU64::new(1);
 
+/// Explicitly safe, bounded passive response metadata. An analyzer's future
+/// extra fields must never silently enter the persistent finding/evidence
+/// tables (or downloadable scan reports). No response body/header is stored.
+fn safe_passive_response_metadata(value: &serde_json::Value) -> serde_json::Value {
+    let mime=value.get("content_type")
+        .and_then(serde_json::Value::as_str)
+        .and_then(|raw| raw.split(';').next())
+        .map(str::trim)
+        .filter(|raw| !raw.is_empty() && raw.len()<=96
+            && raw.bytes().all(|byte| byte.is_ascii_alphanumeric()
+                || matches!(byte,b'/'|b'+'|b'-'|b'.')));
+    let hash=value.get("body_sha256")
+        .and_then(serde_json::Value::as_str)
+        .filter(|raw| raw.len()==64 && raw.bytes().all(|byte| byte.is_ascii_hexdigit()));
+    serde_json::json!({
+        "status":value.get("status").and_then(serde_json::Value::as_u64),
+        "elapsed_ms":value.get("elapsed_ms").and_then(serde_json::Value::as_u64),
+        "content_type":mime,
+        "body_sha256":hash,
+        "body_bytes":value.get("body_bytes").and_then(serde_json::Value::as_u64),
+        "truncated":value.get("truncated").and_then(serde_json::Value::as_bool),
+        "analysis_mode":"passive_get_only",
+        "redacted":true
+    })
+}
+
 pub(crate) fn strict_scope(config: &ScanConfig) -> Result<ScopePolicy,String> {
     if config.scope.active_testing || config.scope.allow_non_idempotent_methods {
         return Err("resumable discovery is GET-only; active tests use the normal scan".into());
@@ -385,17 +411,9 @@ fn run_worker(database_path: &PathBuf, id: &str) -> Result<(),String> {
                         // Allowlist instead of removing two known unsafe
                         // keys: new analyzer metadata cannot accidentally
                         // persist a response body, cookie or header value.
-                        let meta=&evidence.response_metadata;
-                        let response_meta=serde_json::json!({
-                            "status": meta.get("status"),
-                            "elapsed_ms": meta.get("elapsed_ms"),
-                            "content_type": meta.get("content_type"),
-                            "body_sha256": meta.get("body_sha256"),
-                            "body_bytes": meta.get("body_bytes"),
-                            "truncated": meta.get("truncated"),
-                            "analysis_mode": "passive_get_only",
-                            "redacted": true
-                        });
+                        let response_meta=safe_passive_response_metadata(
+                            &evidence.response_metadata
+                        );
                         safe_evidence.push(WebEvidenceInput {
                             summary:format!("Passive GET observation: {}",finding.category),
                             request_metadata_json:serde_json::json!({
@@ -467,6 +485,49 @@ mod tests {
         thread,
     };
     use web_security_testing::{CheckConfig, ScopeConfig};
+
+    #[test]
+    fn passive_metadata_allowlist_excludes_unknown_sensitive_fields() {
+        let raw=serde_json::json!({
+            "status":200,
+            "elapsed_ms":17,
+            "content_type":"text/html; charset=UTF-8; private=EXPOSE_ME",
+            "body_sha256":"a".repeat(64),
+            "body_bytes":2048,
+            "truncated":false,
+            "body_excerpt":"EXPOSE_ME",
+            "headers":{"Set-Cookie":"session=EXPOSE_ME"},
+            "future_response_snapshot":"EXPOSE_ME",
+            "request_tokens":"EXPOSE_ME"
+        });
+        let sanitized=safe_passive_response_metadata(&raw);
+        let serialized=sanitized.to_string();
+        assert!(!serialized.contains("EXPOSE_ME"));
+        assert!(!serialized.contains("body_excerpt"));
+        assert!(!serialized.contains("headers"));
+        assert_eq!(sanitized["content_type"],"text/html");
+        assert_eq!(sanitized["body_sha256"],"a".repeat(64));
+        assert_eq!(sanitized["analysis_mode"],"passive_get_only");
+        assert_eq!(sanitized["redacted"],true);
+    }
+
+    #[test]
+    fn malformed_passive_metadata_does_not_persist_unvalidated_strings() {
+        let raw=serde_json::json!({
+            "status":"200 confidential",
+            "elapsed_ms":"EXPOSE_ME",
+            "content_type":"text/html\r\nAuthorization: EXPOSE_ME",
+            "body_sha256":"EXPOSE_ME",
+            "body_bytes":"EXPOSE_ME",
+            "truncated":"EXPOSE_ME"
+        });
+        let sanitized=safe_passive_response_metadata(&raw);
+        let serialized=sanitized.to_string();
+        assert!(!serialized.contains("EXPOSE_ME"));
+        assert!(sanitized["content_type"].is_null());
+        assert!(sanitized["body_sha256"].is_null());
+        assert!(sanitized["status"].is_null());
+    }
 
     struct LocalSite {
         url: String,
