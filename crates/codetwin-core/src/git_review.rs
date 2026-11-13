@@ -205,6 +205,13 @@ fn run_git(
     for (name, value) in environment {
         command.env(name, value);
     }
+    // Suppress the console window a console-subsystem child (git) would otherwise
+    // flash when spawned from the windowless desktop GUI. No-op off Windows.
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
     let mut child = command.spawn().map_err(error)?;
     let writer = input.map(|bytes| {
         let mut stdin = child.stdin.take().expect("piped stdin");

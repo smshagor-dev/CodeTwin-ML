@@ -25,7 +25,8 @@
   },
   "bundle": {
     "active": true,
-    "targets": "all",
+    "targets": ["nsis"],
+    "licenseFile": "PRIVACY-POLICY.txt",
     "externalBin": [
       "binaries/codetwin-security",
       "binaries/codetwin-browser"

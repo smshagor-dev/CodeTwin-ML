@@ -150,18 +150,18 @@ describe("workspace API workflows", () => {
         graph_edge_count: 1,
         duration_ms: 5,
       };
-      if (command === "run_security_analysis") throw new Error("security unavailable");
+      if (command === "run_qa_discovery") throw new Error("qa unavailable");
       throw new Error("unexpected command " + command);
     });
 
     const result = await importProjectPath("/work/repo", {
       ...basePreferences,
-      auto_run_security_on_import: true,
+      auto_discover_tests_on_import: true,
     });
 
     expect(result.index.project_id).toBe("project-post-import");
     expect(result.postImportErrors).toHaveLength(1);
-    expect(result.postImportErrors[0]).toMatch(/security analysis/);
+    expect(result.postImportErrors[0]).toMatch(/QA discovery/);
   });
 
   it("runs only explicitly enabled post-import analysis", async () => {
@@ -202,6 +202,8 @@ describe("workspace API workflows", () => {
 
     const result = await importProjectPath("/work/repo", {
       ...basePreferences,
+      // Static security no longer runs on import even when this legacy flag is on;
+      // review is the on-device AI agent. Only test discovery runs here.
       auto_run_security_on_import: true,
       auto_discover_tests_on_import: true,
     });
@@ -210,8 +212,8 @@ describe("workspace API workflows", () => {
     expect(invokeMock.mock.calls.map((call) => call[0])).toEqual([
       "discover_project",
       "index_project",
-      "run_security_analysis",
       "run_qa_discovery",
     ]);
+    expect(invokeMock.mock.calls.map((call) => call[0])).not.toContain("run_security_analysis");
   });
 });

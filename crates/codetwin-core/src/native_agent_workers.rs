@@ -254,11 +254,18 @@ impl<'a> IsolatedWorker<'a> {
             return Err("Review authorization was cancelled before worker launch".into());
         }
         let begin = Instant::now();
-        let mut child = Command::new(&settings.docker)
+        let mut command = Command::new(&settings.docker);
+        command
             .args(&args)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stderr(Stdio::null());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        }
+        let mut child = command
             .spawn()
             .map_err(|e| format!("Could not start isolated container: {e}"))?;
         let status = loop {
@@ -416,7 +423,8 @@ fn verify_no_leftovers_with_cli(executable: &Path) -> Result<(), String> {
     // containers. Never persist or expose container names.
     let mut output = tempfile::tempfile().map_err(err)?;
     let stdout = output.try_clone().map_err(err)?;
-    let mut child = Command::new(executable)
+    let mut command = Command::new(executable);
+    command
         .args([
             "ps",
             "--all",
@@ -427,7 +435,13 @@ fn verify_no_leftovers_with_cli(executable: &Path) -> Result<(), String> {
         ])
         .stdin(Stdio::null())
         .stdout(Stdio::from(stdout))
-        .stderr(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    let mut child = command
         .spawn()
         .map_err(|_| "Could not launch local Docker cleanup verification")?;
     let start = Instant::now();
@@ -468,11 +482,18 @@ fn verify_no_leftovers_with_cli(executable: &Path) -> Result<(), String> {
 /// Limit Docker cleanup duration even if the Docker daemon is unresponsive.
 /// This does not prove cleanup if the CLI fails, so callers must surface that state.
 fn force_remove_container(docker: &Path, name: &str) -> Result<(), String> {
-    let mut child = Command::new(docker)
+    let mut command = Command::new(docker);
+    command
         .args(["rm", "-f", name])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    let mut child = command
         .spawn()
         .map_err(|_| "Could not launch bounded Docker cleanup")?;
     let start = Instant::now();

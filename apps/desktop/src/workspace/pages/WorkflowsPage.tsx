@@ -1,12 +1,13 @@
 import { listen } from "@tauri-apps/api/event";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { EmptyState, LoadingState, PageHeader, Panel, ProjectSelect, StatusBadge } from "../ui";
 import { useWorkspace } from "../WorkspaceContext";
+import { navigate } from "../routes";
 import {
   dagLevels, evidenceLabel, TERMINAL_RUN_STATES, workflowApi,
-  type ApprovalRequest, type CapabilityStatus, type CloudProviderStatus, type ConsentRecord, type Diagnostics,
-  type EgressPreview, type EvidenceGraph, type MemoryItem, type MemoryLayer, type ProviderRequestRecord,
+  type ApprovalRequest, type CapabilityStatus, type CloudProviderStatus, type ConsentRecord,
+  type EvidenceGraph, type MemoryItem, type MemoryLayer,
   type PlanInfo, type RetrievalResult, type RunDetail, type WorkerRole, type WorkflowEvent, type WorkflowRun,
 } from "../workflowApi";
 import { InsightsTab, ModelsTab, RunExtras, TeamTab } from "./PlatformPanels";
@@ -22,7 +23,7 @@ const TABS: Array<{ id: Tab; label: string }> = [
   { id: "insights", label: "Insights" },
   { id: "memory", label: "Memory" },
   { id: "knowledge", label: "Knowledge & conflicts" },
-  { id: "cloud", label: "Cloud & consent" },
+  { id: "cloud", label: "Offline Agent" },
   { id: "models", label: "Models & search" },
   { id: "team", label: "Team & API" },
   { id: "capabilities", label: "Capabilities" },
@@ -407,100 +408,39 @@ function CloudTab({ projectId }: { projectId: string }) {
   const onError = useErrorToast();
   const { setToast } = useWorkspace();
   const [status, setStatus] = useState<CloudProviderStatus | null>(null);
-  const [baseUrl, setBaseUrl] = useState("");
-  const [model, setModel] = useState("");
-  const [enabled, setEnabled] = useState(false);
-  const [token, setToken] = useState("");
-  const [diag, setDiag] = useState<Diagnostics | null>(null);
   const [consent, setConsent] = useState<ConsentRecord | null>(null);
-  const [draft, setDraft] = useState({ cloud: false, source: false, fallback: false, research: false, bytes: 24576 });
-  const [log, setLog] = useState<ProviderRequestRecord[]>([]);
-  const [prompt, setPrompt] = useState("");
-  const [preview, setPreview] = useState<EgressPreview | null>(null);
-  const [answer, setAnswer] = useState("");
-  const [sending, setSending] = useState(false);
 
   const load = useCallback(async () => {
     try {
-      const s = await workflowApi.cloudStatus();
-      setStatus(s); setBaseUrl(s.settings.base_url); setEnabled(s.settings.enabled); setModel(s.settings.role_models.default_cloud ?? "");
-      const c = await workflowApi.consent(projectId);
-      setConsent(c);
-      if (c) setDraft({ cloud: c.consent.allow_cloud, source: c.consent.allow_source_excerpts, fallback: c.consent.allow_local_fallback, research: c.allow_web_research, bytes: c.consent.max_payload_bytes });
-      setLog(await workflowApi.requestLog(projectId));
+      setStatus(await workflowApi.cloudStatus());
+      setConsent(await workflowApi.consent(projectId));
     } catch (e) { onError(e); }
   }, [projectId, onError]);
   useEffect(() => { void load(); }, [load]);
-  useEffect(() => {
-    const off = listen<{ text: string }>("cloud://delta", (e) => setAnswer((a) => a + e.payload.text));
-    return () => { void off.then((fn) => fn()); };
-  }, []);
-
-  const modelOptions = useMemo(() => diag?.models.map((m) => m.id) ?? [], [diag]);
   if (!status) return <LoadingState/>;
+  const onlineActive = status.settings.enabled || (!!consent && consent.consent.allow_cloud && !consent.revoked_ms);
   return (
     <div className="wf-grid">
-      <Panel title="OpenMindAI Cloud provider" className="wf-col">
+      <Panel title="Offline Agent" className="wf-col">
         <div className="ws-form-stack">
-          <label className="ws-field"><span>Base URL</span><input value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)}/></label>
-          <label className="ws-field"><span>Default model</span>
-            <input list="wf-models" value={model} onChange={(e) => setModel(e.target.value)} placeholder="openmindai-lite"/>
-            <datalist id="wf-models">{modelOptions.map((m) => <option key={m} value={m}/>)}</datalist>
-          </label>
-          <label className="ws-check-field"><input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)}/> Enable cloud provider</label>
-          <div className="ws-button-row"><button type="button" className="ws-button ws-button-primary" onClick={() => void workflowApi.saveCloudSettings(baseUrl, enabled, model || null).then(load).catch(onError)}>Save settings</button></div>
-          <label className="ws-field"><span>Developer key ({status.token_stored ? "stored" : "not stored"} · {status.credential_backend})</span>
-            <input type="password" autoComplete="off" value={token} onChange={(e) => setToken(e.target.value)} placeholder="Stored only in the OS credential store"/>
-          </label>
-          {status.credential_store && !status.credential_store.available && (
-            <p className="ws-form-help" role="alert"><StatusBadge status="blocked"/> OS credential store unavailable — keys cannot be stored or read, and are never kept in plaintext. {status.credential_store.guidance}</p>
-          )}
-          <div className="ws-button-row">
-            <button type="button" className="ws-button ws-button-secondary" disabled={!token} onClick={() => void workflowApi.setCloudToken(token).then(() => { setToken(""); setToast({ tone: "success", message: "Key stored in the OS credential store" }); return load(); }).catch(onError)}>Store key</button>
-            <button type="button" className="ws-button ws-button-secondary" disabled={!status.token_stored} onClick={() => void workflowApi.clearCloudToken().then(load).catch(onError)}>Remove key</button>
-            <button type="button" className="ws-button ws-button-secondary" disabled={!status.token_stored} onClick={() => void workflowApi.cloudDiagnostics().then(setDiag).catch(onError)}>Test connection</button>
-          </div>
-          {diag && <p className="ws-form-help" role="status">
-            {diag.authenticated ? `Connected in ${diag.latency_ms} ms · ${diag.models.length} model(s): ${diag.models.map((m) => `${m.id}${m.available ? "" : " (unavailable)"}`).join(", ")}` : `Not connected: ${diag.error}`}
-            {diag.credential_fingerprint && ` · key fingerprint ${diag.credential_fingerprint}`}
-          </p>}
+          <p className="ws-form-help">This project runs fully on-device via the OpenMind AI agent — <strong>AirLLM</strong> (primary) then <strong>llama.cpp</strong>. No online API connection.</p>
+          <div className="ws-button-row"><button type="button" className="ws-button ws-button-primary" onClick={() => navigate("setup-agent")}>Open Setup Agent</button></div>
         </div>
       </Panel>
-      <Panel title="Project data-disclosure consent" className="wf-col">
+      <Panel title="Online API" className="wf-col">
         <div className="ws-form-stack">
-          <p className="ws-form-help">{consent?.revoked_ms ? `Revoked ${time(consent.revoked_ms)}.` : consent ? `Granted by ${consent.consent.granted_by} on ${time(consent.consent.granted_ms)}.` : "No consent recorded: this project is offline-only."}</p>
-          <label className="ws-check-field"><input type="checkbox" checked={draft.cloud} onChange={(e) => setDraft({ ...draft, cloud: e.target.checked })}/> Allow redacted summaries to be sent to OpenMindAI Cloud</label>
-          <label className="ws-check-field"><input type="checkbox" checked={draft.source} disabled={!draft.cloud} onChange={(e) => setDraft({ ...draft, source: e.target.checked })}/> Also allow redacted source excerpts</label>
-          <label className="ws-check-field"><input type="checkbox" checked={draft.fallback} onChange={(e) => setDraft({ ...draft, fallback: e.target.checked })}/> Allow fallback to the local model if the cloud fails</label>
-          <label className="ws-check-field"><input type="checkbox" checked={draft.research} onChange={(e) => setDraft({ ...draft, research: e.target.checked })}/> Allow bounded public web research</label>
-          <label className="ws-field"><span>Max payload bytes</span><input type="number" min={1024} max={262144} value={draft.bytes} onChange={(e) => setDraft({ ...draft, bytes: Number(e.target.value) })}/></label>
-          <div className="ws-button-row">
-            <button type="button" className="ws-button ws-button-primary" onClick={() => void workflowApi.grantConsent(projectId, draft.cloud, draft.source, draft.fallback, draft.research, draft.bytes).then(load).catch(onError)}>Save consent</button>
-            <button type="button" className="ws-button ws-button-secondary" disabled={!consent || !!consent.revoked_ms} onClick={() => void workflowApi.revokeConsent(projectId).then(load).catch(onError)}>Revoke now</button>
-          </div>
+          {onlineActive ? <>
+            <p className="ws-form-help" role="alert"><StatusBadge status="degraded"/> An online API connection is still enabled for this project.</p>
+            <div className="ws-button-row"><button type="button" className="ws-button ws-button-secondary" onClick={() => void (async () => {
+              try {
+                await workflowApi.saveCloudSettings(status.settings.base_url, false, status.settings.role_models.default_cloud ?? null);
+                if (consent && !consent.revoked_ms) await workflowApi.revokeConsent(projectId);
+                setToast({ tone: "success", message: "Online API disabled — this project is now offline-only." });
+                await load();
+              } catch (e) { onError(e); }
+            })()}>Remove online API</button></div>
+          </> : <p className="ws-form-help"><StatusBadge status="active"/> Offline only — no online API connection is enabled for this project.</p>}
         </div>
-      </Panel>
-      <Panel title="Ask OpenMindAI (preview before sending)" className="wf-col-wide">
-        <div className="ws-form-stack">
-          <textarea rows={3} value={prompt} maxLength={8000} onChange={(e) => { setPrompt(e.target.value); setPreview(null); }} aria-label="Question"/>
-          <div className="ws-button-row"><button type="button" className="ws-button ws-button-secondary" disabled={!prompt.trim()} onClick={() => void workflowApi.previewQuestion(projectId, prompt).then(setPreview).catch(onError)}>Preview data to be sent</button></div>
-          {preview && <div className="ws-warning-box">
-            <p><strong>{preview.bytes} bytes</strong> to {preview.provider} / {preview.model}; {preview.redactions} secret(s) redacted; digest <code>{short(preview.sha256, 16)}</code></p>
-            <pre className="wf-report">{preview.request.messages.map((m) => `[${m.role}] ${m.content ?? ""}`).join("\n\n")}</pre>
-            <div className="ws-button-row"><button type="button" className="ws-button ws-button-primary" disabled={sending} onClick={() => {
-              setSending(true); setAnswer("");
-              void workflowApi.sendQuestion(projectId, prompt, preview.sha256).then((final) => setAnswer(final)).catch(onError).finally(() => { setSending(false); void load(); });
-            }}>{sending ? "Streaming…" : "Send exactly this"}</button></div>
-          </div>}
-          {answer && <><p className="ws-form-help">Model output is an unverified suggestion, not evidence.</p><pre className="wf-report" aria-live="polite">{answer}</pre></>}
-        </div>
-      </Panel>
-      <Panel title="Cloud request audit (metadata only)" className="wf-col-wide">
-        {log.length === 0 ? <p className="ws-form-help">No cloud requests for this project.</p> : (
-          <ul className="wf-tools">{log.map((r) => (
-            <li key={r.request_id}><StatusBadge status={r.outcome}/> <code>{r.model}</code> <small>{time(r.created_ms)} · HTTP {r.http_status ?? "—"} · {r.attempts} attempt(s) · {r.latency_ms} ms · {r.bytes_sent} B sent · {r.credits} credit(s){r.streamed ? " · streamed" : ""}</small></li>
-          ))}</ul>
-        )}
       </Panel>
     </div>
   );

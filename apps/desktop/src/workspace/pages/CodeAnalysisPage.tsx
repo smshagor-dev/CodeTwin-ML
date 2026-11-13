@@ -2,27 +2,16 @@ import { useEffect, useMemo, useState } from "react";
 
 import { workspaceApi } from "../api";
 import { Icon } from "../Icon";
-import type { FilePageCursor, SourceFileRecord, SymbolRecord } from "../types";
+import { AnnotatedFileViewer } from "../AnnotatedFileViewer";
+import type { SourceFileRecord, SymbolRecord } from "../types";
 import { EmptyState, PageHeader, Panel, ProjectSelect, StatusBadge, shortPath } from "../ui";
 import { useWorkspace } from "../WorkspaceContext";
 
-const FILE_PAGE_SIZE = 250;
-const SYMBOL_PAGE_SIZE = 500;
-
 export function CodeAnalysisPage() {
-  const { projects, activeProjectId, setActiveProjectId, activeProject, reindexProject, operation, setToast } = useWorkspace();
+  const { projects, activeProjectId, setActiveProjectId, setToast } = useWorkspace();
   const [files, setFiles] = useState<SourceFileRecord[]>([]);
   const [symbols, setSymbols] = useState<SymbolRecord[]>([]);
   const [query, setQuery] = useState(() => new URLSearchParams(window.location.hash.split("?")[1] ?? "").get("q") ?? "");
-  const [kind, setKind] = useState("all");
-  const [selectedFileId, setSelectedFileId] = useState<string | null>(null);
-  const [cursor, setCursor] = useState<FilePageCursor | null>(null);
-  const [nextCursor, setNextCursor] = useState<FilePageCursor | null>(null);
-  const [history, setHistory] = useState<(FilePageCursor | null)[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [refreshKey, setRefreshKey] = useState(0);
-  const [symbolLoading, setSymbolLoading] = useState(false);
-
   useEffect(() => {
     const syncQuery = () => {
       setQuery(new URLSearchParams(window.location.hash.split("?")[1] ?? "").get("q") ?? "");
@@ -31,61 +20,51 @@ export function CodeAnalysisPage() {
     return () => window.removeEventListener("hashchange", syncQuery);
   }, []);
 
-  useEffect(() => {
-    setCursor(null);
-    setHistory([]);
-    setSelectedFileId(null);
-  }, [activeProjectId]);
+  const [kind, setKind] = useState("all");
+  const [selectedFileId, setSelectedFileId] = useState<string | null>(null);
+  const [flagged, setFlagged] = useState<{ relative_path: string; findings: number; top_severity: string }[]>([]);
+  const [viewerPath, setViewerPath] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
+
+  async function load(projectId: string) {
+    setLoading(true);
+    try {
+      const [nextFiles, nextSymbols, nextFlagged] = await Promise.all([
+        workspaceApi.listFiles(projectId, null, 500),
+        workspaceApi.searchSymbols(projectId, "", null, 500),
+        workspaceApi.flaggedFiles(projectId).catch(() => []),
+      ]);
+      setFiles(nextFiles);
+      setSymbols(nextSymbols);
+      setFlagged(nextFlagged);
+      setSelectedFileId((current) => current && nextFiles.some((file) => file.id === current) ? current : nextFiles[0]?.id ?? null);
+      setViewerPath(nextFlagged[0]?.relative_path ?? nextFiles[0]?.relative_path ?? null);
+    } catch (error) {
+      setToast({ tone: "error", message: "Could not load code index: " + String(error) });
+    } finally {
+      setLoading(false);
+    }
+  }
 
   useEffect(() => {
-    let active = true;
     if (!activeProjectId) {
       setFiles([]);
       setSymbols([]);
-      setNextCursor(null);
       return;
     }
-    setLoading(true);
-    workspaceApi.listIndexedFilePage(activeProjectId, null, cursor, FILE_PAGE_SIZE)
-      .then((page) => {
-        if (!active) return;
-        setFiles(page.files);
-        setNextCursor(page.next_cursor);
-        setSelectedFileId(page.files[0]?.id ?? null);
-      })
-      .catch((error: unknown) => {
-        if (!active) return;
-        setFiles([]);
-        setNextCursor(null);
-        setToast({ tone: "error", message: "Could not load indexed files: " + String(error) });
-      })
-      .finally(() => { if (active) setLoading(false); });
-    return () => { active = false; };
-  }, [activeProjectId, cursor, refreshKey, setToast]);
-
-  useEffect(() => {
-    let active = true;
-    if (!selectedFileId) {
-      setSymbols([]);
-      return;
-    }
-    setSymbolLoading(true);
-    workspaceApi.listFileSymbols(selectedFileId, SYMBOL_PAGE_SIZE)
-      .then((result) => { if (active) setSymbols(result); })
-      .catch((error: unknown) => {
-        if (active) { setSymbols([]); setToast({ tone: "error", message: "Could not load symbols: " + String(error) }); }
-      })
-      .finally(() => { if (active) setSymbolLoading(false); });
-    return () => { active = false; };
-  }, [selectedFileId, setToast]);
+    void load(activeProjectId);
+  }, [activeProjectId]);
 
   const filteredSymbols = useMemo(() => {
     const normalized = query.trim().toLowerCase();
-    return symbols.filter((symbol) =>
-      (kind === "all" || symbol.kind === kind)
-      && (!normalized || symbol.name.toLowerCase().includes(normalized) || (symbol.qualified_name?.toLowerCase().includes(normalized) ?? false)),
-    );
-  }, [kind, query, symbols]);
+    return symbols.filter((symbol) => {
+      const file = files.find((item) => item.id === symbol.file_id);
+      const matchesText = !normalized || symbol.name.toLowerCase().includes(normalized) || (file?.relative_path.toLowerCase().includes(normalized) ?? false);
+      const matchesKind = kind === "all" || symbol.kind === kind;
+      const matchesFile = !selectedFileId || symbol.file_id === selectedFileId || Boolean(normalized);
+      return matchesText && matchesKind && matchesFile;
+    });
+  }, [files, kind, query, selectedFileId, symbols]);
 
   const languages = useMemo(() => {
     const counts = new Map<string, number>();
@@ -95,18 +74,7 @@ export function CodeAnalysisPage() {
 
   const kindCount = (value: string) => symbols.filter((symbol) => symbol.kind === value).length;
   const selectedFile = files.find((file) => file.id === selectedFileId) ?? null;
-
-  function nextPage() {
-    if (loading || !nextCursor) return;
-    setHistory((current) => [...current, cursor]);
-    setCursor(nextCursor);
-  }
-
-  function previousPage() {
-    if (loading || history.length === 0) return;
-    setCursor(history[history.length - 1]);
-    setHistory((current) => current.slice(0, -1));
-  }
+  const currentPath = viewerPath ?? selectedFile?.relative_path ?? null;
 
   if (!projects.length) {
     return <><PageHeader eyebrow="PERSISTED SOURCE INDEX" title="Code Analysis" description="Browse Tree-sitter files and symbols from the existing CodeTwin index."/>
@@ -118,33 +86,51 @@ export function CodeAnalysisPage() {
       <PageHeader
         eyebrow="PERSISTED SOURCE INDEX"
         title="Code Analysis"
-        description="Browse the complete project index in fixed-memory pages. Counts on this screen do not imply security scan coverage."
-        actions={<div className="ws-header-tools"><ProjectSelect projects={projects} value={activeProjectId} onChange={setActiveProjectId}/>{activeProject && <button className="ws-button ws-button-secondary" disabled={operation !== null} onClick={() => void reindexProject(activeProject).then(() => { setHistory([]); setCursor(null); setRefreshKey((value) => value + 1); })}><Icon name="refresh"/>Re-index</button>}</div>}
+        description="Browse indexed files and symbols. Search by name, path or symbol type."
+        actions={<div className="ws-header-tools"><ProjectSelect projects={projects} value={activeProjectId} onChange={setActiveProjectId}/></div>}
       />
 
-      <section className="ws-analysis-metrics">
-        <div><span><Icon name="file"/></span><strong>{(activeProject?.file_count ?? files.length).toLocaleString()}</strong><small>Total indexed files</small></div>
-        <div><span><Icon name="function"/></span><strong>{kindCount("function") + kindCount("method")}</strong><small>Selected file functions</small></div>
-        <div><span><Icon name="class"/></span><strong>{kindCount("class")}</strong><small>Selected file classes</small></div>
-        <div><span><Icon name="interface"/></span><strong>{kindCount("interface") + kindCount("type")}</strong><small>Selected file types</small></div>
-      </section>
-
-      <div className="ws-analysis-layout">
-        <Panel title="Files" action={<span className="ws-count">{languages.length} languages in current page</span>}>
-          <label className="ws-search-field"><Icon name="search" size={18}/><input aria-label="Filter loaded file and symbols" placeholder="Filter current page…" value={query} onChange={(event) => setQuery(event.target.value)}/></label>
-          <p className="ws-form-help">Path filtering here covers the current page. Search across all indexed paths from Workspace → Project scope.</p>
-          <div className="ws-language-strip">{languages.slice(0, 8).map(([language, count]) => <span key={language}>{language}<b>{count}</b></span>)}</div>
-          <div className="ws-file-list">
-            {files.filter((file) => !query.trim() || file.relative_path.toLowerCase().includes(query.trim().toLowerCase())).map((file) => (
-              <button key={file.id} className={file.id === selectedFileId ? "selected" : ""} onClick={() => setSelectedFileId(file.id)}>
-                <Icon name="file" size={17}/><span><strong title={file.relative_path}>{shortPath(file.relative_path, 46)}</strong><small>{file.language ?? "Unknown"} · {file.parse_state ?? "state unavailable"}</small></span>
+      {activeProjectId && flagged.length > 0 && (
+        <Panel title="Flagged files" action={<span className="ws-count">{flagged.length} with findings</span>}>
+          <div style={{ display: "flex", flexWrap: "wrap", gap: "8px" }}>
+            {flagged.map((f) => (
+              <button
+                key={f.relative_path}
+                className={`ws-button ws-button-secondary${currentPath === f.relative_path ? " selected" : ""}`}
+                title={`${f.relative_path} — ${f.findings} finding${f.findings === 1 ? "" : "s"} (${f.top_severity})`}
+                onClick={() => setViewerPath(f.relative_path)}
+              >
+                {f.relative_path.split("/").pop()} · {f.findings}
               </button>
             ))}
           </div>
-          <div className="ws-button-row">
-            <span className="ws-count">Page {history.length + 1} · {files.length} files</span>
-            <button className="ws-button ws-button-secondary" disabled={loading || history.length === 0} onClick={previousPage}>Previous</button>
-            <button className="ws-button ws-button-secondary" disabled={loading || !nextCursor} onClick={nextPage}>Next</button>
+        </Panel>
+      )}
+
+      {activeProjectId && currentPath && (
+        <AnnotatedFileViewer
+          projectId={activeProjectId}
+          relativePath={currentPath}
+        />
+      )}
+
+      <section className="ws-analysis-metrics">
+        <div><span><Icon name="file"/></span><strong>{files.length}</strong><small>Indexed files</small></div>
+        <div><span><Icon name="function"/></span><strong>{kindCount("function") + kindCount("method")}</strong><small>Functions & methods</small></div>
+        <div><span><Icon name="class"/></span><strong>{kindCount("class")}</strong><small>Classes</small></div>
+        <div><span><Icon name="interface"/></span><strong>{kindCount("interface") + kindCount("type")}</strong><small>Interfaces & types</small></div>
+      </section>
+
+      <div className="ws-analysis-layout">
+        <Panel title="Files" action={<span className="ws-count">{languages.length} languages</span>}>
+          <label className="ws-search-field"><Icon name="search" size={18}/><input aria-label="Search indexed files and symbols" placeholder="Search files or symbols…" value={query} onChange={(event) => setQuery(event.target.value)}/></label>
+          <div className="ws-language-strip">{languages.slice(0, 8).map(([language, count]) => <span key={language}>{language}<b>{count}</b></span>)}</div>
+          <div className="ws-file-list">
+            {files.filter((file) => !query.trim() || file.relative_path.toLowerCase().includes(query.trim().toLowerCase()) || symbols.some((symbol) => symbol.file_id === file.id && symbol.name.toLowerCase().includes(query.trim().toLowerCase()))).map((file) => (
+              <button key={file.id} className={file.id === selectedFileId ? "selected" : ""} onClick={() => { setSelectedFileId(file.id); setViewerPath(file.relative_path); }}>
+                <Icon name="file" size={17}/><span><strong title={file.relative_path}>{shortPath(file.relative_path, 46)}</strong><small>{file.language ?? "Unknown"} · {file.parse_state ?? "state unavailable"}</small></span>
+              </button>
+            ))}
           </div>
         </Panel>
 
@@ -153,7 +139,7 @@ export function CodeAnalysisPage() {
             <option value="all">All kinds</option><option value="function">Functions</option><option value="method">Methods</option><option value="class">Classes</option><option value="interface">Interfaces</option><option value="type">Types</option>
           </select>
         }>
-          {loading || symbolLoading ? <p className="ws-inline-empty">Loading persistent index…</p> : (
+          {loading ? <p className="ws-inline-empty">Loading persistent index…</p> : (
             <div className="ws-symbol-list">
               {filteredSymbols.map((symbol) => (
                 <div key={symbol.id}>
@@ -162,7 +148,6 @@ export function CodeAnalysisPage() {
                 </div>
               ))}
               {!filteredSymbols.length && <p className="ws-inline-empty">No symbols match the current file, search, and type filters.</p>}
-              {symbols.length === SYMBOL_PAGE_SIZE && <p className="ws-inline-empty">Displaying the first {SYMBOL_PAGE_SIZE} symbols in this file; additional symbols need their own page.</p>}
             </div>
           )}
           {selectedFile && <div className="ws-file-meta"><StatusBadge status={selectedFile.parse_state}/><span>{selectedFile.byte_size.toLocaleString()} bytes</span><span>{selectedFile.ast_root_kind ?? "AST root unavailable"}</span></div>}

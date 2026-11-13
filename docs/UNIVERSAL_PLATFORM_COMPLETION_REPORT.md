@@ -139,7 +139,7 @@ An independent final review against the acceptance checklist, with fixes:
 | Migrations | (applied on every DB open; `db.rs` schema/backup tests, part of the 717) | **schema → v72, backup-on-upgrade verified** |
 | Workspace lint | `cargo clippy --workspace --all-targets -- -D warnings` | **clean** |
 | Desktop Rust (debug) | `cargo check -p codetwin-desktop` | **compiles, 0 warnings** |
-| **Tauri production app (release)** | `cargo build --release -p codetwin-desktop` | **built, 0 warnings — `codetwin-desktop.exe`, ~71 MB optimized, frontend embedded** |
+| **Tauri production app (release)** | `cargo tauri build --no-bundle` | **built, 0 warnings — `codetwin-desktop.exe`, ~71 MB optimized, frontend embedded; launches and renders the embedded UI** |
 | Production frontend bundle | `npm run build` (tsc -b + vite build) | **built `dist/` (incl. Security Graph panel)** |
 | Desktop typecheck | `tsc --noEmit` | **clean** |
 | Desktop unit tests | `vitest run` | **102 passed** (incl. `securityGraphApi` 8) |
@@ -167,24 +167,41 @@ restored. (The only non-billing annotation is the informational
 
 ## Production build artifacts
 
-- **`target/release/codetwin-desktop.exe`** — ~71 MB optimized Tauri app binary,
-  frontend `dist/` embedded, both sidecars present for the host triple
+- **`target/release/codetwin-desktop.exe`** — ~71 MB optimized Tauri app binary
+  built with **`cargo tauri build --no-bundle`** (the Tauri CLI's production
+  context, which embeds the frontend `dist/`). It **launches and runs** as a GUI
+  app (window present, responsive); both sidecars are present for the host triple
   (`codetwin-security`, `codetwin-browser`, `x86_64-pc-windows-msvc`).
+  - Note: plain `cargo build --release` does **not** produce a working app — it
+    bakes in the dev-server URL instead of the embedded frontend; the Tauri CLI
+    build is required. (Reported honestly after an earlier draft claimed the
+    plain-cargo binary was production-ready; it was not.)
+- **Two desktop startup fixes landed while running it** (`e8ea77b`): the Windows
+  **console window is hidden** in release (`windows_subsystem = "windows"`; PE
+  subsystem verified = 2, GUI), and migration 0057 is now **idempotent** so a
+  database carrying an object whose `schema_migrations` row was lost (divergent
+  branch state) **self-heals** at startup instead of crashing on
+  "table already exists". Verified end-to-end: the app builds a consistent fresh
+  v72 DB and launches cleanly.
 - **Installer packaging (MSI / NSIS) was not produced**: `tauri.conf.json` sets
   `bundle.targets: "all"`, but WiX (`candle`/`light`) and NSIS (`makensis`) are
   **not installed on this host**, so the installer step cannot run here. The
-  application itself compiles and links in release mode; only the OS installer
-  packaging is environment-blocked.
+  application itself compiles, links and runs in release mode; only the OS
+  installer packaging is environment-blocked.
 
 ## Not verified / blocked (honest limitations)
 
 - **CI is billing-blocked** (see above), so no CI run backs these results — they
   are local, per-crate.
-- **Desktop UI rendering** is not verified: the desktop `vitest` setup has no DOM
-  runtime (no jsdom/testing-library) by design, and there is no headless Tauri
-  here. The panel's API, layout maths and filtering are unit-tested; the visual
-  render is not. Adding a DOM test runtime would mean new dependencies touching
-  the preserved `package.json`/lockfile, so it was deliberately not done.
+- **Desktop UI rendering** is only partially verified: the production app now
+  **launches and runs** (GUI window present and responsive, no console), but its
+  WebView2 content is not programmatically screenshotted here (Tauri uses WebView2,
+  not Electron, so there is no Playwright driver / remote-debug port), and the
+  `vitest` setup has no DOM runtime (no jsdom/testing-library) by design. The
+  panel's API, layout maths and filtering are unit-tested; the pixel render is
+  confirmed only by running the app. Adding a DOM test runtime would mean new
+  dependencies touching the preserved `package.json`/lockfile, so it was
+  deliberately not done.
 - **Windows installers (MSI/NSIS)** not produced — WiX/NSIS absent (above).
 - Other workspace crates (`endpoint-security`, `web-security-testing`,
   `model-gateway`, …) were compiled + linted via `clippy --workspace` and

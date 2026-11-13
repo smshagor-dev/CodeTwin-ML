@@ -19,7 +19,20 @@ use thiserror::Error;
 use tree_sitter::{Language, Parser, Query, QueryCursor, StreamingIterator};
 use walkdir::{DirEntry, WalkDir};
 
-const MAX_SOURCE_BYTES: u64 = 5 * 1024 * 1024;
+// Per-file ceiling: a single source file is read fully into memory and handed to
+// tree-sitter, so an absurdly large (usually generated/minified) blob can OOM or
+// stall the parser. This is the one safety rail kept on the full scan; raised to
+// 64 MiB so every realistic hand-written source file is parsed. A file over this
+// is still *detected and reported* (inventoried as `source_too_large`), never
+// silently dropped.
+const MAX_SOURCE_BYTES: u64 = 64 * 1024 * 1024;
+// Whole-project ceilings are intentionally unbounded: a project scan must detect
+// and scan every file/line, however large the repo, and must not stop early or
+// fake a fast finish. The user-facing control for a runaway scan is cancellation
+// (checked every iteration of the walk), not a hidden count/byte/time cap.
+const MAX_PROJECT_SOURCE_FILES: usize = usize::MAX;
+const MAX_PROJECT_SOURCE_BYTES: u64 = u64::MAX;
+const MAX_PROJECT_INDEX_ELAPSED: Duration = Duration::MAX;
 const TYPESCRIPT_DEFINITIONS_QUERY: &str = include_str!("../queries/typescript.scm");
 pub const INDEXER_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const QUERY_VERSION: &str = "definitions-v2-imports-v3-routes-v46-handlers-v35";
@@ -1054,8 +1067,8 @@ mod tests {
 
     use super::{
         index_project, index_project_with_cancel, index_project_with_cancel_and_progress,
-        index_project_with_limits, language_spec, parse_source, sha256_hex, IndexError, IndexLimits,
-        IndexedFile, ParseState, ScanPhase, ScanProgress,
+        index_project_with_limits, index_project_with_limits_and_cancel, language_spec, parse_source,
+        sha256_hex, IndexError, IndexLimits, IndexedFile, ParseState, ScanPhase, ScanProgress,
     };
 
     fn parse_fixture(path: &str, source: &str) -> IndexedFile {
@@ -1464,10 +1477,21 @@ export const exportedArrow = async () => 3;
         fs::create_dir_all(dir.path().join("src")).unwrap();
         fs::write(dir.path().join("src/app.ts"), "export function run() { return 1; }").unwrap();
         fs::write(dir.path().join("notes.txt"), "plain text, no parser").unwrap();
-        let huge = "a".repeat((super::MAX_SOURCE_BYTES + 1) as usize);
-        fs::write(dir.path().join("big.ts"), &huge).unwrap();
+        // Oversized relative to an explicit small per-file cap, so the "too large"
+        // skip path is exercised without allocating a 64 MiB fixture (the real
+        // per-file cap). Production uses no file-count/byte/time cap at all.
+        fs::write(dir.path().join("big.ts"), "a".repeat(2_048)).unwrap();
 
-        let (_result, events) = collect_progress(dir.path(), &BTreeMap::new());
+        let flag = AtomicBool::new(false);
+        let mut events = Vec::new();
+        index_project_with_limits_and_cancel(
+            dir.path(),
+            &BTreeMap::new(),
+            IndexLimits { max_file_bytes: 1_024, ..IndexLimits::default() },
+            Some(&flag),
+            Some(&mut |event| events.push(event)),
+        )
+        .expect("index with progress");
 
         // First event is discovery, last is completion.
         assert_eq!(events.first().map(|e| e.phase), Some(ScanPhase::Discovery));

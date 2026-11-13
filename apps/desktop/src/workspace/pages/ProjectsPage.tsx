@@ -234,7 +234,8 @@ export function ProjectsPage() {
                   </div></Disclosure></>}
                 </div>
                 <div className="ws-button-row">
-                  <button className="ws-button ws-button-primary" onClick={() => navigate("code-analysis")}><Icon name="code"/>Open Code Analysis</button>
+                  <button className="ws-button ws-button-primary" onClick={() => { setActiveProjectId(selected.id); navigate("workspace"); }}><Icon name="activity"/>Open Workspace</button>
+                  <button className="ws-button ws-button-secondary" onClick={() => { setActiveProjectId(selected.id); navigate("code-analysis"); }}><Icon name="code"/>Open Code Analysis</button>
                   <button className="ws-button ws-button-secondary" onClick={() => void reindexProject(selected)} disabled={operation !== null}><Icon name="refresh"/>Re-index</button>
                   <button className="ws-button ws-button-secondary" onClick={() => void reindexProject(selected, true)} disabled={operation !== null}>Full rebuild</button>
                   <button className="ws-button ws-button-danger-ghost" onClick={() => setRemoveTarget(selected)}><Icon name="trash"/>Remove</button>

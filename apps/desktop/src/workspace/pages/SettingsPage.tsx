@@ -43,9 +43,8 @@ export function SettingsPage() {
           <label className="ws-field"><span>Theme</span><select value={draft.theme} onChange={(event) => patch({ theme: event.target.value as AppPreferences["theme"] })}><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></label>
         </div>
         <div className="ws-preference-row">
-          <div><h3>On project import</h3><p>Static analysis and discovery only.</p></div>
+          <div><h3>On project import</h3><p>Test and config discovery only. Security review is the on-device AI agent (Account → Setup Agent).</p></div>
           <div className="ws-form-stack">
-            <label className="ws-check-field"><input type="checkbox" checked={draft.auto_run_security_on_import} onChange={(event) => patch({ auto_run_security_on_import: event.target.checked })}/><span><strong>Run static security analysis</strong><small>Does not test registered websites.</small></span></label>
             <label className="ws-check-field"><input type="checkbox" checked={draft.auto_discover_tests_on_import} onChange={(event) => patch({ auto_discover_tests_on_import: event.target.checked })}/><span><strong>Discover tests and configs</strong><small>Does not execute repository tests.</small></span></label>
           </div>
         </div>

@@ -553,6 +553,45 @@ mod tests {
     }
 
     #[test]
+    fn reapplies_a_version_whose_objects_exist_but_record_was_lost() {
+        // Reproduces a real divergent state (branch-switching / an incomplete
+        // rollback that dropped migration 57's version row but left its tables):
+        // on the next open the idempotent migration must re-apply as a no-op and
+        // re-record the version, instead of crashing on "table already exists".
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("codetwin.sqlite3");
+        {
+            let db = Database::open(&path).expect("open + migrate");
+            assert_eq!(db.schema_version().unwrap(), Some(LATEST_SCHEMA_VERSION));
+            // Lose ONLY the version-57 record; its objects (tables + trigger) stay.
+            db.connection()
+                .execute("DELETE FROM schema_migrations WHERE version = 57", [])
+                .unwrap();
+            let orphan: bool = db
+                .connection()
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='workflow_reports')",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert!(orphan, "the v57 table is still present without its version row");
+        }
+        // Reopen: must NOT crash on the existing v57 objects, and must self-heal.
+        let db = Database::open(&path).expect("reopen self-heals instead of crashing");
+        assert_eq!(db.schema_version().unwrap(), Some(LATEST_SCHEMA_VERSION));
+        let has_57: bool = db
+            .connection()
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = 57)",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(has_57, "version 57 is recorded again after the self-heal");
+    }
+
+    #[test]
     fn endpoint_security_migration_rolls_back_and_reapplies() {
         let dir = tempfile::tempdir().expect("temp dir");
         let path = dir.path().join("soc.sqlite3");

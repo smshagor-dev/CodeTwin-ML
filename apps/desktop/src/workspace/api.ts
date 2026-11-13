@@ -512,6 +512,65 @@ export const workspaceApi = {
   securityFindings(projectId: string, status: string | null = null, limit = 500) {
     return invoke<SecurityFindingRecord[]>("list_security_findings", { projectId, status, limit });
   },
+  readSourceFile(projectId: string, relativePath: string) {
+    return invoke<{ relative_path: string; text: string; line_count: number; byte_size: number; truncated: boolean }>(
+      "read_source_file",
+      { projectId, relativePath },
+    );
+  },
+  listFileFindings(projectId: string, relativePath: string) {
+    return invoke<{ line_start: number; line_end: number; severity: string; category: string; title: string; description: string; cwe: string | null; status: string }[]>(
+      "list_file_findings",
+      { projectId, relativePath },
+    );
+  },
+  detectAgentHardware() {
+    return invoke<string>("detect_agent_hardware");
+  },
+  downloadAgentModel(repo: string, file: string) {
+    return invoke<string>("download_agent_model", { repo, file });
+  },
+  cancelAgentDownload(file: string) {
+    return invoke<void>("cancel_agent_download", { file });
+  },
+  agentModelsStatus() {
+    return invoke<string>("agent_models_status");
+  },
+  agentRuntimeStatus() {
+    return invoke<{ runtime_present: boolean; connected: boolean; port: number; model: string | null }>(
+      "agent_runtime_status",
+    );
+  },
+  ensureAgentRuntime() {
+    return invoke<string>("ensure_agent_runtime");
+  },
+  agentConnect(file: string) {
+    return invoke<{ runtime_present: boolean; connected: boolean; port: number; model: string | null }>(
+      "agent_connect",
+      { file },
+    );
+  },
+  agentDisconnect() {
+    return invoke<void>("agent_disconnect");
+  },
+  agentProbe(prompt: string) {
+    return invoke<string>("agent_probe", { prompt });
+  },
+  agentReviewFile(projectId: string, relativePath: string) {
+    return invoke<{ findings: { line: number; severity: string; cwe: string; title: string; fix: string }[]; line_count: number }>(
+      "agent_review_file",
+      { projectId, relativePath },
+    );
+  },
+  agentChat(projectId: string, messages: { role: "user" | "assistant"; content: string }[]) {
+    return invoke<string>("agent_chat", { projectId, messages });
+  },
+  flaggedFiles(projectId: string) {
+    return invoke<{ relative_path: string; findings: number; top_severity: string }[]>(
+      "list_flagged_files",
+      { projectId },
+    );
+  },
   securityHistory(projectId: string, limit = 50) {
     return invoke<SecurityRunRecord[]>("security_history", { projectId, limit });
   },
@@ -969,14 +1028,8 @@ export async function importProjectPath(
   const index = await workspaceApi.indexProject(normalizedPath);
 
   const postImportErrors: string[] = [];
-  if (preferences.auto_run_security_on_import) {
-    onStage?.("security");
-    try {
-      await workspaceApi.runSecurity(index.project_id);
-    } catch (error) {
-      postImportErrors.push("security analysis: " + String(error));
-    }
-  }
+  // Static security analysis is no longer run on import; the on-device AI agent
+  // review (Account → Setup Agent, or Workspace "Scan now") is the review path.
   if (preferences.auto_discover_tests_on_import) {
     onStage?.("testing");
     try {

@@ -403,6 +403,12 @@ fn git_log_command(root: &Path, max_commits: usize) -> Command {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    // Suppress the console window git would otherwise flash from the windowless GUI.
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
     command
 }
 
@@ -521,13 +527,20 @@ fn is_shallow(root: &Path) -> bool {
     if git.is_dir() {
         return git.join("shallow").is_file();
     }
-    Command::new("git")
+    let mut command = Command::new("git");
+    command
         .arg("-C")
         .arg(root)
         .args(["rev-parse", "--is-shallow-repository"])
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .stdin(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    command
         .output()
         .is_ok_and(|output| output.stdout.starts_with(b"true"))
 }

@@ -168,9 +168,12 @@ export function AutonomousPage() {
         browser: {
           scope,
           identity_id: identity,
-          max_pages: 20,
-          max_states: 60,
-          duration_ms: 120000,
+          // High ceilings, not tight budgets: the crawl stops when the link queue
+          // drains, so these let an authorized scan reach every page/state instead
+          // of cutting off after the first handful. Duration is a 1h safety stop.
+          max_pages: 100000,
+          max_states: 100000,
+          duration_ms: 3600000,
           headless,
         },
         contract: contract ? { ...contract, scope } : null,

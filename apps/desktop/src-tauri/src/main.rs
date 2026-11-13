@@ -1,4 +1,9 @@
+// Release builds are a GUI app: do not allocate a console window on Windows.
+// (Debug builds keep the console so dev logs/stdout remain visible.)
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod adversarial_commands;
+mod agent_runtime;
 mod autonomous_commands;
 mod benchmark_commands;
 mod data_dir;
@@ -12,6 +17,7 @@ mod native_agent_reasoning_commands;
 mod native_orchestration_commands;
 mod network_assessment_commands;
 mod platform_commands;
+mod privacy_consent;
 mod qa_commands;
 mod repair_commands;
 mod research_report_commands;
@@ -681,6 +687,175 @@ fn get_file(
     })
 }
 
+/// One source file's text, read fresh from disk for the annotated code viewer.
+#[derive(serde::Serialize)]
+struct SourceFileContent {
+    relative_path: String,
+    text: String,
+    line_count: usize,
+    byte_size: u64,
+    truncated: bool,
+}
+
+/// Read one project file's source for the line-by-line annotated viewer.
+/// Traversal-safe (the canonicalized target must stay inside the canonicalized
+/// project root) and size-bounded so a huge file cannot stall the UI. Read-only.
+#[tauri::command]
+fn read_source_file(
+    project_id: String,
+    relative_path: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<SourceFileContent, String> {
+    const MAX_VIEW_BYTES: u64 = 4 * 1024 * 1024;
+    with_database(&state, |database| {
+        let root: String = database
+            .connection()
+            .query_row(
+                "SELECT root_path FROM projects WHERE id = ?1",
+                [&project_id],
+                |row| row.get(0),
+            )
+            .map_err(|error| format!("unknown project: {error}"))?;
+        let root = std::path::Path::new(&root)
+            .canonicalize()
+            .map_err(|error| format!("project root unavailable: {error}"))?;
+        let resolved = root
+            .join(&relative_path)
+            .canonicalize()
+            .map_err(|error| format!("file unavailable: {error}"))?;
+        if !resolved.starts_with(&root) {
+            return Err("path escapes the project root".into());
+        }
+        let byte_size = std::fs::metadata(&resolved)
+            .map_err(|error| error.to_string())?
+            .len();
+        let truncated = byte_size > MAX_VIEW_BYTES;
+        let mut bytes = std::fs::read(&resolved).map_err(|error| error.to_string())?;
+        bytes.truncate(byte_size.min(MAX_VIEW_BYTES) as usize);
+        let text = String::from_utf8_lossy(&bytes).into_owned();
+        let line_count = text.lines().count();
+        Ok(SourceFileContent {
+            relative_path,
+            text,
+            line_count,
+            byte_size,
+            truncated,
+        })
+    })
+}
+
+/// A security finding anchored to a line range of one file, for the viewer.
+#[derive(serde::Serialize)]
+struct FileFinding {
+    line_start: i64,
+    line_end: i64,
+    severity: String,
+    category: String,
+    title: String,
+    description: String,
+    cwe: Option<String>,
+    status: String,
+}
+
+/// Line-anchored findings for ONE file, joined via `finding_evidence.uri` (the
+/// file's relative path). This covers findings whose `file_id` is null (lexical /
+/// taint / crypto leads anchor by evidence path, not file id). Read-only.
+#[tauri::command]
+fn list_file_findings(
+    project_id: String,
+    relative_path: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<Vec<FileFinding>, String> {
+    with_database(&state, |database| {
+        let connection = database.connection();
+        let mut statement = connection
+            .prepare(
+                "SELECT ev.line_start, ev.line_end, fi.severity, fi.category, fi.title, \
+                        fi.description, fi.cwe, fi.status \
+                 FROM findings fi \
+                 JOIN finding_evidence ev ON ev.finding_id = fi.id \
+                 WHERE fi.project_id = ?1 AND ev.uri = ?2 \
+                   AND ev.line_start IS NOT NULL AND ev.line_start > 0 \
+                 ORDER BY ev.line_start, ev.line_end",
+            )
+            .map_err(|error| error.to_string())?;
+        let rows = statement
+            .query_map([project_id.as_str(), relative_path.as_str()], |row| {
+                let line_start: i64 = row.get::<_, Option<i64>>(0)?.unwrap_or(0);
+                Ok(FileFinding {
+                    line_start,
+                    line_end: row.get::<_, Option<i64>>(1)?.unwrap_or(line_start),
+                    severity: row.get::<_, Option<String>>(2)?.unwrap_or_default(),
+                    category: row.get::<_, Option<String>>(3)?.unwrap_or_default(),
+                    title: row.get::<_, Option<String>>(4)?.unwrap_or_default(),
+                    description: row.get::<_, Option<String>>(5)?.unwrap_or_default(),
+                    cwe: row.get::<_, Option<String>>(6)?,
+                    status: row.get::<_, Option<String>>(7)?.unwrap_or_default(),
+                })
+            })
+            .map_err(|error| error.to_string())?;
+        let mut findings = Vec::new();
+        for row in rows {
+            findings.push(row.map_err(|error| error.to_string())?);
+        }
+        Ok(findings)
+    })
+}
+
+/// A file that has at least one line-anchored finding, for the viewer's picker.
+#[derive(serde::Serialize)]
+struct FlaggedFile {
+    relative_path: String,
+    findings: i64,
+    top_severity: String,
+}
+
+/// Files with line-anchored findings (via `finding_evidence.uri`), ranked by
+/// worst severity then count — the entry points for the annotated viewer. These
+/// include non-code files (docs/config) that carry lexical findings but are not
+/// in the parser-indexed file list. Read-only.
+#[tauri::command]
+fn list_flagged_files(
+    project_id: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<Vec<FlaggedFile>, String> {
+    with_database(&state, |database| {
+        let connection = database.connection();
+        let mut statement = connection
+            .prepare(
+                "SELECT ev.uri, COUNT(*) AS n, \
+                        MIN(CASE fi.severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 \
+                            WHEN 'medium' THEN 2 WHEN 'low' THEN 3 ELSE 4 END) AS sev \
+                 FROM findings fi \
+                 JOIN finding_evidence ev ON ev.finding_id = fi.id \
+                 WHERE fi.project_id = ?1 AND ev.uri IS NOT NULL AND ev.line_start > 0 \
+                 GROUP BY ev.uri ORDER BY sev ASC, n DESC LIMIT 500",
+            )
+            .map_err(|error| error.to_string())?;
+        let rows = statement
+            .query_map([project_id.as_str()], |row| {
+                let severity = match row.get::<_, Option<i64>>(2)?.unwrap_or(4) {
+                    0 => "critical",
+                    1 => "high",
+                    2 => "medium",
+                    3 => "low",
+                    _ => "info",
+                };
+                Ok(FlaggedFile {
+                    relative_path: row.get::<_, Option<String>>(0)?.unwrap_or_default(),
+                    findings: row.get::<_, Option<i64>>(1)?.unwrap_or(0),
+                    top_severity: severity.to_string(),
+                })
+            })
+            .map_err(|error| error.to_string())?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(|error| error.to_string())?);
+        }
+        Ok(out)
+    })
+}
+
 #[tauri::command]
 fn list_file_symbols(
     file_id: String,
@@ -1242,6 +1417,168 @@ fn run_release_smoke(
     Ok(())
 }
 
+/// Detected PC hardware for the Setup Agent model picker. Windows: `nvidia-smi`
+/// for accurate NVIDIA VRAM plus CIM for RAM/CPU/GPU/os. Returns raw JSON so the
+/// UI can rank models by what the machine can run. Read-only; no console window.
+#[tauri::command]
+fn detect_agent_hardware() -> Result<String, String> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let script = concat!(
+            "$ErrorActionPreference='SilentlyContinue';",
+            "$gpu=Get-CimInstance Win32_VideoController|ForEach-Object{[pscustomobject]@{name=$_.Name;vram_mb=[int]([math]::Round(($_.AdapterRAM)/1MB))}};",
+            "$nv=@();try{$raw=& nvidia-smi --query-gpu=name,memory.total --format=csv,noheader,nounits 2>$null;foreach($l in $raw){if($l){$p=$l -split ',';$nv+=[pscustomobject]@{name=$p[0].Trim();vram_mb=[int]($p[1].Trim())}}}}catch{};",
+            "$cs=Get-CimInstance Win32_ComputerSystem;$cpu=Get-CimInstance Win32_Processor|Select-Object -First 1;",
+            "[pscustomobject]@{gpus=@($gpu);nvidia=@($nv);total_ram_mb=[int]([math]::Round($cs.TotalPhysicalMemory/1MB));cpu=$cpu.Name;logical_cores=[int]$cpu.NumberOfLogicalProcessors;os=(Get-CimInstance Win32_OperatingSystem).Caption}|ConvertTo-Json -Depth 4 -Compress"
+        );
+        let mut command = std::process::Command::new("powershell");
+        command.args(["-NoProfile", "-NonInteractive", "-Command", script]);
+        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        let output = command.output().map_err(|e| e.to_string())?;
+        let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        if text.is_empty() {
+            return Err("hardware probe returned no data".into());
+        }
+        Ok(text)
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(r#"{"gpus":[],"nvidia":[],"total_ram_mb":0,"cpu":"","logical_cores":0,"os":""}"#.to_string())
+    }
+}
+
+/// Start downloading one model file (e.g. a GGUF) from Hugging Face into the local
+/// models dir. Fire-and-forget: it streams to `<file>.part`, then renames to the
+/// final name on success; progress is read back via `agent_models_status`. The
+/// model then runs locally (offline). `repo`/`file` are strictly validated.
+#[tauri::command]
+fn download_agent_model(repo: String, file: String, app: tauri::AppHandle) -> Result<String, String> {
+    let ok = |s: &str| {
+        !s.is_empty()
+            && s.len() < 200
+            && !s.contains("..")
+            && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/'))
+    };
+    if !ok(&repo) || !ok(&file) || file.contains('/') {
+        return Err("invalid model repo or file name".into());
+    }
+    let models_dir = app
+        .path()
+        .codetwin_data_dir()
+        .map_err(|e| e.to_string())?
+        .join("models");
+    std::fs::create_dir_all(&models_dir).map_err(|e| e.to_string())?;
+    let dest = models_dir.join(&file);
+    let part = models_dir.join(format!("{file}.part"));
+    let url = format!("https://huggingface.co/{repo}/resolve/main/{file}?download=true");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let pidfile = models_dir.join(format!("{file}.pid"));
+        let ps = format!(
+            "$ErrorActionPreference='Stop'; $PID | Out-File -Encoding ascii -NoNewline '{pid}'; try {{ & curl.exe -L --fail --silent --show-error -o '{part}' '{url}'; if($LASTEXITCODE -eq 0){{ Move-Item -Force '{part}' '{dest}' }} }} finally {{ Remove-Item -Force -ErrorAction SilentlyContinue '{pid}' }}",
+            pid = pidfile.display(),
+            part = part.display(),
+            url = url,
+            dest = dest.display()
+        );
+        let mut command = std::process::Command::new("powershell");
+        command.args(["-NoProfile", "-NonInteractive", "-Command", &ps]);
+        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        command
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        command
+            .spawn()
+            .map_err(|e| format!("could not start download: {e}"))?;
+    }
+    #[cfg(not(windows))]
+    {
+        let sh = format!(
+            "curl -L --fail -s -o '{part}' '{url}' && mv -f '{part}' '{dest}'",
+            part = part.display(),
+            url = url,
+            dest = dest.display()
+        );
+        std::process::Command::new("sh")
+            .arg("-c")
+            .arg(&sh)
+            .spawn()
+            .map_err(|e| format!("could not start download: {e}"))?;
+    }
+    Ok(dest.to_string_lossy().to_string())
+}
+
+/// Downloaded/partial model files with sizes (JSON) for the Setup Agent UI.
+#[tauri::command]
+fn agent_models_status(app: tauri::AppHandle) -> Result<String, String> {
+    let models_dir = app
+        .path()
+        .codetwin_data_dir()
+        .map_err(|e| e.to_string())?
+        .join("models");
+    let mut rows: Vec<serde_json::Value> = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(&models_dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.ends_with(".pid") {
+                continue;
+            }
+            // Read the size via an open handle: Windows caches the dir-entry size
+            // while another process (curl) is appending, so entry.metadata() reads
+            // stale and the UI can't compute a download speed.
+            let size = std::fs::File::open(entry.path())
+                .and_then(|f| f.metadata())
+                .map(|m| m.len())
+                .or_else(|_| entry.metadata().map(|m| m.len()))
+                .unwrap_or(0);
+            let downloading = name.ends_with(".part");
+            rows.push(serde_json::json!({
+                "file": name.trim_end_matches(".part"),
+                "bytes": size,
+                "downloading": downloading,
+            }));
+        }
+    }
+    serde_json::to_string(&rows).map_err(|e| e.to_string())
+}
+
+/// Cancel an in-progress model download: kill the downloader process tree (via
+/// the recorded PID) and remove the partial file. A completed model is untouched.
+#[tauri::command]
+fn cancel_agent_download(file: String, app: tauri::AppHandle) -> Result<(), String> {
+    let ok = !file.is_empty()
+        && file.len() < 200
+        && !file.contains("..")
+        && file.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
+    if !ok {
+        return Err("invalid file name".into());
+    }
+    let models_dir = app
+        .path()
+        .codetwin_data_dir()
+        .map_err(|e| e.to_string())?
+        .join("models");
+    let pidfile = models_dir.join(format!("{file}.pid"));
+    #[cfg(windows)]
+    if let Ok(pid) = std::fs::read_to_string(&pidfile) {
+        if let Ok(pid) = pid.trim().parse::<u32>() {
+            use std::os::windows::process::CommandExt;
+            let mut kill = std::process::Command::new("taskkill");
+            kill.args(["/F", "/T", "/PID", &pid.to_string()]);
+            kill.creation_flags(0x0800_0000);
+            kill.stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null());
+            let _ = kill.status();
+        }
+    }
+    let _ = std::fs::remove_file(models_dir.join(format!("{file}.part")));
+    let _ = std::fs::remove_file(&pidfile);
+    Ok(())
+}
+
 fn main() {
     match release_smoke_request() {
         Ok(Some((fixture, database_path))) => {
@@ -1456,6 +1793,20 @@ fn main() {
             list_project_files,
             list_indexed_file_page,
             get_file,
+            read_source_file,
+            list_file_findings,
+            list_flagged_files,
+            detect_agent_hardware,
+            download_agent_model,
+            agent_models_status,
+            cancel_agent_download,
+            agent_runtime::agent_runtime_status,
+            agent_runtime::ensure_agent_runtime,
+            agent_runtime::agent_connect,
+            agent_runtime::agent_disconnect,
+            agent_runtime::agent_probe,
+            agent_runtime::agent_review_file,
+            agent_runtime::agent_chat,
             list_file_symbols,
             search_symbols,
             get_symbol,
@@ -1565,6 +1916,8 @@ fn main() {
             search_workspace,
             get_app_preferences,
             save_app_preferences,
+            privacy_consent::get_privacy_consent,
+            privacy_consent::accept_privacy_consent,
             system_status,
             prepare_guided_security_test,
             approve_guided_security_plan,

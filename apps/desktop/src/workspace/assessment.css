@@ -180,7 +180,7 @@
 .aw .aw-ts { color: var(--aw-faint); }
 .aw .aw-tag { min-width: 96px; font-size: 11px; font-weight: 700; letter-spacing: .04em; color: var(--aw-accent); }
 .aw .aw-agent { color: var(--aw-violet); text-transform: capitalize; }
-.aw .aw-msg { min-width: 0; overflow-wrap: anywhere; color: #d4d6db; }
+.aw .aw-msg { min-width: 0; overflow-wrap: anywhere; white-space: pre-wrap; color: #d4d6db; }
 .aw .aw-dur { color: var(--aw-faint); font-size: 11.5px; }
 .aw .aw-stage-ok .aw-tag { color: var(--aw-success); }
 .aw .aw-stage-error .aw-tag, .aw .aw-stage-denied .aw-tag, .aw .aw-stage-cancelled .aw-tag { color: var(--aw-critical); }
@@ -272,6 +272,64 @@
 
 .aw.aw-empty { height: auto; padding: 48px 24px; text-align: center; display: block; }
 .aw.aw-empty h1 { margin: 0 0 8px; font-size: 20px; }
+
+/* Previous-projects menu on the clean workspace landing */
+.aw-recent { margin: 20px auto 24px; max-width: 560px; text-align: left; }
+.aw-recent-title { margin: 0 0 10px; font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: .05em; opacity: .55; }
+.aw-recent-list { display: grid; gap: 8px; }
+.aw-recent-item { display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%;
+  padding: 12px 14px; border: 1px solid var(--aw-border, rgba(127,127,127,.22)); border-radius: 10px;
+  background: var(--aw-surface, rgba(127,127,127,.06)); color: inherit; cursor: pointer; text-align: left;
+  transition: border-color .12s ease, background .12s ease; }
+.aw-recent-item:hover { border-color: var(--aw-accent, #4f7cff); background: var(--aw-surface-hover, rgba(79,124,255,.08)); }
+.aw-recent-main { display: grid; gap: 2px; min-width: 0; }
+.aw-recent-main strong { font-size: 14px; }
+.aw-recent-main small { font-size: 12px; opacity: .6; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.aw-recent-open { flex: none; font-size: 13px; font-weight: 600; opacity: .7; }
+.aw-recent-item:hover .aw-recent-open { opacity: 1; color: var(--aw-accent, #4f7cff); }
+
+/* AI review stats bar (top of the workspace) */
+.aw-statsbar { margin: 0 0 12px; padding: 10px 12px; border: 1px solid var(--aw-border, rgba(127,127,127,.22)); border-radius: 10px; background: var(--aw-raised, rgba(127,127,127,.06)); }
+.aw-statsbar-head { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
+.aw-statsbar-title { font-size: 12px; font-weight: 600; opacity: .8; white-space: nowrap; }
+.aw-statsbar-prog { flex: 1; height: 6px; border-radius: 999px; background: rgba(127,127,127,.2); overflow: hidden; }
+.aw-statsbar-prog > span { display: block; height: 100%; background: var(--aw-accent, #4f7cff); transition: width .25s ease; }
+.aw-statsbar-pct { font-size: 12px; font-variant-numeric: tabular-nums; opacity: .7; min-width: 34px; text-align: right; }
+.aw-statsbar-tiles { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 8px; }
+@media (max-width: 1100px) { .aw-statsbar-tiles { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+@media (max-width: 560px) { .aw-statsbar-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.aw-stat { display: grid; gap: 1px; padding: 7px 9px; border-radius: 8px; background: rgba(127,127,127,.08); border: 1px solid transparent; }
+.aw-stat strong { font-size: 17px; font-variant-numeric: tabular-nums; line-height: 1.1; }
+.aw-stat small { font-size: 10.5px; opacity: .6; text-transform: uppercase; letter-spacing: .03em; }
+.aw-stat-crit { background: rgba(220,38,38,.12); border-color: rgba(220,38,38,.35); } .aw-stat-crit strong { color: #ef4444; }
+.aw-stat-high { background: rgba(249,115,22,.12); border-color: rgba(249,115,22,.32); } .aw-stat-high strong { color: #fb923c; }
+.aw-stat-med  { background: rgba(234,179,8,.12); border-color: rgba(234,179,8,.3); } .aw-stat-med strong { color: #eab308; }
+.aw-stat-low  { background: rgba(120,130,150,.12); } .aw-stat-low strong { color: #94a3b8; }
+.aw-stat-clean { background: rgba(52,199,89,.12); border-color: rgba(52,199,89,.32); } .aw-stat-clean strong { color: #34c759; }
+
+/* Right-side project chat */
+.aw-right-col { display: flex; flex-direction: column; gap: 12px; min-height: 0; max-height: 100%; overflow: hidden; }
+.aw-chat { display: flex; flex-direction: column; min-height: 240px; flex: 1; border: 1px solid var(--aw-border, rgba(127,127,127,.22)); border-radius: 10px; background: var(--aw-raised, rgba(127,127,127,.05)); overflow: hidden; }
+.aw-chat-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 9px 11px; border-bottom: 1px solid var(--aw-border, rgba(127,127,127,.18)); font-size: 13px; }
+.aw-chat-dot { width: 8px; height: 8px; border-radius: 999px; background: currentColor; opacity: .4; flex: none; }
+.aw-chat-dot.on { background: #34c759; opacity: 1; box-shadow: 0 0 0 3px rgba(52,199,89,.22); }
+.aw-chat-log { flex: 1; min-height: 0; overflow-y: auto; padding: 10px; display: flex; flex-direction: column; gap: 8px; }
+.aw-chat-empty { font-size: 12px; opacity: .55; margin: 4px 2px; line-height: 1.5; }
+.aw-chat-msg { font-size: 13px; line-height: 1.5; padding: 8px 10px; border-radius: 10px; white-space: pre-wrap; overflow-wrap: anywhere; max-width: 92%; }
+.aw-chat-user { align-self: flex-end; background: var(--aw-accent, #4f7cff); color: #fff; border-bottom-right-radius: 3px; }
+.aw-chat-assistant { align-self: flex-start; background: rgba(127,127,127,.14); border-bottom-left-radius: 3px; }
+.aw-chat-typing { opacity: .6; font-style: italic; }
+.aw-chat-input { display: flex; gap: 8px; padding: 9px; border-top: 1px solid var(--aw-border, rgba(127,127,127,.18)); align-items: flex-end; }
+.aw-chat-input textarea { flex: 1; resize: none; font: inherit; font-size: 13px; padding: 7px 9px; border-radius: 8px; border: 1px solid var(--aw-border, rgba(127,127,127,.3)); background: var(--aw-surface, rgba(127,127,127,.06)); color: inherit; }
+.aw-chat-input textarea:disabled { opacity: .5; }
+
+/* Line-by-line AI review (below the terminal) */
+.aw-review-files { margin-top: 12px; }
+.aw-review-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 10px; }
+.aw-review-label { font-size: 12px; font-weight: 600; opacity: .7; margin-right: 4px; }
+.aw-chip { font-size: 12px; padding: 4px 10px; border-radius: 999px; border: 1px solid var(--aw-border, rgba(127,127,127,.3)); background: var(--aw-surface, rgba(127,127,127,.06)); color: inherit; cursor: pointer; }
+.aw-chip:hover { border-color: var(--aw-accent, #4f7cff); }
+.aw-chip.on { background: var(--aw-accent, #4f7cff); color: #fff; border-color: transparent; }
 
 /* Responsive */
 @media (max-width: 1280px) {
