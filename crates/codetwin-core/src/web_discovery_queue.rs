@@ -277,7 +277,7 @@ impl<'a> WebDiscoveryQueue<'a> {
                 .map_err(|_| "invalid inventory cursor")?;
             let last = last.parse::<i64>()
                 .map_err(|_| "invalid inventory cursor")?;
-            if watermark <= 0 || last <= 0 || last > watermark {
+            if watermark <= 0 || last < 0 || last > watermark {
                 return Err("invalid inventory cursor".into());
             }
             (watermark,last)
@@ -1044,13 +1044,14 @@ mod tests {
         let id=scan(&db);
         let queue=WebDiscoveryQueue::new(&db);
         queue.start(&id).unwrap();
-        for cursor in ["",":","0:0","1:-1","2:1","nan:3","1:2","1:0",
+        for cursor in ["",":","0:0","1:-1","2:1","nan:3","1:2",
                        "999999999999999999999999:1"] {
             assert!(queue.inventory_page(&id,Some(cursor),Some(20)).is_err(),
                 "cursor should be refused: {cursor}");
         }
         assert!(queue.inventory_page(&id,None,Some(0)).is_err());
         assert_eq!(queue.inventory_page(&id,None,Some(20)).unwrap().items.len(),1);
+        assert_eq!(queue.inventory_page(&id,Some("1:0"),Some(20)).unwrap().items.len(),1);
         for raw in [
             "https://test.local/users/alice?auth=token-value",
             "https://test.local/accounts/12345",
