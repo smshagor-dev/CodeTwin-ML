@@ -2336,12 +2336,12 @@ mod tests {
         let mut input=create();
         input.target_url="https://example.test/root?campaign=EXPOSE_ME".into();
         input.scope_json=serde_json::json!({
-            "target_url":input.target_url,
+            "target_url":input.target_url.clone(),
             "authorization_confirmed":true,
             "request_headers":{"Authorization":"Bearer EXPOSE_ME"}
         }).to_string();
         input.config_json=serde_json::json!({
-            "scope":{"target_url":input.target_url},
+            "scope":{"target_url":input.target_url.clone()},
             "api_key":"EXPOSE_ME",
             "checks":{"sql_injection":true}
         }).to_string();
