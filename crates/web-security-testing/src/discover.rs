@@ -1646,7 +1646,7 @@ mod tests {
         let base=Url::parse("http://127.0.0.1:8057/").unwrap();
         let mut html=String::from("<html><body>");
         for n in 0..4096 {
-            html.push_str(&format!("<a href=\\\"/catalog/{n}\\\">Item</a>"));
+            html.push_str(&format!(r#"<a href="/catalog/{n}">Item</a>"#));
         }
         html.push_str("<form method='POST' action='/checkout'></form></body></html>");
         let links=super::extract_links_for_queue(&base,&html);
