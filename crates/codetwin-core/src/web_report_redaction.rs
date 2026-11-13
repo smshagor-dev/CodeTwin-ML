@@ -36,6 +36,27 @@ pub(crate) fn redact_url(raw: &str) -> Option<String> {
     Some(url.to_string())
 }
 
+/// Known route/location fields may contain relative paths. Never allow a
+/// query or fragment from those paths into a shareable report either.
+pub(crate) fn redact_location(raw: &str) -> String {
+    if let Some(safe)=redact_url(raw) { return safe; }
+    if !raw.chars().any(char::is_whitespace)
+        && !raw.contains("://")
+        && (raw.starts_with('/') || raw.starts_with("./")
+            || raw.starts_with("../") || raw.contains('?'))
+    {
+        return raw.split(['?','#']).next().unwrap_or("").to_string();
+    }
+    redact_text(raw)
+}
+
+fn location_field(name: &str) -> bool {
+    matches!(name.to_ascii_lowercase().as_str(),
+        "url"|"target_url"|"endpoint_url"|"redirect_to"
+        |"route_template"|"source_path_template"|"path_template"
+        |"uri"|"href"|"location"|"request_url"|"discovery_url")
+}
+
 /// Redact absolute HTTP(S) URL literals in explanations and legacy evidence
 /// summaries. Unknown non-URL text is left untouched and requires manual
 /// review before a shareable report is distributed.
@@ -82,6 +103,12 @@ pub(crate) fn redact_value(value: &mut Value) {
             for (key,child) in map.iter_mut() {
                 if secret_field(key) {
                     *child=Value::String(REDACTED.into());
+                } else if location_field(key) {
+                    if let Value::String(raw)=child {
+                        *raw=redact_location(raw);
+                    } else {
+                        redact_value(child);
+                    }
                 } else {
                     redact_value(child);
                 }
@@ -174,6 +201,21 @@ mod tests {
         );
         assert!(!scope.contains("HIDDEN"));
         assert!(scope.contains("[redacted]"));
+    }
+
+    #[test]
+    fn relative_route_templates_never_export_query_values() {
+        assert_eq!(redact_location("/api/users?access_token=HIDDEN"),
+                   "/api/users");
+        assert_eq!(redact_location("items?private=HIDDEN#fragment"),"items");
+        let mut report=serde_json::json!({
+            "source_path_template":"/api/orders?ticket=HIDDEN",
+            "route_template":"items?ticket=HIDDEN",
+            "redirect_to":"/continue?ticket=HIDDEN"
+        });
+        redact_value(&mut report);
+        assert!(!report.to_string().contains("HIDDEN"));
+        assert_eq!(report["source_path_template"],"/api/orders");
     }
 
     #[test]
