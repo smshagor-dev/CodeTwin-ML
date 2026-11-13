@@ -313,6 +313,11 @@ def main() -> None:
         "scan_id,url,depth,status,next_attempt_ms) "
         "VALUES('scan-retry','http://127.0.0.1/fresh',0,'queued',0)"
     )
+    db.execute(
+        "INSERT INTO web_discovery_items("
+        "scan_id,url,depth,status,next_attempt_ms) "
+        "VALUES('scan-retry','http://127.0.0.1/legacy',2,'queued',-1)"
+    )
     retry_query = (
         "SELECT id FROM web_discovery_items "
         "WHERE scan_id=? AND status='queued' "
@@ -357,6 +362,9 @@ def main() -> None:
     )
     assert db.execute(claim_sql, claim_args).fetchone() == (
         "http://127.0.0.1/fresh",
+    )
+    assert db.execute(claim_sql, claim_args).fetchone() == (
+        "http://127.0.0.1/legacy",
     )
     assert db.execute(claim_sql, claim_args).fetchone() is None
     db.execute(
