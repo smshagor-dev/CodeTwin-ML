@@ -2457,6 +2457,56 @@ mod tests {
     }
 
     #[test]
+    fn capped_report_details_disclose_true_totals_and_severity_summary() {
+        let database=Database::open_in_memory().unwrap();
+        let store=AuthorizedWebSecurityStore::new(&database);
+        let scan=store.create_scan(&create()).unwrap();
+        for index in 0..205 {
+            let url=format!("http://localhost:8080/resource/{index}?value=EXPOSE_ME");
+            store.record_endpoint(&scan.id,&WebEndpointInput {
+                url,route_template:None,method:"GET".into(),depth:1,
+                source:"observed".into(),parameter_names:vec!["value".into()],
+                parameter_locations:Default::default(),response_header_names:vec![],
+                cookie_names:vec![],content_type:Some("text/html".into()),
+                status_code:Some(200),redirect_to:None,
+            }).unwrap();
+        }
+        for index in 0..501 {
+            store.record_finding(&scan.id,&WebFindingInput {
+                fingerprint:format!("fp-{index}"),
+                category:"security_headers".into(),severity:"low".into(),
+                confidence:"Potential".into(),
+                target:"http://localhost:8080".into(),
+                endpoint_url:"http://localhost:8080/".into(),method:"GET".into(),
+                parameter_name:None,title:format!("Header observation {index}"),
+                description:"Observed bounded response".into(),
+                reproduction_summary:"Review response".into(),
+                impact:"Potential defense-in-depth gap".into(),
+                remediation:"Add relevant header".into(),
+                references:vec![],source:None,
+            }).unwrap();
+        }
+        let report:serde_json::Value=serde_json::from_str(
+            &store.generate_report(&scan.id,"json").unwrap()
+        ).unwrap();
+        assert_eq!(report["endpoint_inventory"].as_array().unwrap().len(),205);
+        assert_eq!(report["export_detail_coverage"]["endpoint_rows_total"],205);
+        assert_eq!(report["export_detail_coverage"]["endpoints_truncated"],false);
+        assert_eq!(report["export_detail_coverage"]["finding_rows_total"],501);
+        assert_eq!(report["export_detail_coverage"]["finding_rows_included"],500);
+        assert_eq!(report["export_detail_coverage"]["findings_truncated"],true);
+        assert_eq!(report["severity_summary"]["low"],501);
+        let markdown=store.generate_report(&scan.id,"markdown").unwrap();
+        assert!(markdown.contains("Stored endpoint rows: **205**"));
+        assert!(markdown.contains("listed in this Markdown report: **200**"));
+        assert!(markdown.contains("Stored finding rows: **501**"));
+        assert!(markdown.contains("listed in this report: **500**"));
+        assert!(!markdown.contains("EXPOSE_ME"));
+        assert_eq!(store.list_findings(&scan.id,&Default::default(),500)
+            .unwrap().len(),500);
+    }
+
+    #[test]
     fn partial_coverage_survives_persistence_and_both_report_formats() {
         let database = Database::open_in_memory().expect("database");
         let store = AuthorizedWebSecurityStore::new(&database);
