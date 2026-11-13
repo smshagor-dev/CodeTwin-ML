@@ -995,6 +995,76 @@ mod tests {
     }
 
     #[test]
+    fn claim_skips_large_future_retry_backlog_without_losing_ready_urls() {
+        let db=Database::open_in_memory().unwrap();
+        let id=scan(&db);
+        let queue=WebDiscoveryQueue::new(&db);
+        queue.start(&id).unwrap();
+        // A large delayed retry backlog must not hide a fresh eligible item.
+        for n in 0..2_000 {
+            db.connection().execute(
+                "INSERT INTO web_discovery_items(scan_id,url,depth,status,next_attempt_ms)
+                 VALUES(?1,?2,0,'queued',?3)",
+                params![id,format!("http://127.0.0.1:8057/retry/{n}"),
+                    now_ms().saturating_add(60_000)],
+            ).unwrap();
+        }
+        db.connection().execute(
+            "INSERT INTO web_discovery_items(scan_id,url,depth,status,next_attempt_ms)
+             VALUES(?1,'http://127.0.0.1:8057/ready',1,'queued',0)",
+            [&id],
+        ).unwrap();
+        let initial=queue.claim(&id,"ready-worker").unwrap().unwrap();
+        assert_eq!(initial.url,"http://127.0.0.1:8057/");
+        let second=queue.claim(&id,"ready-worker").unwrap().unwrap();
+        assert_eq!(second.url,"http://127.0.0.1:8057/ready");
+        assert!(queue.claim(&id,"ready-worker").unwrap().is_none(),
+            "future-dated URLs cannot be claimed before their retry delay");
+        assert_eq!(queue.get(&id).unwrap().queued,2_000);
+        assert_eq!(queue.get(&id).unwrap().leased,2);
+    }
+
+    #[test]
+    fn due_retries_are_claimed_before_fresh_items_without_starvation() {
+        let db=Database::open_in_memory().unwrap();
+        let id=scan(&db);
+        let queue=WebDiscoveryQueue::new(&db);
+        queue.start(&id).unwrap();
+        // Simulate a due retry with greater depth than an entirely fresh item.
+        db.connection().execute(
+            "UPDATE web_discovery_items SET depth=5,next_attempt_ms=?2
+             WHERE scan_id=?1",
+            params![id,now_ms().saturating_sub(1)],
+        ).unwrap();
+        db.connection().execute(
+            "INSERT INTO web_discovery_items(scan_id,url,depth,status,next_attempt_ms)
+             VALUES(?1,'http://127.0.0.1:8057/fresh',0,'queued',0)",
+            [&id],
+        ).unwrap();
+        let retry=queue.claim(&id,"retry-worker").unwrap().unwrap();
+        assert_eq!(retry.url,"http://127.0.0.1:8057/");
+        assert_eq!(retry.depth,5);
+        let fresh=queue.claim(&id,"retry-worker").unwrap().unwrap();
+        assert_eq!(fresh.url,"http://127.0.0.1:8057/fresh");
+        assert!(queue.claim(&id,"retry-worker").unwrap().is_none());
+    }
+
+    #[test]
+    fn indexed_queue_still_respects_cancelled_scan_and_scope_isolation() {
+        let db=Database::open_in_memory().unwrap();
+        let first=scan(&db);
+        let second=scan(&db);
+        let queue=WebDiscoveryQueue::new(&db);
+        queue.start(&first).unwrap();
+        queue.start(&second).unwrap();
+        queue.cancel(&first).unwrap();
+        assert!(queue.claim(&first,"worker").unwrap().is_none());
+        let lease=queue.claim(&second,"worker").unwrap().unwrap();
+        assert_eq!(lease.scan_id,second);
+        assert!(queue.claim(&second,"worker").unwrap().is_none());
+    }
+
+    #[test]
     fn recovery_and_resume_preserve_unique_work_and_reject_stale_workers() {
         let db=Database::open_in_memory().unwrap();
         let id=scan(&db);
