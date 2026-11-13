@@ -698,6 +698,71 @@ pub fn generate_web_security_report(
     })
 }
 
+/// Large exports run off the UI event loop on an independent SQLite
+/// connection. No giant report String crosses Tauri IPC.
+#[tauri::command]
+pub async fn export_full_web_security_jsonl(
+    scan_id: String,
+    path: String,
+    state: tauri::State<'_, AppState>,
+) -> Result<String,String> {
+    let db_path=state.database_path.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        write_full_security_jsonl_file(&db_path,&scan_id,&path)
+    }).await.map_err(|e|format!("export worker stopped: {e}"))?
+}
+
+/// Write to a new same-directory partial file; rename only after the
+/// JSONL completion record, flush and fsync all succeed.
+fn write_full_security_jsonl_file(
+    db_path: &PathBuf,
+    scan_id: &str,
+    path: &str,
+) -> Result<String,String> {
+    let destination=PathBuf::from(path);
+    if destination.extension().and_then(|v|v.to_str())
+        .is_none_or(|v|!v.eq_ignore_ascii_case("jsonl"))
+    {
+        return Err("full report path must end in .jsonl".into());
+    }
+    let parent=destination.parent()
+        .ok_or_else(||"report destination has no parent directory".to_string())?;
+    if !parent.is_dir() {
+        return Err("report destination directory does not exist".into());
+    }
+    if destination.exists() {
+        return Err("full JSONL export destination exists; choose a new path".into());
+    }
+    let name=destination.file_name().and_then(|v|v.to_str())
+        .ok_or_else(||"invalid report filename".to_string())?;
+    let temp=parent.join(format!(".{name}.{}.{}.partial",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|e|e.to_string())?.as_nanos()
+    ));
+    let operation=(||->Result<(),String>{
+        let file=fs::OpenOptions::new().write(true).create_new(true)
+            .open(&temp).map_err(|e|e.to_string())?;
+        let mut writer=BufWriter::with_capacity(64*1024,file);
+        let db=Database::open(db_path).map_err(|e|e.to_string())?;
+        AuthorizedWebSecurityStore::new(&db)
+            .write_full_report_jsonl(scan_id,&mut writer)
+            .map_err(|e|e.to_string())?;
+        writer.flush().map_err(|e|e.to_string())?;
+        let file=writer.into_inner().map_err(|e|e.to_string())?;
+        file.sync_all().map_err(|e|e.to_string())?;
+        if destination.exists() {
+            return Err("report destination appeared during export".into());
+        }
+        fs::rename(&temp,&destination).map_err(|e|e.to_string())?;
+        Ok(())
+    })();
+    if operation.is_err() { let _=fs::remove_file(&temp); }
+    operation?;
+    Ok(destination.to_string_lossy().to_string())
+}
+
 #[tauri::command]
 pub fn export_web_security_report(
     scan_id: String,
@@ -705,70 +770,24 @@ pub fn export_web_security_report(
     path: String,
     state: tauri::State<'_, AppState>,
 ) -> Result<String, String> {
-    let destination = PathBuf::from(path);
-    let expected_extension = if format.eq_ignore_ascii_case("json") {
+    let expected_extension=if format.eq_ignore_ascii_case("json") {
         "json"
     } else if format.eq_ignore_ascii_case("markdown") {
         "md"
-    } else if format.eq_ignore_ascii_case("jsonl") {
-        "jsonl"
     } else {
-        return Err("report format must be markdown, json or jsonl".to_string());
+        return Err("report format must be markdown or json".into());
     };
-    if destination.extension().and_then(|value|value.to_str())
-        .is_none_or(|value| !value.eq_ignore_ascii_case(expected_extension))
+    let destination=PathBuf::from(path);
+    if destination.extension().and_then(|v|v.to_str())
+        .is_some_and(|v|!v.eq_ignore_ascii_case(expected_extension))
     {
         return Err(format!("report path must use .{expected_extension}"));
     }
     let parent=destination.parent()
-        .ok_or_else(|| "report destination has no parent directory".to_string())?;
+        .ok_or_else(||"report destination has no parent directory".to_string())?;
     if !parent.is_dir() {
         return Err("report destination directory does not exist".into());
     }
-
-    if format.eq_ignore_ascii_case("jsonl") {
-        // Full export never constructs a giant String or sends the report
-        // through desktop IPC. A private same-folder temporary file avoids
-        // presenting a partial result after write, validation or disk failure.
-        // For this new format, never silently overwrite a local report.
-        if destination.exists() {
-            return Err("full JSONL export destination exists; choose a new path".into());
-        }
-        let name=destination.file_name().and_then(|v|v.to_str())
-            .ok_or_else(||"invalid report filename".to_string())?;
-        let temp=parent.join(format!(".{name}.{}.{}.partial",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_err(|e|e.to_string())?.as_nanos()
-        ));
-        let operation=(||->Result<(),String>{
-            let file=fs::OpenOptions::new()
-                .write(true).create_new(true).open(&temp)
-                .map_err(|e|e.to_string())?;
-            let mut writer=BufWriter::with_capacity(64*1024,file);
-            with_database(&state,|db|{
-                AuthorizedWebSecurityStore::new(db)
-                    .write_full_report_jsonl(&scan_id,&mut writer)
-                    .map(|_|())
-                    .map_err(|e|e.to_string())
-            })?;
-            writer.flush().map_err(|e|e.to_string())?;
-            let file=writer.into_inner().map_err(|e|e.to_string())?;
-            file.sync_all().map_err(|e|e.to_string())?;
-            // No mutation of existing user reports or scanner database.
-            if destination.exists() {
-                return Err("report destination appeared during export".into());
-            }
-            fs::rename(&temp,&destination).map_err(|e|e.to_string())?;
-            Ok(())
-        })();
-        if operation.is_err() { let _=fs::remove_file(&temp); }
-        operation?;
-        return Ok(destination.to_string_lossy().to_string());
-    }
-
-    // The original bounded JSON/Markdown previews remain as before.
     let report=generate_web_security_report(scan_id,format,state)?;
     fs::write(&destination,report).map_err(|e|e.to_string())?;
     Ok(destination.to_string_lossy().to_string())
