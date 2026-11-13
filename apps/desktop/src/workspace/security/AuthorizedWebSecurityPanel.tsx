@@ -16,6 +16,7 @@ import type {
 import { EmptyState, Modal, Panel, StatusBadge, formatDate, shortPath } from "../ui";
 import { useWorkspace } from "../WorkspaceContext";
 import { WebScanDialog } from "./WebScanDialog";
+import { WebDiscoveryInventory } from "./WebDiscoveryInventory";
 
 const phases = [
   "queued",
@@ -380,6 +381,8 @@ export function AuthorizedWebSecurityPanel() {
               </div>
             </Panel>
           )}
+
+          {discovery && <WebDiscoveryInventory key={scan.id} scanId={scan.id} discovery={discovery} />}
 
           {objectPolicyOutcome && <Panel title="Object policy outcome"><strong>{objectPolicyOutcome.status.replace(/([a-z])([A-Z])/g, "$1 $2")}</strong><p>{objectPolicyOutcome.reason}</p><small>Classification depends on the supplied application policy. Rechecks require fresh sessions and expected protected content.</small></Panel>}
 
