@@ -146,3 +146,18 @@ Acceptance requires real Cargo/TypeScript/Windows tests. Earlier stacked PRs #40
 - Added `scripts/benchmark_web_discovery_claims.py`, a reproducible, SQLite-only microbenchmark with configurable row and sample counts. It uses shipped v83/v88 schema, verifies index plans and runs the real atomic lease SQL. It is not a live network or packaged desktop benchmark.
 
 A local equivalent-schema SQLite 3.46.1 fixture with **100,000 future retries and one eligible URL** gave median candidate selection **8.6986 ms old** versus **0.0022 ms new** across 15 samples on this execution container. This is a narrowly defined in-memory synthetic measurement, not end-to-end throughput or a speedup guarantee. No Cargo/rustfmt/Windows runtime was available.
+
+---
+
+## Milestone 8 — passive finding/evidence query privacy and CI startup triage (stacked draft)
+
+New branch `passive-evidence-privacy-guards` stacks on #407. Earlier stacked drafts remain open. The change is **scoped to findings and new passive evidence**, not an assertion that all internal URL storage/report exports are redacted.
+
+- The privileged HTTP discovery queue continues to persist the exact scope-approved GET URL for retry identity/deduplication. Separately, `passive_report_url` removes query parameters, fragments and URL credentials from finding `target` and `endpoint_url` values.
+- `acknowledge_with_passive_evidence` checks that the finding's sanitized target and endpoint match the current leased GET URL after deterministic redaction, rather than accepting raw query-bearing finding metadata. The full private endpoint record remains tied to the leased URL.
+- Response evidence metadata now uses an explicit **allowlist** of numeric status/elapsed time/bytes, validated MIME, 64-digit SHA-256 digest and truncated boolean. This replaces the previous remove-two-known-keys strategy; future unreviewed analyzer output such as headers, raw body, cookies or new response snapshots cannot enter those evidence JSON fields.
+- Added Rust regression tests for query-bearing leases, failure atomicity, original URL retention in the private queue, credential stripping, malicious unknown metadata fields, malformed response metadata and actual loopback HTTP analysis of a URL with a sensitive query value.
+- Added [specific CI runner startup diagnosis](GITHUB_ACTIONS_RUNNER_STARTUP_BLOCKER_2026-11-13.md): GitHub Actions CI run 43363089298 on private repo failed before any job steps with no runner allocated (0 ms billable runtime). That outcome neither passes nor compiles the Rust/TypeScript source.
+- **Known privacy gap, deliberately not disguised:** historical database rows, the exact `web_discovery_items` queue, `web_security_endpoints` records and report endpoint inventory can still contain query values. This milestone does **not** encrypt the queue, redact every exported report field, or sanitize previously saved findings. A separate migration/report-export privacy review is required before claiming all URL query data private.
+
+Build/test status: code and Rust tests committed, but no Rust compiler, Windows runtime, or working GitHub-hosted runner available here. Do not label release ready.
