@@ -240,3 +240,38 @@ npm ci && npm run typecheck && npm run test && npm run build
 ```
 
 Perform report-export inspection using **only synthetic/owned fixtures**, then verify the authorized Windows app workflow. Source code tests are not a substitute for executed passing results.
+
+---
+
+## Milestone 10 local handoff — complete JSONL export
+
+| Gate | Current evidence |
+|---|---|
+| All persisted endpoint, finding, evidence and source-link details | **Implementation committed; Rust test authored but not executed**: `full_jsonl_streams_every_persisted_record_beyond_preview_caps` verifies 512+512+1 rows and final manifest/complete |
+| SQLite snapshot and export count reconciliation | **Code committed, not compiled**; full JSONL stream validates per-type totals against a consistent read transaction |
+| Disk-full, partial file cleanup and no false completion | **Code committed; Rust failure-injection test authored**: `jsonl_writer_failure_never_writes_completion_receipt_or_changes_database`; desktop async writer removes temporary file before surfacing errors |
+| JSONL schema, count/marker/URL validation | **Python implementation and tests authored, not yet run from repo checkout**; run `python -m unittest scripts.test_verify_web_security_jsonl -v` |
+| Windows packaged browser and end-to-end scanning | **NOT EXECUTED**; script can build packages but real browser/target fixtures require the user's machine |
+| GitHub hosted CI | **FAILED BEFORE JOB STEPS on prior stacked PRs**; check current run's allocation separately |
+
+### Local Windows validation
+
+Checkout the integration branch rather than `main`, which does not yet contain all stacked drafts:
+
+```powershell
+git fetch origin
+git switch -C web-security-validation origin/streaming-complete-security-exports
+pwsh -File scripts/validate-web-security-local.ps1
+# Optional, after Windows Tauri/Chromium prerequisites are installed:
+pwsh -File scripts/validate-web-security-local.ps1 -BuildWindowsPackage
+```
+
+After exporting an authorized synthetic scan with **Export Full JSONL**:
+
+```powershell
+python scripts/verify_web_security_jsonl.py "C:\\path\\to\\codetwin-security-report.jsonl"
+```
+
+Expected last line: `{"type":"complete", ...}` with exact written counts. The value `website_coverage_complete` may correctly remain `false` due to unvisited, failed, skipped, omitted or undiscovered scope. Validation records from the PowerShell script appear in `local-validation/` with an explicit `physical_browser_testing_completed: false` until real physical tests are manually documented.
+
+**No claim of 100% end-to-end website security is supported until runtime verification on a controlled target, CI and clean Windows packaging pass.**
