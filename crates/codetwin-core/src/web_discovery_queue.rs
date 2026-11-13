@@ -1010,6 +1010,102 @@ mod tests {
     }
 
     #[test]
+    fn five_thousand_links_from_one_response_are_chunked_and_exactly_deduplicated() {
+        let db=Database::open_in_memory().unwrap();
+        let id=scan(&db);
+        let queue=WebDiscoveryQueue::new(&db);
+        queue.start(&id).unwrap();
+        let root=queue.claim(&id,"large-page").unwrap().unwrap();
+        let mut links:Vec<_>=(0..5120).map(|i| WebDiscoveryLink {
+            url:format!("http://127.0.0.1:8057/catalog/{i}"),
+            depth:1,skipped:i==5119,
+        }).collect();
+        links.push(links[7].clone());
+        links.push(WebDiscoveryLink {
+            url:root.url.clone(),depth:0,skipped:false,
+        });
+        queue.acknowledge(&root,"large-page",WebDiscoveryReceipt {
+            status_code:Some(200),response_bytes:100_000,truncated:false,
+            failure:None,links,omitted_links:0,
+        }).unwrap();
+        let state=queue.get(&id).unwrap();
+        assert_eq!(state.completed,1);
+        assert_eq!(state.queued,5119);
+        assert_eq!(state.skipped,1);
+        assert_eq!(state.known_urls(),5121);
+        assert_eq!(state.candidate_links,5121);
+        assert_eq!(state.inserted_links,5120);
+        assert_eq!(state.duplicate_links,1);
+        assert_eq!(state.ingestion_batches,21); // ceil(5121/256)
+        assert_eq!(state.omitted_links,0);
+        assert!(queue.finalize_if_drained(&id).unwrap().is_none());
+        assert!(queue.get(&id).unwrap().remaining()>0);
+    }
+
+    #[test]
+    fn failing_late_chunk_rolls_back_every_child_and_parent_receipt() {
+        let db=Database::open_in_memory().unwrap();
+        let id=scan(&db);
+        let queue=WebDiscoveryQueue::new(&db);
+        queue.start(&id).unwrap();
+        let lease=queue.claim(&id,"rollback-worker").unwrap().unwrap();
+        db.connection().execute_batch(
+            "CREATE TRIGGER fail_late_web_ingest BEFORE INSERT ON web_discovery_items
+             WHEN NEW.url LIKE '%/catalog/299'
+             BEGIN SELECT RAISE(ABORT, 'synthetic late batch failure'); END;"
+        ).unwrap();
+        let links:Vec<_>=(0..300).map(|i|WebDiscoveryLink {
+            url:format!("http://127.0.0.1:8057/catalog/{i}"),
+            depth:1,skipped:false,
+        }).collect();
+        let result=queue.acknowledge(&lease,"rollback-worker",WebDiscoveryReceipt {
+            status_code:Some(200),response_bytes:5_000,truncated:false,
+            failure:None,links:links.clone(),omitted_links:0,
+        });
+        assert!(result.is_err());
+        let failed=queue.get(&id).unwrap();
+        assert_eq!((failed.queued,failed.leased,failed.completed),(0,1,0));
+        assert_eq!((failed.candidate_links,failed.inserted_links,
+                    failed.duplicate_links,failed.ingestion_batches),(0,0,0,0));
+        let child_count:i64=db.connection().query_row(
+            "SELECT COUNT(*) FROM web_discovery_items WHERE scan_id=?1",
+            [&id],|row|row.get(0)
+        ).unwrap();
+        assert_eq!(child_count,1,"first batch must roll back too");
+        db.connection().execute_batch("DROP TRIGGER fail_late_web_ingest").unwrap();
+        queue.acknowledge(&lease,"rollback-worker",WebDiscoveryReceipt {
+            status_code:Some(200),response_bytes:5_000,truncated:false,
+            failure:None,links,omitted_links:0,
+        }).unwrap();
+        let result=queue.get(&id).unwrap();
+        assert_eq!((result.completed,result.queued),(1,300));
+        assert_eq!((result.inserted_links,result.ingestion_batches),(300,2));
+    }
+
+    #[test]
+    fn failed_response_never_claims_new_link_ingestion() {
+        let db=Database::open_in_memory().unwrap();
+        let id=scan(&db);
+        let queue=WebDiscoveryQueue::new(&db);
+        queue.start(&id).unwrap();
+        let lease=queue.claim(&id,"failed-worker").unwrap().unwrap();
+        queue.acknowledge(&lease,"failed-worker",WebDiscoveryReceipt {
+            status_code:None,response_bytes:0,truncated:false,
+            failure:Some("connection reset".into()),
+            links:vec![WebDiscoveryLink {
+                url:"http://127.0.0.1:8057/unconfirmed".into(),
+                depth:1,skipped:false,
+            }],
+            omitted_links:0,
+        }).unwrap();
+        let state=queue.get(&id).unwrap();
+        assert_eq!(state.queued,1);
+        assert_eq!(state.inserted_links,0);
+        assert_eq!(state.candidate_links,0);
+        assert_eq!(state.duplicate_links,0);
+    }
+
+    #[test]
     fn twenty_thousand_synthetic_urls_use_durable_counts_without_running_http() {
         let db=Database::open_in_memory().unwrap();
         let id=scan(&db);
