@@ -124,8 +124,8 @@ export function WebDiscoveryInventory({
             {page.items.length === 1 ? "" : "s"}.
             {" "}Snapshot watermark: {page.snapshot_max_id.toLocaleString()}.
           </p>
-          <div style={{ overflowX: "auto" }}>
-            <table className="ws-inventory-table">
+          <div className="ws-table-wrap ws-websec-inventory-scroll">
+            <table className="ws-table ws-websec-inventory-table">
               <thead>
                 <tr>
                   <th scope="col">ID</th>
