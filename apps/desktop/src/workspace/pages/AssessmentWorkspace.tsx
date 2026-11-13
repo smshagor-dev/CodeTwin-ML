@@ -2,6 +2,7 @@ import { listen } from "@tauri-apps/api/event";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 import { workspaceApi } from "../api";
+import { AnnotatedFileViewer, type FileFinding } from "../AnnotatedFileViewer";
 import { Icon, type IconName } from "../Icon";
 import { navigate } from "../routes";
 import { GUIDED_AUTHORIZATION_STATEMENT } from "../security/guidedSecurityModel";
@@ -50,8 +51,33 @@ function scanEventToItem(runId: string, e: ScanProgressEvent): StreamItem {
   };
 }
 
+const AGENT_SEQ_BASE = 3_000_000_000;
+/** Build one AI-agent terminal row so the on-device LLM's live review streams
+ *  into the Workspace terminal alongside the native scan. */
+function agentEventItem(seq: number, message: string, status: string, target: string | null): StreamItem {
+  return {
+    type: "event",
+    key: `agent:${seq}`,
+    seq: AGENT_SEQ_BASE + seq,
+    ts_ms: Date.now(),
+    run_id: "ai-agent",
+    task_id: null,
+    agent: "AI Agent",
+    tool: null,
+    stage: "agent",
+    status,
+    target,
+    message,
+    duration_ms: null,
+    correlation_id: "ai-agent",
+    finding_ids: [],
+  };
+}
+
 /** Terminal header metadata shared by local workflow runs and web guided sessions. */
 type StreamMeta = { id: string; state: string; goal: string; outcome: string | null; live: boolean };
+/** Live totals for the Workspace stats bar during an on-device AI review. */
+type ReviewStats = { reviewed: number; total: number; lines: number; critical: number; high: number; medium: number; low: number; clean: number; issues: number };
 const EMPTY_WEB_FILTER = { severity: null, category: null, confidence: null, endpoint: null, status: null };
 
 const WEB_AUTH_KEY = "codetwin.webauth.";
@@ -89,12 +115,100 @@ function download(name: string, text: string, type: string) {
 
 const ACTIVE = new Set(["running", "validating", "queued", "awaiting_approval", "paused", "planned"]);
 
+/** Top-of-workspace coverage + severity totals for the on-device AI review. */
+function ReviewStatsBar({ stats, running }: { stats: ReviewStats; running: boolean }) {
+  const pct = stats.total ? Math.round((stats.reviewed / stats.total) * 100) : 0;
+  const tiles: Array<{ label: string; value: string | number; tone?: string }> = [
+    { label: "Pages scanned", value: `${stats.reviewed}/${stats.total}` },
+    { label: "Lines of code", value: stats.lines.toLocaleString() },
+    { label: "Issues", value: stats.issues },
+    { label: "Critical", value: stats.critical, tone: "crit" },
+    { label: "High", value: stats.high, tone: "high" },
+    { label: "Medium", value: stats.medium, tone: "med" },
+    { label: "Low", value: stats.low, tone: "low" },
+    { label: "Clean", value: stats.clean, tone: "clean" },
+  ];
+  return (
+    <div className="aw-statsbar" role="status" aria-label="AI review stats">
+      <div className="aw-statsbar-head">
+        <span className="aw-statsbar-title">{running ? "AI review running…" : "AI review complete"}</span>
+        <span className="aw-statsbar-prog"><span style={{ width: `${pct}%` }} /></span>
+        <span className="aw-statsbar-pct">{pct}%</span>
+      </div>
+      <div className="aw-statsbar-tiles">
+        {tiles.map((t) => (
+          <div key={t.label} className={"aw-stat" + (t.tone ? " aw-stat-" + t.tone : "")}>
+            <strong>{t.value}</strong><small>{t.label}</small>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/** Right-side chat with the on-device model, grounded on the active project. */
+function ProjectChatPanel({ projectId, projectName }: { projectId: string; projectName: string }) {
+  const [connected, setConnected] = useState(false);
+  const [messages, setMessages] = useState<{ role: "user" | "assistant"; content: string }[]>([]);
+  const [input, setInput] = useState("");
+  const [busy, setBusy] = useState(false);
+  const endRef = useRef<HTMLDivElement | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    const poll = () => void workspaceApi.agentRuntimeStatus().then((s) => { if (!cancelled) setConnected(s.connected); }).catch(() => {});
+    poll();
+    const t = window.setInterval(poll, 5000);
+    return () => { cancelled = true; window.clearInterval(t); };
+  }, []);
+  useEffect(() => { setMessages([]); }, [projectId]);
+  useEffect(() => { endRef.current?.scrollIntoView({ block: "end" }); }, [messages, busy]);
+  async function send() {
+    const text = input.trim();
+    if (!text || busy) return;
+    const next = [...messages, { role: "user" as const, content: text }];
+    setMessages(next);
+    setInput("");
+    setBusy(true);
+    try {
+      const reply = await workspaceApi.agentChat(projectId, next);
+      setMessages((cur) => [...cur, { role: "assistant", content: reply || "(no reply)" }]);
+    } catch (e) {
+      setMessages((cur) => [...cur, { role: "assistant", content: "⚠ " + String(e) }]);
+    } finally { setBusy(false); }
+  }
+  return (
+    <div className="aw-chat">
+      <div className="aw-chat-head">
+        <strong>AI Agent · {projectName}</strong>
+        <span className={"aw-chat-dot" + (connected ? " on" : "")} title={connected ? "On-device model connected" : "Model not connected"} aria-hidden="true" />
+      </div>
+      <div className="aw-chat-log">
+        {messages.length === 0 && (
+          <p className="aw-chat-empty">{connected
+            ? "Ask about this project — its code, security, structure or tests. Runs on your connected on-device model."
+            : "Connect a model in Account → Setup Agent to chat about this project."}</p>
+        )}
+        {messages.map((m, i) => <div key={i} className={"aw-chat-msg aw-chat-" + m.role}>{m.content}</div>)}
+        {busy && <div className="aw-chat-msg aw-chat-assistant aw-chat-typing">thinking…</div>}
+        <div ref={endRef} />
+      </div>
+      <div className="aw-chat-input">
+        <textarea rows={2} aria-label="Message the project AI agent" placeholder={connected ? "Ask the agent… (Enter to send)" : "Model not connected"} value={input} disabled={!connected || busy}
+          onChange={(e) => setInput(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); void send(); } }} />
+        <button type="button" className="aw-btn aw-btn-primary" disabled={!connected || busy || !input.trim()} onClick={() => void send()}>{busy ? "…" : "Send"}</button>
+      </div>
+    </div>
+  );
+}
+
 export function AssessmentWorkspace() {
   const {
-    projects, websites, activeProjectId, setActiveProjectId, setToast, scanNow, scanWebNow,
+    projects, websites, activeProjectId, setActiveProjectId, setToast, scanWebNow,
     pickAndImportProject, setWebsiteComposerOpen, targetMode: source,
   } = useWorkspace();
-  const projectId = activeProjectId ?? projects[0]?.id ?? null;
+  // Clean on open: only a project the operator explicitly opened is active here —
+  // never silently fall back to the first project.
+  const projectId = activeProjectId;
   const project = projects.find((p) => p.id === projectId) ?? null;
   const onError = useCallback((e: unknown) => setToast({ tone: "error", message: String(e) }), [setToast]);
 
@@ -109,6 +223,14 @@ export function AssessmentWorkspace() {
   const [webSession, setWebSession] = useState<GuidedSecuritySessionRecord | null>(null);
   const [items, setItems] = useState<StreamItem[]>([]);
   const [scanItems, setScanItems] = useState<StreamItem[]>([]);
+  const [agentItems, setAgentItems] = useState<StreamItem[]>([]);
+  const [agentRunning, setAgentRunning] = useState(false);
+  const [reviewStats, setReviewStats] = useState<ReviewStats | null>(null);
+  // Per-file AI findings, so the Workspace can show each reviewed page line-by-line.
+  const [reviewFindings, setReviewFindings] = useState<Record<string, FileFinding[]>>({});
+  const [selectedReviewPath, setSelectedReviewPath] = useState<string | null>(null);
+  const agentSeq = useRef(0);
+  const agentCancel = useRef(false);
   const [summary, setSummary] = useState<AssessmentSummary | null>(null);
   const [filter, setFilter] = useState<StreamFilter>(EMPTY_FILTER);
   const [composing, setComposing] = useState(false);
@@ -130,7 +252,10 @@ export function AssessmentWorkspace() {
     try {
       const list = await workflowApi.listRuns(projectId);
       setRuns(list);
-      setRunId((current) => (current && list.some((r) => r.id === current) ? current : list[0]?.id ?? null));
+      // Do NOT auto-select the latest run: opening a project must not surface an
+      // old assessment. A run shows only when the operator picks one, or starts
+      // an AI review. Keep a still-valid current selection across refreshes.
+      setRunId((current) => (current && list.some((r) => r.id === current) ? current : null));
     } catch (e) { onError(e); }
   }, [projectId, onError]);
 
@@ -231,7 +356,7 @@ export function AssessmentWorkspace() {
       try {
         const latest = await scanProgressApi.latestRun(pid);
         if (cancelled) return;
-        if (!latest) { timer = setTimeout(() => void tick(), 1500); return; }
+        if (!latest) { timer = setTimeout(() => void tick(), 5000); return; }
         if (latest.run_id !== scanRunId.current) {
           scanRunId.current = latest.run_id; scanCursor.current = 0; setScanItems([]);
         }
@@ -256,10 +381,27 @@ export function AssessmentWorkspace() {
     return () => { cancelled = true; if (timer) clearTimeout(timer); };
   }, [source, projectId]);
 
-  // Terminal view = agent/assessment events + live scan rows, ordered by time.
+  // Cancel + clear any running AI-agent review when the project or target changes.
+  useEffect(() => {
+    agentCancel.current = true;
+    setAgentItems([]);
+    setReviewStats(null);
+    setReviewFindings({});
+    setSelectedReviewPath(null);
+    agentSeq.current = 0;
+  }, [projectId, source]);
+
+  // Terminal view = agent/assessment events + live scan rows + on-device AI-agent
+  // review rows, ordered by time.
   const displayItems = useMemo(
-    () => (scanItems.length ? [...items, ...scanItems].sort((a, b) => a.ts_ms - b.ts_ms || a.seq - b.seq) : items),
-    [items, scanItems],
+    () => {
+      if (!scanItems.length && !agentItems.length) return items;
+      // Agent-only review: agentItems are already time-ordered, so skip the sort.
+      // (Sorting thousands of streamed line rows on every batch would stall the UI.)
+      if (!items.length && !scanItems.length) return agentItems;
+      return [...items, ...scanItems, ...agentItems].sort((a, b) => a.ts_ms - b.ts_ms || a.seq - b.seq);
+    },
+    [items, scanItems, agentItems],
   );
 
   const localLive = source === "local" && !!detail && ACTIVE.has(detail.run.state);
@@ -286,10 +428,130 @@ export function AssessmentWorkspace() {
     try { await fn(); if (runId) await refresh(runId); await loadRuns(); } catch (e) { onError(e); }
   }
 
+  const pushAgent = useCallback((message: string, status: string, target: string | null = null) => {
+    const seq = ++agentSeq.current;
+    setAgentItems((cur) => cur.concat(agentEventItem(seq, message, status, target)));
+  }, []);
+
+  // Drive the on-device LLM agent from the Workspace: ensure the local model is
+  // running, then stream a live file-by-file review of the project's source
+  // files into this terminal. Agent-only — there is no static scan step.
+  const runAgentReview = useCallback(async (id: string) => {
+    agentCancel.current = false;
+    setAgentItems([]);
+    agentSeq.current = 0;
+    setAgentRunning(true);
+    try {
+      pushAgent("AI agent: starting on-device model review…", "running");
+      let st = await workspaceApi.agentRuntimeStatus();
+      if (!st.connected) {
+        let file = "";
+        try {
+          const rows = JSON.parse(await workspaceApi.agentModelsStatus()) as Array<{ file: string; downloading: boolean }>;
+          file = rows.find((r) => !r.downloading && r.file.endsWith(".gguf"))?.file ?? "";
+        } catch { /* model status unavailable */ }
+        if (!file) {
+          pushAgent("No local model downloaded — open Account → Setup Agent to download one, then scan again.", "error");
+          return;
+        }
+        pushAgent(`Starting local model ${file} (loading weights can take a few seconds)…`, "running");
+        try { st = await workspaceApi.agentConnect(file); }
+        catch (e) { pushAgent("Could not start the on-device model: " + String(e), "error"); return; }
+      }
+      pushAgent(`Model online at 127.0.0.1:${st.port}. Collecting project source files…`, "running");
+      if (agentCancel.current) { pushAgent("AI review cancelled.", "ok"); return; }
+      const files = await workspaceApi.listFiles(id, null, 25);
+      const targets = files.map((f) => ({ relative_path: f.relative_path }));
+      if (!targets.length) {
+        pushAgent("No source files indexed for this project yet — import or re-open the project, then scan again.", "ok");
+        return;
+      }
+      pushAgent(`Reviewing ${targets.length} source file(s) with the on-device model…`, "running");
+      const stats: ReviewStats = { reviewed: 0, total: targets.length, lines: 0, critical: 0, high: 0, medium: 0, low: 0, clean: 0, issues: 0 };
+      setReviewStats({ ...stats });
+      setReviewFindings({});
+      setSelectedReviewPath(null);
+      for (let i = 0; i < targets.length; i++) {
+        if (agentCancel.current) { pushAgent("AI review cancelled.", "ok"); break; }
+        const f = targets[i];
+        const path = f.relative_path;
+        try {
+          // Read the source and the agent's findings together.
+          const [src, review] = await Promise.all([
+            workspaceApi.readSourceFile(id, path).catch(() => null),
+            workspaceApi.agentReviewFile(id, path),
+          ]);
+          stats.reviewed++;
+          stats.lines += review.line_count;
+          // Map each line number to its finding for inline marking while scanning.
+          const byLine = new Map<number, (typeof review.findings)[number]>();
+          for (const fd of review.findings) if (!byLine.has(fd.line)) byLine.set(fd.line, fd);
+
+          pushAgent(`▸ [${i + 1}/${targets.length}] ${path} — scanning ${review.line_count.toLocaleString()} line(s)…`, "running", path);
+
+          // Stream EVERY line into the terminal, numbered, so the scan is visible
+          // page-by-page, line-by-line (1,2,3,4…). A line with a finding is marked
+          // inline. Rows are pushed in batches with a yield so the UI stays smooth.
+          if (src) {
+            const srcLines = src.text.split(/\r?\n/);
+            const BATCH = 50;
+            for (let start = 0; start < srcLines.length; start += BATCH) {
+              if (agentCancel.current) break;
+              const batch: StreamItem[] = [];
+              for (let j = start; j < Math.min(start + BATCH, srcLines.length); j++) {
+                const ln = j + 1;
+                const raw = srcLines[j];
+                const text = raw.length > 200 ? raw.slice(0, 200) + "…" : raw;
+                const fd = byLine.get(ln);
+                const sev = fd?.severity.toLowerCase();
+                const num = String(ln).padStart(4, " ");
+                const msg = fd
+                  ? `${num} │ ${text}   ⚠ ${fd.severity.toUpperCase()}${fd.cwe ? ` ${fd.cwe}` : ""} · ${fd.title}`
+                  : `${num} │ ${text}`;
+                batch.push(agentEventItem(++agentSeq.current, msg, fd ? (sev === "critical" || sev === "high" ? "error" : "running") : "line", path));
+              }
+              // Bound memory for very large scans — keep the most recent rows live.
+              setAgentItems((cur) => (cur.length + batch.length > 4000 ? [...cur, ...batch].slice(-4000) : [...cur, ...batch]));
+              await new Promise((r) => setTimeout(r, 10));
+            }
+          }
+
+          // Tally severities and keep per-file findings for the line-by-line viewer.
+          for (const fd of review.findings) {
+            stats.issues++;
+            const sev = fd.severity.toLowerCase();
+            if (sev === "critical") stats.critical++; else if (sev === "high") stats.high++; else if (sev === "medium") stats.medium++; else stats.low++;
+          }
+          if (!review.findings.length) stats.clean++;
+          if (review.findings.length) {
+            const ff: FileFinding[] = review.findings.map((fd) => ({
+              line_start: fd.line, line_end: fd.line, severity: fd.severity,
+              category: fd.cwe || "security", title: fd.title, description: fd.fix,
+              cwe: fd.cwe || null, status: "open",
+            }));
+            setReviewFindings((cur) => ({ ...cur, [path]: ff }));
+            setSelectedReviewPath((cur) => cur ?? path);
+          }
+          pushAgent(`  ${review.findings.length ? "⚠" : "✓"} ${path}: ${review.findings.length} issue(s) across ${review.line_count.toLocaleString()} line(s)`, review.findings.length ? "running" : "ok", path);
+        } catch (e) { pushAgent(`  review failed for ${path}: ${String(e)}`, "error", path); }
+        setReviewStats({ ...stats });
+      }
+      pushAgent(`AI agent done — surfaced ${stats.issues} issue(s) across ${stats.reviewed} reviewed file(s) · ${stats.lines.toLocaleString()} lines.`, "ok");
+    } finally {
+      setAgentRunning(false);
+    }
+  }, [pushAgent]);
+
   async function runScanNow() {
     if (!projectId) return;
     setScanning(true);
-    try { const r = await scanNow(projectId); await loadRuns(); setRunId(r.id); setComposing(false); }
+    try {
+      // Agent-only scan: stream the on-device AI review of the project's source
+      // files into this terminal. No static source-index rebuild, no workflow run.
+      setRunId(null);
+      setComposing(false);
+      await runAgentReview(projectId);
+    }
     catch { /* toast already shown */ } finally { setScanning(false); }
   }
 
@@ -327,8 +589,13 @@ export function AssessmentWorkspace() {
   const elapsed = run?.started_ms ? (run.finished_ms ?? now) - run.started_ms : null;
   const pendingApprovals = detail?.approvals.filter((a) => a.status === "pending") ?? [];
 
+  // When an agent-only "Scan now" is active there is no workflow run; synthesize a
+  // terminal header so the on-device AI review streams into the terminal.
+  const agentMeta: StreamMeta | null = (agentRunning || agentItems.length)
+    ? { id: "agent-review", state: agentRunning ? "running" : "completed", goal: "On-device AI agent review", outcome: agentRunning ? null : "completed", live: agentRunning }
+    : null;
   const meta: StreamMeta | null = source === "local"
-    ? (run ? { id: run.id, state: run.state, goal: run.goal, outcome: run.outcome, live: localLive } : null)
+    ? (run ? { id: run.id, state: run.state, goal: run.goal, outcome: run.outcome, live: localLive } : agentMeta)
     : (webSession ? { id: webSession.id, state: webSession.status, goal: "Authorized web assessment · " + webSession.target_url, outcome: ["completed", "failed", "cancelled"].includes(webSession.status) ? webSession.status : null, live: webLive } : null);
   const target = source === "local" ? (project?.display_name ?? "project") : (webSession ? webSession.target_url.replace(/^https?:\/\//, "") : "web target");
 
@@ -336,7 +603,23 @@ export function AssessmentWorkspace() {
     return (
       <div className="aw aw-empty">
         <h1>Workspace</h1>
-        <p>Import a repository folder to index and assess it, or switch to <strong>Web</strong> to assess a URL. Assessments run against an authorized scope.</p>
+        <p>Open a previous project to load its workspace, or import a new repository folder. Assessments run against an authorized scope.</p>
+        {projects.length > 0 && (
+          <div className="aw-recent" aria-label="Previous projects">
+            <h2 className="aw-recent-title">Previous projects</h2>
+            <div className="aw-recent-list">
+              {projects.map((p) => (
+                <button key={p.id} type="button" className="aw-recent-item" onClick={() => setActiveProjectId(p.id)} title={`Open ${p.display_name}`}>
+                  <span className="aw-recent-main">
+                    <strong>{p.display_name}</strong>
+                    <small>{p.file_count.toLocaleString()} files · {p.symbol_count.toLocaleString()} symbols · {p.language_count} languages</small>
+                  </span>
+                  <span className="aw-recent-open">Open →</span>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
         <button type="button" className="aw-btn aw-btn-primary" disabled={importing} onClick={() => void importProject()}>{importing ? "Selecting folder…" : "+ Import project folder"}</button>
       </div>
     );
@@ -400,6 +683,8 @@ export function AssessmentWorkspace() {
         </div>
       </header>
 
+      {source === "local" && reviewStats && <ReviewStatsBar stats={reviewStats} running={agentRunning}/>}
+
       {source === "local" && composing && <Composer projectId={projectId!} onCreated={(r) => { setComposing(false); void loadRuns().then(() => setRunId(r.id)); }} onError={onError}/>}
 
       {summary && <SummaryBar summary={summary} filter={filter} setFilter={setFilter}/>}
@@ -407,22 +692,43 @@ export function AssessmentWorkspace() {
       <div className="aw-body">
         <section className="aw-stream-col" aria-label="Live execution stream">
           {meta ? (
-            <LiveStream items={displayItems} filter={filter} setFilter={setFilter} meta={meta} canExportReport={source === "local"} projectId={source === "local" ? (projectId ?? "") : (webSession?.project_id ?? "")} target={target}
+            <LiveStream items={displayItems} filter={filter} setFilter={setFilter} meta={meta} agentRunning={source === "local" && agentRunning} canExportReport={source === "local" && run != null} projectId={source === "local" ? (projectId ?? "") : (webSession?.project_id ?? "")} target={target}
               onChanged={() => { if (source === "local" && runId) { cursor.current = 0; void refresh(runId); } else if (webSessionId) void refreshWeb(webSessionId); }} onError={onError}/>
           ) : (
-            <div className="aw-placeholder">{source === "local" ? <>No assessment selected. Press <strong>Scan now</strong> to start the full read-only scan.</> : <>No web scan selected. Pick a target and press <strong>Scan now</strong>, or <strong>+ Add website</strong> first.</>}</div>
+            <div className="aw-placeholder">{source === "local" ? <>No assessment selected. Press <strong>Scan now</strong> to start the on-device AI agent review.</> : <>No web scan selected. Pick a target and press <strong>Scan now</strong>, or <strong>+ Add website</strong> first.</>}</div>
           )}
         </section>
-        {source === "local" && panelOpen && detail && (
-          <ContextPanel detail={detail} summary={summary} items={items} target={project?.display_name ?? ""}
-            approvals={pendingApprovals} onDecide={(id, digest, ok) => void control(() => workflowApi.decide(id, ok, digest, null))}
-            onAgent={(agent) => setFilter({ ...filter, agent: filter.agent === agent ? null : agent })} activeAgent={filter.agent}/>
+        {source === "local" && panelOpen && projectId && (
+          <aside className="aw-right-col" aria-label="Project AI agent">
+            <ProjectChatPanel projectId={projectId} projectName={project?.display_name ?? "project"}/>
+            {detail && (
+              <ContextPanel detail={detail} summary={summary} items={items} target={project?.display_name ?? ""}
+                approvals={pendingApprovals} onDecide={(id, digest, ok) => void control(() => workflowApi.decide(id, ok, digest, null))}
+                onAgent={(agent) => setFilter({ ...filter, agent: filter.agent === agent ? null : agent })} activeAgent={filter.agent}/>
+            )}
+          </aside>
         )}
         {source === "web" && panelOpen && webSession && (
           <WebContextPanel session={webSession} summary={summary} items={items}
             elapsed={webSession.started_at ? (webSession.finished_at ? Date.parse(webSession.finished_at) : now) - Date.parse(webSession.started_at) : null}/>
         )}
       </div>
+
+      {source === "local" && projectId && Object.keys(reviewFindings).length > 0 && (
+        <section className="aw-review-files" aria-label="Line-by-line AI review">
+          <div className="aw-review-chips">
+            <span className="aw-review-label">Line-by-line review</span>
+            {Object.entries(reviewFindings).map(([path, fs]) => (
+              <button key={path} type="button" className={"aw-chip" + (selectedReviewPath === path ? " on" : "")} title={`${path} — ${fs.length} finding${fs.length === 1 ? "" : "s"}`} onClick={() => setSelectedReviewPath(path)}>
+                {path.split("/").pop()} · {fs.length}
+              </button>
+            ))}
+          </div>
+          {selectedReviewPath && (
+            <AnnotatedFileViewer projectId={projectId} relativePath={selectedReviewPath} findings={reviewFindings[selectedReviewPath] ?? []}/>
+          )}
+        </section>
+      )}
 
       <Modal
         open={!!authTarget}
@@ -517,9 +823,9 @@ const REPLAY_SPEEDS = [0.5, 1, 2, 4, 8];
 // appears about every quarter second so it reads like live `ping` output.
 const REPLAY_BASE_MS = 260;
 
-function LiveStream({ items, filter, setFilter, meta, canExportReport, projectId, target, onChanged, onError }: {
+function LiveStream({ items, filter, setFilter, meta, agentRunning, canExportReport, projectId, target, onChanged, onError }: {
   items: StreamItem[]; filter: StreamFilter; setFilter: (f: StreamFilter) => void; meta: StreamMeta | null;
-  canExportReport: boolean; projectId: string; target: string; onChanged: () => void; onError: (e: unknown) => void;
+  agentRunning?: boolean; canExportReport: boolean; projectId: string; target: string; onChanged: () => void; onError: (e: unknown) => void;
 }) {
   const scroller = useRef<HTMLDivElement>(null);
   const [follow, setFollow] = useState(true);
@@ -528,7 +834,9 @@ function LiveStream({ items, filter, setFilter, meta, canExportReport, projectId
   // Replay re-plays the real recorded items one by one; it never invents output.
   const [replay, setReplay] = useState<number | null>(null);
   const [speed, setSpeed] = useState(1);
-  const live = meta?.live ?? false;
+  // The terminal is "live" while the native run is active OR the on-device AI
+  // agent is still streaming its review.
+  const live = (meta?.live ?? false) || !!agentRunning;
   useEffect(() => {
     if (replay === null || replay >= items.length) return;
     const t = window.setTimeout(() => setReplay((r) => (r === null ? r : r + 1)), Math.max(30, REPLAY_BASE_MS / speed));
@@ -635,7 +943,7 @@ function LiveStream({ items, filter, setFilter, meta, canExportReport, projectId
           ? <EventRow key={item.key} event={item} fresh={isFresh(item.seq)}/>
           : <FindingCardView key={item.key} card={item} projectId={projectId} onChanged={onChanged} onError={onError}/>)}
         {(live || (replay !== null && replay < items.length)) && (
-          <div className="aw-cursor-line"><span className="aw-ps1">&gt;</span> {replay !== null ? "replaying recorded events" : "agents working"}<span className="aw-blink" aria-hidden="true">_</span></div>
+          <div className="aw-cursor-line"><span className="aw-ps1">&gt;</span> {replay !== null ? "replaying recorded events" : agentRunning ? "AI agent reviewing flagged files" : "agents working"}<span className="aw-blink" aria-hidden="true">_</span></div>
         )}
         {!live && meta?.outcome && (replay === null || replay >= items.length) && (
           <div className="aw-exit">[process exited] state={meta.state} outcome={meta.outcome} events={items.length}</div>

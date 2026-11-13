@@ -177,6 +177,11 @@ export function SetupAgentPage() {
         </Panel>
       </div>
 
+      <AgentConsole
+        downloaded={models.filter((m) => !m.downloading).map((m) => m.file)}
+        nameFor={(file) => CATALOG.find((c) => c.file === file)?.name ?? file}
+      />
+
       {byBrand.map(([brand, list]) => (
         <Panel key={brand} title={brand} action={<span className="ws-count">{list.length} models</span>}>
           <div className="sa-grid">
@@ -255,4 +260,194 @@ const AGENT_CSS = `
 .sa-warn{background:rgba(255,170,0,.16);border-color:rgba(255,170,0,.45);color:#f0a500}
 .sa-info{background:rgba(90,150,255,.16);border-color:rgba(90,150,255,.45);color:#6ea8ff}
 .sa-bad{background:rgba(255,80,80,.14);border-color:rgba(255,80,80,.4);color:#ff6b6b}
+.sa-status{display:inline-flex;align-items:center;gap:6px}
+.sa-dot{width:8px;height:8px;border-radius:999px;background:currentColor;opacity:.55}
+.sa-dot-on{background:#34c759;opacity:1;box-shadow:0 0 0 3px rgba(52,199,89,.22);animation:sa-pulse 1.8s ease-in-out infinite}
+@keyframes sa-pulse{0%,100%{box-shadow:0 0 0 2px rgba(52,199,89,.28)}50%{box-shadow:0 0 0 5px rgba(52,199,89,.08)}}
+`;
+
+type RtStatus = { runtime_present: boolean; connected: boolean; port: number; model: string | null };
+type LogLine = { kind: "info" | "file" | "finding" | "done" | "error"; text: string; severity?: string };
+
+/**
+ * Live console for the on-device agent: connect a downloaded model (spawns the
+ * local llama.cpp server), prove it answers, and run a file-by-file agentic
+ * security review of the active project — all streamed into the panel.
+ */
+function AgentConsole({ downloaded, nameFor }: { downloaded: string[]; nameFor: (f: string) => string }) {
+  const { activeProjectId, activeProject, setToast } = useWorkspace();
+  const [status, setStatus] = useState<RtStatus | null>(null);
+  const [selected, setSelected] = useState("");
+  const [busy, setBusy] = useState<"connecting" | "scanning" | null>(null);
+  const [probe, setProbe] = useState("");
+  const [probeReply, setProbeReply] = useState<string | null>(null);
+  const [log, setLog] = useState<LogLine[]>([]);
+  const cancelRef = useRef(false);
+  const logEndRef = useRef<HTMLDivElement | null>(null);
+
+  const refresh = useCallback(async () => {
+    try { setStatus(await workspaceApi.agentRuntimeStatus()); } catch { /* backend starting */ }
+  }, []);
+  useEffect(() => {
+    void refresh();
+    const t = window.setInterval(() => void refresh(), 2500);
+    return () => window.clearInterval(t);
+  }, [refresh]);
+  useEffect(() => { if (!selected && downloaded.length) setSelected(downloaded[0]); }, [downloaded, selected]);
+  useEffect(() => { logEndRef.current?.scrollIntoView({ block: "end" }); }, [log]);
+
+  const connected = status?.connected ?? false;
+  const append = (line: LogLine) => setLog((l) => [...l, line].slice(-400));
+
+  async function connect() {
+    if (!selected) { setToast({ tone: "error", message: "Download a model first." }); return; }
+    setBusy("connecting");
+    try {
+      const s = await workspaceApi.agentConnect(selected);
+      setStatus(s);
+      setToast({ tone: "success", message: `Connected — ${nameFor(selected)} is live and offline.` });
+    } catch (e) {
+      setToast({ tone: "error", message: "Connect failed: " + String(e) });
+    } finally { setBusy(null); }
+  }
+
+  async function disconnect() {
+    setBusy("connecting");
+    try { await workspaceApi.agentDisconnect(); await refresh(); } catch { /* ignore */ }
+    finally { setBusy(null); }
+  }
+
+  async function runProbe() {
+    setProbeReply("…");
+    try { setProbeReply(await workspaceApi.agentProbe(probe) || "(empty reply)"); }
+    catch (e) { setProbeReply("Error: " + String(e)); }
+  }
+
+  async function runReview() {
+    if (!connected) { setToast({ tone: "error", message: "Connect a model first." }); return; }
+    if (!activeProjectId) { setToast({ tone: "error", message: "Select a project first." }); return; }
+    cancelRef.current = false;
+    setBusy("scanning");
+    setLog([{ kind: "info", text: `Agentic review starting on ${activeProject?.display_name ?? activeProjectId}…` }]);
+    try {
+      const files = await workspaceApi.listFiles(activeProjectId, null, 25);
+      const targets = files.map((f) => ({ relative_path: f.relative_path }));
+      if (!targets.length) {
+        append({ kind: "info", text: "No source files indexed for this project yet. Import or re-open the project, then run the AI review." });
+        setBusy(null); return;
+      }
+      append({ kind: "info", text: `Reviewing ${targets.length} source file(s) with the local model (≤25 per run)…` });
+      let total = 0;
+      for (let i = 0; i < targets.length; i++) {
+        if (cancelRef.current) { append({ kind: "info", text: "Cancelled." }); break; }
+        const f = targets[i];
+        append({ kind: "file", text: `[${i + 1}/${targets.length}] ${f.relative_path}` });
+        try {
+          const { findings } = await workspaceApi.agentReviewFile(activeProjectId, f.relative_path);
+          if (!findings.length) append({ kind: "finding", text: "   ✓ agent found no new issues" });
+          for (const fd of findings) {
+            total++;
+            append({ kind: "finding", severity: fd.severity, text: `   L${fd.line} · ${fd.severity.toUpperCase()}${fd.cwe ? ` · ${fd.cwe}` : ""} · ${fd.title} → ${fd.fix}` });
+          }
+        } catch (e) { append({ kind: "error", text: `   ! ${String(e)}` }); }
+      }
+      append({ kind: "done", text: `Done — agent surfaced ${total} issue(s) across ${targets.length} file(s).` });
+    } catch (e) {
+      append({ kind: "error", text: String(e) });
+    } finally { setBusy(null); }
+  }
+
+  return (
+    <Panel title="Agent — connect & run" action={
+      <span className={`sa-chip sa-status ${connected ? "sa-ok" : "sa-info"}`}><span className={`sa-dot${connected ? " sa-dot-on" : ""}`} aria-hidden="true" />{connected ? "Active" : "Not connected"}</span>
+    }>
+      <style>{CONSOLE_CSS}</style>
+      <div className="ac-status">
+        <div><dt>Runtime</dt><dd>{status?.runtime_present ? "llama.cpp ready" : "will download on first connect (~25 MB)"}</dd></div>
+        <div><dt>Endpoint</dt><dd className="mono">{connected ? `127.0.0.1:${status?.port}` : "—"}</dd></div>
+        <div><dt>Model</dt><dd className="mono">{status?.model ? status.model.split(/[\\/]/).pop() : "—"}</dd></div>
+      </div>
+
+      <div className="ac-row">
+        <select className="ac-select" value={selected} onChange={(e) => setSelected(e.target.value)} disabled={busy !== null || connected}>
+          {downloaded.length === 0 && <option value="">No models downloaded yet</option>}
+          {downloaded.map((f) => <option key={f} value={f}>{nameFor(f)}</option>)}
+        </select>
+        {connected ? (
+          <button className="ws-button ws-button-secondary" disabled={busy !== null} onClick={() => void disconnect()}>
+            <Icon name="close" />Disconnect
+          </button>
+        ) : (
+          <button className="ws-button ws-button-primary" disabled={busy !== null || !selected} onClick={() => void connect()}>
+            <Icon name="deploy" />{busy === "connecting" ? "Starting model…" : "Connect"}
+          </button>
+        )}
+      </div>
+      {busy === "connecting" && !connected && (
+        <p className="ws-form-help">Launching the local model server and loading weights — this can take a few seconds to a minute for larger models.</p>
+      )}
+
+      {connected && (
+        <div className="ac-probe">
+          <input className="ac-input" placeholder="Ask the agent anything (live test)…" value={probe}
+            onChange={(e) => setProbe(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") void runProbe(); }} />
+          <button className="ws-button ws-button-secondary" onClick={() => void runProbe()}><Icon name="testing" />Test</button>
+        </div>
+      )}
+      {probeReply !== null && <pre className="ac-reply">{probeReply}</pre>}
+
+      {connected && (
+        <div className="ac-run">
+          <div className="ac-run-head">
+            <strong>Agentic security review</strong>
+            <span>{activeProject ? `Project: ${activeProject.display_name}` : "Select a project"}</span>
+          </div>
+          <div className="ac-row">
+            <button className="ws-button ws-button-primary" disabled={busy === "scanning" || !activeProjectId} onClick={() => void runReview()}>
+              <Icon name="security" />{busy === "scanning" ? "Reviewing…" : "Run AI review on flagged files"}
+            </button>
+            {busy === "scanning" && (
+              <button className="ws-button ws-button-secondary" onClick={() => { cancelRef.current = true; }}>Cancel</button>
+            )}
+          </div>
+          {log.length > 0 && (
+            <div className="ac-log" role="log" aria-live="polite">
+              {log.map((l, i) => (
+                <div key={i} className={`ac-line ac-${l.kind}${l.severity ? ` ac-sev-${l.severity}` : ""}`}>{l.text}</div>
+              ))}
+              <div ref={logEndRef} />
+            </div>
+          )}
+          <p className="ws-form-help">
+            The agent reads the project's source files line-by-line and reasons about security issues — fully offline, on-device.
+            Small models are faster but less precise than larger ones.
+          </p>
+        </div>
+      )}
+    </Panel>
+  );
+}
+
+const CONSOLE_CSS = `
+.ac-status{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-bottom:12px}
+@media (max-width:720px){.ac-status{grid-template-columns:1fr}}
+.ac-status>div{display:grid;gap:2px}
+.ac-status dt{opacity:.6;font-size:11px}
+.ac-status dd{margin:0;font-size:13px}
+.ac-row{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.ac-select,.ac-input{flex:1;min-width:180px;padding:7px 10px;border-radius:8px;border:1px solid rgba(128,128,128,.3);background:rgba(128,128,128,.06);color:inherit;font-size:13px}
+.ac-probe{display:flex;gap:8px;margin-top:12px}
+.ac-reply{margin:8px 0 0;padding:10px;border-radius:8px;background:rgba(128,128,128,.08);border:1px solid rgba(128,128,128,.2);white-space:pre-wrap;font-size:12.5px;max-height:180px;overflow:auto}
+.ac-run{margin-top:16px;padding-top:14px;border-top:1px solid rgba(128,128,128,.2)}
+.ac-run-head{display:flex;justify-content:space-between;align-items:baseline;gap:10px;margin-bottom:10px}
+.ac-run-head span{opacity:.65;font-size:12px}
+.ac-log{margin-top:10px;max-height:320px;overflow:auto;border-radius:8px;background:#0c0f14;color:#cfd6e4;padding:10px;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px;line-height:1.5}
+.ac-line{white-space:pre-wrap}
+.ac-file{color:#9ab7ff;margin-top:4px}
+.ac-info{opacity:.75}
+.ac-done{color:#5ac878;margin-top:4px}
+.ac-error{color:#ff8a8a}
+.ac-sev-high{color:#ff6b6b}
+.ac-sev-medium{color:#f0a500}
+.ac-sev-low{color:#86b7ff}
 `;

@@ -46,7 +46,7 @@ const secondaryNav: NavItem[] = [
 /** Target-specific areas, swapped by the Local/Web toggle in the top bar. */
 const modeNav: Record<TargetMode, NavItem[]> = {
   local: [
-    { route: "projects", label: "Targets", icon: "projects" },
+    { route: "projects", label: "Projects", icon: "projects" },
     { route: "code-analysis", label: "Code Analysis", icon: "code" },
     { route: "testing", label: "Testing", icon: "testing" },
   ],
@@ -63,7 +63,7 @@ const moreNav: NavItem[] = [
   { route: "autonomous-pentest", label: "Autonomous Pentest", icon: "security" },
     { route: "adversarial", label: "Adversarial P2", icon: "security" },
   { route: "dashboard", label: "Overview", icon: "dashboard" },
-  { route: "projects", label: "Targets", icon: "projects" },
+  { route: "projects", label: "Projects", icon: "projects" },
   { route: "websites", label: "Websites", icon: "websites" },
   { route: "code-analysis", label: "Code Analysis", icon: "code" },
   { route: "security", label: "Security", icon: "security" },
@@ -296,6 +296,42 @@ function GlobalSearch() {
   );
 }
 
+/** App-wide on-device AI agent status: a green active dot once a local model is
+ * connected (downloaded + running), so the operator sees it from any screen. */
+function AgentStatusBadge() {
+  const [connected, setConnected] = useState(false);
+  const [model, setModel] = useState<string | null>(null);
+  useEffect(() => {
+    if (!DESKTOP_BACKEND) return;
+    let cancelled = false;
+    const poll = () => void workspaceApi.agentRuntimeStatus()
+      .then((s) => { if (!cancelled) { setConnected(s.connected); setModel(s.model ?? null); } })
+      .catch(() => { if (!cancelled) setConnected(false); });
+    poll();
+    const timer = window.setInterval(poll, 5000);
+    return () => { cancelled = true; window.clearInterval(timer); };
+  }, []);
+  const name = model ? model.split(/[\\/]/).pop() : "AI model";
+  return (
+    <span
+      className="ws-status-agent"
+      title={connected ? `On-device AI agent active · ${name}` : "On-device AI agent not connected — open Setup Agent to connect a model"}
+      style={{ display: "inline-flex", alignItems: "center", gap: 6 }}
+    >
+      <span
+        aria-hidden="true"
+        style={{
+          width: 8, height: 8, borderRadius: 999,
+          background: connected ? "#34c759" : "currentColor",
+          opacity: connected ? 1 : 0.4,
+          boxShadow: connected ? "0 0 0 3px rgba(52,199,89,.22)" : "none",
+        }}
+      />
+      {connected ? "AI model active" : "AI model off"}
+    </span>
+  );
+}
+
 export function WorkspaceShell({ route }: { route: WorkspaceRoute }) {
   const { preferences, savePreferences, activity, operation, toast, setToast, setActiveProjectId, loading, targetMode, setTargetMode, activeProject, projects, websites } = useWorkspace();
   const alertCount = useMemo(() => activity.filter((item) => ["failed", "offline", "degraded"].includes(item.status)).length, [activity]);
@@ -443,6 +479,7 @@ export function WorkspaceShell({ route }: { route: WorkspaceRoute }) {
         {operation && <span><span className="ws-spinner"/>{operation.stage}</span>}
         {!DESKTOP_BACKEND && <span className="ws-statusbar-offline" title="Run npm run tauri:dev to connect the desktop backend"><Icon name="warning" size={13}/>Browser preview · backend offline</span>}
         <span className="ws-status-spacer"/>
+        <AgentStatusBadge/>
         {alertCount > 0 && <span className="ws-status-alert"><Icon name="warning" size={13}/>{alertCount}</span>}
         <span>{routeLabel(route)}</span>
       </footer>

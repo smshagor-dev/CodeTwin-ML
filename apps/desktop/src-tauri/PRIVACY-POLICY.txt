@@ -1,0 +1,59 @@
+CodeTwin ML - Privacy Policy & Terms of Use (v1.0.0)
+A product of OpenMindAI Technologies Limited
+
+Please read this Privacy Policy and Terms of Use carefully. By selecting
+"I Agree" and continuing with the installation, you confirm that you have
+read, understood, and accept these terms.
+
+1. LOCAL-FIRST BY DESIGN
+   CodeTwin ML runs entirely on your computer. Your source code, scan
+   results, security findings, project metadata, and AI model files are
+   stored locally on your device. OpenMindAI Technologies Limited does not
+   operate a cloud backend that receives, collects, stores, or processes
+   your code or findings.
+
+2. NO TELEMETRY
+   The application does not transmit analytics, usage telemetry, crash
+   reports, or the contents of your projects to OpenMindAI Technologies
+   Limited or any third party. Analysis, including local AI model
+   inference, is performed on your device.
+
+3. NETWORK ACTIVITY YOU CONTROL
+   Network connections occur only for actions you explicitly initiate, and
+   only to the destinations those actions require:
+   - Downloading offline AI models from the configured public model host.
+   - Downloading a local inference runtime and supporting datasets during
+     first-time setup so analysis can run offline thereafter.
+   - Contacting only the web targets you explicitly enter and authorize
+     when using the web-security features.
+
+4. AUTHORIZED USE AND YOUR RESPONSIBILITY
+   CodeTwin ML is a security tool intended for code you own or are
+   authorized to analyze and for systems you are authorized to test. You
+   are solely responsible for operating the software lawfully and within
+   the scope of your authorization. Do not use it to scan, test, or attack
+   systems without permission.
+
+5. LOCAL AI MODELS
+   Offline AI models you download run locally and do not send your prompts
+   or code to any external service. Model files are provided by their
+   respective publishers under their own licenses; your use of a model is
+   subject to that model's license.
+
+6. DATA RETENTION AND REMOVAL
+   Because data stays on your device, you control retention. Removing the
+   application's data directory and local database permanently deletes your
+   projects, findings, downloaded models, and settings.
+
+7. DISCLAIMER OF WARRANTY
+   The software is provided "as is", without warranty of any kind. Security
+   analysis is inherently imperfect: findings may include false positives
+   and may not cover every vulnerability. OpenMindAI Technologies Limited is
+   not liable for decisions made or actions taken based on the software's
+   output, to the maximum extent permitted by law.
+
+8. CHANGES TO THIS POLICY
+   If this policy changes materially, a future version of the application or
+   installer will present the updated terms for your review and acceptance.
+
+Questions about this policy may be directed to OpenMindAI Technologies Limited.

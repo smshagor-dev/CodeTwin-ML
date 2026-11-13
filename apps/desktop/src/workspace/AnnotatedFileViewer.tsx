@@ -11,7 +11,7 @@ type FileContent = {
   truncated: boolean;
 };
 
-type FileFinding = {
+export type FileFinding = {
   line_start: number;
   line_end: number;
   severity: string;
@@ -32,7 +32,7 @@ const sevKey = (s: string | null | undefined) => (s ?? "info").toLowerCase();
  * are fetched fresh via read-only commands; findings are matched to the file by
  * its relative path (findings often carry no file_id, only an evidence path).
  */
-export function AnnotatedFileViewer({ projectId, relativePath }: { projectId: string; relativePath: string }) {
+export function AnnotatedFileViewer({ projectId, relativePath, findings: providedFindings }: { projectId: string; relativePath: string; findings?: FileFinding[] }) {
   const [content, setContent] = useState<FileContent | null>(null);
   const [findings, setFindings] = useState<FileFinding[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -44,15 +44,20 @@ export function AnnotatedFileViewer({ projectId, relativePath }: { projectId: st
     setFindings([]);
     setError(null);
     setLoading(true);
+    // When findings are supplied (e.g. the on-device AI agent's per-line results),
+    // use them directly; otherwise read persisted findings for this file.
+    const findingsFor = providedFindings !== undefined
+      ? Promise.resolve(providedFindings)
+      : workspaceApi.listFileFindings(projectId, relativePath).catch(() => [] as FileFinding[]);
     Promise.all([
       workspaceApi.readSourceFile(projectId, relativePath),
-      workspaceApi.listFileFindings(projectId, relativePath).catch(() => [] as FileFinding[]),
+      findingsFor,
     ])
       .then(([c, f]) => { if (!cancelled) { setContent(c); setFindings(f); } })
       .catch((e) => { if (!cancelled) setError(String(e)); })
       .finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; };
-  }, [projectId, relativePath]);
+  }, [projectId, relativePath, providedFindings]);
 
   // Map each 1-based line number to the findings that cover it.
   const byLine = useMemo(() => {

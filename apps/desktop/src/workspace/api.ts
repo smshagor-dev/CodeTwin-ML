@@ -504,6 +504,35 @@ export const workspaceApi = {
   agentModelsStatus() {
     return invoke<string>("agent_models_status");
   },
+  agentRuntimeStatus() {
+    return invoke<{ runtime_present: boolean; connected: boolean; port: number; model: string | null }>(
+      "agent_runtime_status",
+    );
+  },
+  ensureAgentRuntime() {
+    return invoke<string>("ensure_agent_runtime");
+  },
+  agentConnect(file: string) {
+    return invoke<{ runtime_present: boolean; connected: boolean; port: number; model: string | null }>(
+      "agent_connect",
+      { file },
+    );
+  },
+  agentDisconnect() {
+    return invoke<void>("agent_disconnect");
+  },
+  agentProbe(prompt: string) {
+    return invoke<string>("agent_probe", { prompt });
+  },
+  agentReviewFile(projectId: string, relativePath: string) {
+    return invoke<{ findings: { line: number; severity: string; cwe: string; title: string; fix: string }[]; line_count: number }>(
+      "agent_review_file",
+      { projectId, relativePath },
+    );
+  },
+  agentChat(projectId: string, messages: { role: "user" | "assistant"; content: string }[]) {
+    return invoke<string>("agent_chat", { projectId, messages });
+  },
   flaggedFiles(projectId: string) {
     return invoke<{ relative_path: string; findings: number; top_severity: string }[]>(
       "list_flagged_files",
@@ -949,14 +978,8 @@ export async function importProjectPath(
   const index = await workspaceApi.indexProject(normalizedPath);
 
   const postImportErrors: string[] = [];
-  if (preferences.auto_run_security_on_import) {
-    onStage?.("security");
-    try {
-      await workspaceApi.runSecurity(index.project_id);
-    } catch (error) {
-      postImportErrors.push("security analysis: " + String(error));
-    }
-  }
+  // Static security analysis is no longer run on import; the on-device AI agent
+  // review (Account → Setup Agent, or Workspace "Scan now") is the review path.
   if (preferences.auto_discover_tests_on_import) {
     onStage?.("testing");
     try {

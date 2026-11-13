@@ -3,6 +3,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod adversarial_commands;
+mod agent_runtime;
 mod autonomous_commands;
 mod benchmark_commands;
 mod data_dir;
@@ -16,6 +17,7 @@ mod native_agent_reasoning_commands;
 mod native_orchestration_commands;
 mod network_assessment_commands;
 mod platform_commands;
+mod privacy_consent;
 mod qa_commands;
 mod repair_commands;
 mod research_report_commands;
@@ -1673,6 +1675,13 @@ fn main() {
             download_agent_model,
             agent_models_status,
             cancel_agent_download,
+            agent_runtime::agent_runtime_status,
+            agent_runtime::ensure_agent_runtime,
+            agent_runtime::agent_connect,
+            agent_runtime::agent_disconnect,
+            agent_runtime::agent_probe,
+            agent_runtime::agent_review_file,
+            agent_runtime::agent_chat,
             list_file_symbols,
             search_symbols,
             get_symbol,
@@ -1782,6 +1791,8 @@ fn main() {
             search_workspace,
             get_app_preferences,
             save_app_preferences,
+            privacy_consent::get_privacy_consent,
+            privacy_consent::accept_privacy_consent,
             system_status,
             prepare_guided_security_test,
             approve_guided_security_plan,

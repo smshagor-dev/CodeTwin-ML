@@ -13,7 +13,7 @@ describe("desktop integration surface", () => {
     expect(typeof Dashboard).toBe("function");
     expect(typeof DesktopRoot).toBe("function");
     expect(typeof WorkspaceShell).toBe("function");
-    expect(workspaceRoutes).toHaveLength(17);
+    expect(workspaceRoutes).toHaveLength(18);
   });
 
   it("keeps failed evidence reads explicit instead of silently converting them to zero", () => {
@@ -38,7 +38,7 @@ describe("desktop integration surface", () => {
     const source = readFileSync(shellPath, "utf8");
     // Redesigned primary/secondary navigation plus every pre-existing area.
     for (const label of [
-      "Workspace", "Reports", "Targets", "Agents", "Knowledge", "Tools", "Project Settings",
+      "Workspace", "Reports", "Projects", "Agents", "Knowledge", "Tools", "Project Settings",
       "Usage", "Organization", "Settings", "Help Center",
       "Overview", "Websites", "Code Analysis", "Security", "Testing", "Deployments", "Integrations", "Support",
     ]) {

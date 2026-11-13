@@ -21,7 +21,7 @@ function openSourceSecurity() {
 
 export function DashboardPage() {
   const { projects, activeProjectId, activeProject, setActiveProjectId, operation,
-    systemStatus, pickAndImportProject, runSecurity, runQaDiscovery } = useWorkspace();
+    systemStatus, pickAndImportProject, runQaDiscovery } = useWorkspace();
   const [evidence, setEvidence] = useState<Evidence | null>(null);
   const [retry, setRetry] = useState(0);
   const busy = operation !== null;
@@ -86,7 +86,7 @@ export function DashboardPage() {
       </section>
       <div className="ws-overview-actions" aria-label="Analysis actions">
         <button className="ws-button ws-button-secondary" disabled={!activeProject} onClick={() => navigate("code-analysis")}><Icon name="code"/>Code Analysis</button>
-        <button className="ws-button ws-button-primary" disabled={!activeProject || busy} title="Run static source analysis on the selected local project" onClick={() => void runSecurity()}><Icon name="security"/>{operation?.kind === "security" ? "Scanning…" : "Run Security Scan"}</button>
+        <button className="ws-button ws-button-primary" disabled={!activeProject} title="Run the on-device AI agent security review on the selected local project" onClick={() => navigate("setup-agent")}><Icon name="security"/>AI Security Review</button>
         <button className="ws-button ws-button-secondary" disabled={!activeProject || busy} onClick={() => void runQaDiscovery()}><Icon name="testing"/>{operation?.kind === "testing" ? "Discovering…" : "Discover Tests"}</button>
         {activeProject && <button className="ws-text-button ws-overview-view-project" onClick={() => { window.location.hash = "#/projects?project=" + encodeURIComponent(activeProject.id); }}>View project →</button>}
       </div>

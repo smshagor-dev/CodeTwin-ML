@@ -19,6 +19,7 @@ describe("workspace routing", () => {
       "settings",
       "documentation",
       "support",
+      "setup-agent",
       "workflows",
       "adversarial",
       "autonomous-pentest",

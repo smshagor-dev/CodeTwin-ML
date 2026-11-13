@@ -122,8 +122,16 @@ pub(crate) fn local_provider(app: &tauri::AppHandle) -> Result<Option<LocalProvi
         return Ok(None);
     }
     let profile = ProviderProfile::local(LOCAL_PROVIDER, &s.base_url).map_err(|e| e.to_string())?;
-    let client =
-        ChatClient::new(profile, None, ClientConfig::default()).map_err(|e| e.to_string())?;
+    // The on-device model runs on CPU; a large source review can take minutes.
+    // Give the local client effectively unlimited request time so the agent is
+    // never cut off mid-review. It stays cancellable via the per-call cancel flag.
+    let config = ClientConfig {
+        request_timeout: std::time::Duration::from_secs(36_000),
+        stream_timeout: std::time::Duration::from_secs(36_000),
+        queue_wait: std::time::Duration::from_secs(600),
+        ..ClientConfig::default()
+    };
+    let client = ChatClient::new(profile, None, config).map_err(|e| e.to_string())?;
     Ok(Some(LocalProvider {
         client: Arc::new(client),
         model: s

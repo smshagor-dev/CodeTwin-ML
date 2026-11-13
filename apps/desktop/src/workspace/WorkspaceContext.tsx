@@ -15,7 +15,6 @@ import {
   workspaceApi,
   type ImportStage,
 } from "./api";
-import { workflowApi, type WorkflowRun } from "./workflowApi";
 import { buildGuidedRequests, guidedConfigFor } from "./security/guidedSecurityModel";
 import type {
   AppPreferences,
@@ -82,9 +81,7 @@ type WorkspaceContextValue = {
   addWebsite: (url: string, name: string, projectId: string | null) => Promise<WebsiteRecord>;
   checkWebsite: (website: WebsiteRecord) => Promise<void>;
   removeWebsite: (website: WebsiteRecord) => Promise<void>;
-  runSecurity: (projectId?: string | null) => Promise<void>;
   runQaDiscovery: (projectId?: string | null) => Promise<void>;
-  scanNow: (projectId?: string | null) => Promise<WorkflowRun>;
   scanWebNow: (website: WebsiteRecord) => Promise<GuidedSecuritySessionRecord>;
   savePreferences: (preferences: AppPreferences) => Promise<void>;
 };
@@ -148,10 +145,13 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     setActivity(nextActivity);
     setSystemStatus(nextSystem);
     setPreferences(nextPreferences);
-    setActiveProjectIdState((current) => {
-      if (current && nextProjects.some((project) => project.id === current)) return current;
-      return nextProjects[0]?.id ?? null;
-    });
+    // The workspace opens clean every time: never auto-select a project on load.
+    // A project becomes active only when the operator opens one (from the Projects
+    // menu or the workspace's "Previous projects" list) or imports a new folder.
+    // An already-active, still-valid project is kept across in-session refreshes.
+    setActiveProjectIdState((current) =>
+      current && nextProjects.some((project) => project.id === current) ? current : null,
+    );
   }, []);
 
   useEffect(() => {
@@ -253,21 +253,6 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     setToast({ tone: "success", message: "Website removed from CodeTwin." });
   }, [refreshWorkspace]);
 
-  const runSecurity = useCallback(async (projectId?: string | null) => {
-    const id = projectId ?? activeProjectId;
-    if (!id) throw new Error("Choose a project before running a security scan.");
-    setOperation({ kind: "security", stage: "Running static security analysis…" });
-    try {
-      await workspaceApi.runSecurity(id);
-      await refreshWorkspace();
-      setToast({ tone: "success", message: "Static security analysis completed." });
-    } catch (error) {
-      setToast({ tone: "error", message: "Security analysis failed: " + String(error) });
-    } finally {
-      setOperation(null);
-    }
-  }, [activeProjectId, refreshWorkspace]);
-
   const runQaDiscovery = useCallback(async (projectId?: string | null) => {
     const id = projectId ?? activeProjectId;
     if (!id) throw new Error("Choose a project before discovering test evidence.");
@@ -283,45 +268,6 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     }
   }, [activeProjectId, refreshWorkspace]);
 
-  // One-click local scan: plan the full read-only assessment, auto-approve only
-  // read-only scope, and start it. Anything non-read-only is never auto-approved —
-  // it stays a pending decision the operator sees in the terminal.
-  const scanNow = useCallback(async (projectId?: string | null) => {
-    const id = projectId ?? activeProjectId;
-    if (!id) throw new Error("Add or select a project before scanning.");
-    // Run the full source-index scan so every file/line is checked; its live
-    // progress streams into the Workspace terminal (not only on Code Analysis).
-    const scanRoot = projects.find((p) => p.id === id)?.root_path;
-    if (scanRoot) void workspaceApi.indexProject(scanRoot, true).then(() => refreshWorkspace()).catch(() => {});
-    setOperation({ kind: "security", stage: "Planning full assessment…" });
-    try {
-      let readOnly = new Set<string>();
-      try {
-        const caps = await workflowApi.capabilities(id);
-        readOnly = new Set(caps.filter((c) => c.side_effect === "read_only").map((c) => c.capability));
-      } catch { /* matrix unavailable: leave approvals manual rather than auto-approving blindly */ }
-      const goal = "Full read-only security assessment: source security, secrets, dependency and test-evidence review across the authorized project scope.";
-      const { run, approvals } = await workflowApi.createInvestigation(id, goal, [], false, 3);
-      setOperation({ kind: "security", stage: "Approving read-only scope…" });
-      for (const approval of approvals) {
-        const safe = approval.status === "pending" && approval.kind === "plan"
-          && approval.capabilities.length > 0 && approval.capabilities.every((c) => readOnly.has(c));
-        if (safe) await workflowApi.decide(approval.id, true, approval.scope_digest, "Auto-approved: read-only scan");
-      }
-      // Start now if the scope was fully approved; otherwise the run waits for the
-      // operator's decision in the terminal (the backend enforces the gate regardless).
-      try { await workflowApi.start(run.id); } catch { /* awaiting approval — shown in the terminal */ }
-      setActiveProjectIdState(id);
-      await refreshWorkspace();
-      setToast({ tone: "success", message: "Scan started. Live progress is in the terminal." });
-      return run;
-    } catch (error) {
-      setToast({ tone: "error", message: "Could not start scan: " + String(error) });
-      throw error;
-    } finally {
-      setOperation(null);
-    }
-  }, [activeProjectId, projects, refreshWorkspace]);
 
   // One-click web scan: build a conservative authorized-production plan, prepare the
   // guided session, and approve it. Authorization is confirmed by the caller's popup.
@@ -401,16 +347,14 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     addWebsite,
     checkWebsite,
     removeWebsite,
-    runSecurity,
     runQaDiscovery,
-    scanNow,
     scanWebNow,
     savePreferences,
   }), [
     targetMode, setTargetMode, projects, websites, summary, activity, systemStatus, preferences, activeProjectId, activeProject,
     loading, operation, toast, websiteComposerOpen, setActiveProjectId, refreshWorkspace,
     pickAndImportProject, reindexProject, removeProject, addWebsite, checkWebsite, removeWebsite,
-    runSecurity, runQaDiscovery, scanNow, scanWebNow, savePreferences,
+    runQaDiscovery, scanWebNow, savePreferences,
   ]);
 
   return <WorkspaceContext.Provider value={value}>{children}</WorkspaceContext.Provider>;

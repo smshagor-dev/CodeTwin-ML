@@ -1,0 +1,688 @@
+//! On-device agent runtime.
+//!
+//! Downloads and supervises a local `llama.cpp` server on a downloaded OpenMind
+//! GGUF, exposes it as a loopback OpenAI-compatible endpoint, and runs an
+//! agentic file-by-file review through it. Everything is offline and
+//! loopback-only: the server binds `127.0.0.1` and the model never leaves this
+//! machine.
+//!
+//! The runtime binary is the pinned official `llama.cpp` Windows CPU build; it
+//! is fetched once into the app data dir and reused. Connecting saves the
+//! loopback endpoint into the `local` provider settings so the existing
+//! model-gateway `ChatClient` (via `workflow_commands::local_provider`) can call
+//! it with no further wiring.
+
+use std::path::PathBuf;
+use std::process::Command;
+use std::sync::atomic::AtomicBool;
+use std::time::{Duration, Instant};
+
+use model_gateway::{ChatMessage, ChatRequest};
+use serde::Serialize;
+use tauri::Manager;
+
+use crate::data_dir::DataDirExt;
+use crate::{with_database, AppState};
+
+/// Pinned llama.cpp Windows CPU build, verified locally to load the OpenMind
+/// GGUFs and serve `/v1/chat/completions`.
+const LLAMA_ZIP_URL: &str = "https://github.com/ggml-org/llama.cpp/releases/download/b12342/llama-b12342-bin-win-cpu-x64.zip";
+/// Loopback port for the local model server.
+const AGENT_PORT: u16 = 8091;
+/// Max source lines sent to the model per file (small local models have a
+/// limited context window; larger files are reviewed truncated and labelled).
+const MAX_REVIEW_LINES: usize = 160;
+/// Max characters of numbered source sent per file. Caps the request so even a
+/// file with very long lines (minified JSON, license text) stays inside the
+/// server context window; the review is labelled truncated when this trips.
+const MAX_REVIEW_CHARS: usize = 14_000;
+/// Context window (tokens) the local server is launched with. Must hold the
+/// system prompt + the capped source payload + the model's answer.
+const AGENT_CONTEXT_TOKENS: u32 = 8192;
+/// Max context-sized windows reviewed per file. A file larger than this is
+/// still reviewed window-by-window up to this many passes — never rejected for
+/// size — which bounds a single pathological file without a hard line cap.
+const MAX_REVIEW_WINDOWS: usize = 24;
+
+fn data_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    app.path().codetwin_data_dir().map_err(|e| e.to_string())
+}
+fn runtime_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    let dir = data_dir(app)?.join("runtime");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    Ok(dir)
+}
+fn server_binary(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    Ok(runtime_dir(app)?.join("llamacpp").join("llama-server.exe"))
+}
+fn pid_file(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    Ok(runtime_dir(app)?.join("llama-server.pid"))
+}
+fn base_url() -> String {
+    format!("http://127.0.0.1:{AGENT_PORT}/v1")
+}
+
+/// Current runtime/connection state for the Setup Agent UI.
+#[derive(Serialize)]
+pub struct AgentStatus {
+    /// The llama.cpp server binary is present and ready to launch.
+    runtime_present: bool,
+    /// A server process is running and answering `/health`.
+    connected: bool,
+    port: u16,
+    /// Absolute path of the GGUF the running server loaded, if known.
+    model: Option<String>,
+}
+
+/// GET `/health`; true once the model is loaded and the server is answering.
+fn healthy() -> bool {
+    let client = match reqwest::blocking::Client::builder()
+        .timeout(Duration::from_millis(700))
+        .build()
+    {
+        Ok(c) => c,
+        Err(_) => return false,
+    };
+    client
+        .get(format!("http://127.0.0.1:{AGENT_PORT}/health"))
+        .send()
+        .map(|r| r.status().is_success())
+        .unwrap_or(false)
+}
+
+/// The GGUF the running server loaded (from `/v1/models`), if reachable.
+fn loaded_model() -> Option<String> {
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(2))
+        .build()
+        .ok()?;
+    let text = client
+        .get(format!("http://127.0.0.1:{AGENT_PORT}/v1/models"))
+        .send()
+        .ok()?
+        .text()
+        .ok()?;
+    let body: serde_json::Value = serde_json::from_str(&text).ok()?;
+    body.get("data")
+        .and_then(|d| d.get(0))
+        .and_then(|m| m.get("id"))
+        .and_then(|id| id.as_str())
+        .map(|s| s.to_string())
+}
+
+#[tauri::command]
+pub fn agent_runtime_status(app: tauri::AppHandle) -> Result<AgentStatus, String> {
+    let runtime_present = server_binary(&app)?.exists();
+    let connected = healthy();
+    Ok(AgentStatus {
+        runtime_present,
+        connected,
+        port: AGENT_PORT,
+        model: if connected { loaded_model() } else { None },
+    })
+}
+
+/// Ensure the llama.cpp server binary is present, downloading and extracting the
+/// pinned Windows build once if needed. Returns the binary path.
+#[tauri::command]
+pub fn ensure_agent_runtime(app: tauri::AppHandle) -> Result<String, String> {
+    let bin = server_binary(&app)?;
+    if bin.exists() {
+        return Ok(bin.to_string_lossy().into_owned());
+    }
+    let rt = runtime_dir(&app)?;
+    let zip = rt.join("llamacpp.zip");
+    let out = rt.join("llamacpp");
+
+    // Download the release zip (blocking; ~25 MB, one time).
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(600))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let bytes = client
+        .get(LLAMA_ZIP_URL)
+        .send()
+        .map_err(|e| format!("runtime download failed: {e}"))?
+        .error_for_status()
+        .map_err(|e| format!("runtime download failed: {e}"))?
+        .bytes()
+        .map_err(|e| e.to_string())?;
+    std::fs::write(&zip, &bytes).map_err(|e| e.to_string())?;
+
+    // Extract with PowerShell's Expand-Archive (no new crate dependency).
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let script = format!(
+            "Expand-Archive -Force -LiteralPath '{}' -DestinationPath '{}'",
+            zip.display(),
+            out.display()
+        );
+        let mut cmd = Command::new("powershell");
+        cmd.args(["-NoProfile", "-NonInteractive", "-Command", &script]);
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        let status = cmd.status().map_err(|e| e.to_string())?;
+        if !status.success() {
+            return Err("could not extract llama.cpp runtime".into());
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = out;
+        return Err("the bundled agent runtime is Windows-only".into());
+    }
+    let _ = std::fs::remove_file(&zip);
+    if !bin.exists() {
+        return Err("runtime extracted but llama-server.exe not found".into());
+    }
+    Ok(bin.to_string_lossy().into_owned())
+}
+
+/// Validate a model file name (no path separators, no traversal).
+fn valid_model_file(file: &str) -> bool {
+    !file.is_empty()
+        && file.len() < 200
+        && !file.contains("..")
+        && !file.contains('/')
+        && !file.contains('\\')
+        && file.ends_with(".gguf")
+        && file
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+}
+
+/// Launch (or reuse) the local server on `file` and save it as the enabled
+/// loopback `local` provider. Blocks until the model is loaded and healthy.
+#[tauri::command]
+pub fn agent_connect(file: String, app: tauri::AppHandle) -> Result<AgentStatus, String> {
+    if !valid_model_file(&file) {
+        return Err("invalid model file name".into());
+    }
+    let gguf = data_dir(&app)?.join("models").join(&file);
+    if !gguf.exists() {
+        return Err(format!("model not downloaded: {file}"));
+    }
+
+    // Reuse a server that is already up and serving this model.
+    if healthy() {
+        if loaded_model().map(|m| m.replace('\\', "/")).as_deref()
+            == Some(gguf.to_string_lossy().replace('\\', "/").as_str())
+        {
+            save_local_provider(&app, &gguf)?;
+            return agent_runtime_status(app);
+        }
+        // A different model is loaded; stop it before launching the new one.
+        let _ = agent_disconnect(app.clone());
+    }
+
+    let bin = PathBuf::from(ensure_agent_runtime(app.clone())?);
+    let logical_cores = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4)
+        .clamp(1, 8)
+        .to_string();
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let mut cmd = Command::new(&bin);
+        cmd.args([
+            "-m",
+            &gguf.to_string_lossy(),
+            "--host",
+            "127.0.0.1",
+            "--port",
+            &AGENT_PORT.to_string(),
+            "-c",
+            &AGENT_CONTEXT_TOKENS.to_string(),
+            "-t",
+            &logical_cores,
+            "--no-webui",
+        ]);
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        cmd.stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        let child = cmd
+            .spawn()
+            .map_err(|e| format!("could not start model server: {e}"))?;
+        std::fs::write(pid_file(&app)?, child.id().to_string()).ok();
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = bin;
+        let _ = logical_cores;
+        return Err("the bundled agent runtime is Windows-only".into());
+    }
+
+    // Wait for the model to load (small models seconds; large can take minutes).
+    let deadline = Instant::now() + Duration::from_secs(900);
+    while Instant::now() < deadline {
+        if healthy() {
+            save_local_provider(&app, &gguf)?;
+            return agent_runtime_status(app);
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    let _ = agent_disconnect(app);
+    Err("model server did not become ready in time".into())
+}
+
+/// Persist the loopback endpoint as the enabled `local` provider so the shared
+/// ChatClient picks it up.
+fn save_local_provider(app: &tauri::AppHandle, gguf: &std::path::Path) -> Result<(), String> {
+    crate::platform_commands::save_local_model_settings(
+        base_url(),
+        true,
+        Some(gguf.to_string_lossy().into_owned()),
+        None,
+        app.clone(),
+    )
+    .map(|_| ())
+}
+
+/// Stop the local model server and disable the loopback provider.
+#[tauri::command]
+pub fn agent_disconnect(app: tauri::AppHandle) -> Result<(), String> {
+    let pidf = pid_file(&app)?;
+    #[cfg(windows)]
+    if let Ok(pid) = std::fs::read_to_string(&pidf) {
+        if let Ok(pid) = pid.trim().parse::<u32>() {
+            use std::os::windows::process::CommandExt;
+            let mut kill = Command::new("taskkill");
+            kill.args(["/F", "/T", "/PID", &pid.to_string()]);
+            kill.creation_flags(0x0800_0000);
+            kill.stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null());
+            let _ = kill.status();
+        }
+    }
+    let _ = std::fs::remove_file(&pidf);
+    // Disable the provider so nothing tries to use a dead endpoint.
+    let _ = crate::platform_commands::save_local_model_settings(
+        base_url(),
+        false,
+        None,
+        None,
+        app,
+    );
+    Ok(())
+}
+
+/// Send a short prompt to the connected model and return its reply — a live
+/// proof that the agent is actually answering.
+#[tauri::command]
+pub fn agent_probe(prompt: String, app: tauri::AppHandle) -> Result<String, String> {
+    let provider =
+        crate::workflow_commands::local_provider(&app)?.ok_or("agent is not connected")?;
+    let prompt = prompt.chars().take(2000).collect::<String>();
+    let request = ChatRequest {
+        model: provider.model.clone(),
+        messages: vec![ChatMessage::user(if prompt.trim().is_empty() {
+            "Reply with a single short sentence confirming you are online.".into()
+        } else {
+            prompt
+        })],
+        tools: Vec::new(),
+        max_tokens: Some(256),
+        temperature: Some(0.2),
+    };
+    let cancel = AtomicBool::new(false);
+    let (result, _audit) = provider.client.chat(&request, None, &cancel);
+    let response = result.map_err(|e| e.to_string())?;
+    Ok(response.content.unwrap_or_default())
+}
+
+/// One model-found issue in a reviewed file.
+#[derive(Serialize)]
+pub struct AgentFinding {
+    line: i64,
+    severity: String,
+    cwe: String,
+    title: String,
+    fix: String,
+}
+
+/// Result of reviewing one file: the findings plus the file's line count, so the
+/// Workspace stats bar can total lines reviewed without a second read.
+#[derive(Serialize)]
+pub struct AgentReview {
+    findings: Vec<AgentFinding>,
+    line_count: i64,
+}
+
+/// Agentic review of ONE file through the connected local model. Reads the
+/// source, sends it numbered, and asks the model to reason then list issues in a
+/// lenient pipe-delimited form (strict JSON breaks small models). Returns the
+/// parsed findings.
+#[tauri::command]
+pub fn agent_review_file(
+    project_id: String,
+    relative_path: String,
+    state: tauri::State<'_, AppState>,
+    app: tauri::AppHandle,
+) -> Result<AgentReview, String> {
+    let provider =
+        crate::workflow_commands::local_provider(&app)?.ok_or("agent is not connected")?;
+
+    // Read the source within the project root (path-escape guarded).
+    let source = with_database(&state, |database| {
+        let root: String = database
+            .connection()
+            .query_row(
+                "SELECT root_path FROM projects WHERE id = ?1",
+                [&project_id],
+                |row| row.get(0),
+            )
+            .map_err(|e| format!("unknown project: {e}"))?;
+        let root = std::path::Path::new(&root)
+            .canonicalize()
+            .map_err(|e| format!("project root unavailable: {e}"))?;
+        let resolved = root
+            .join(&relative_path)
+            .canonicalize()
+            .map_err(|e| format!("file unavailable: {e}"))?;
+        if !resolved.starts_with(&root) {
+            return Err("path escapes the project root".into());
+        }
+        let bytes = std::fs::read(&resolved).map_err(|e| e.to_string())?;
+        Ok(String::from_utf8_lossy(&bytes).into_owned())
+    })?;
+
+    let lines: Vec<&str> = source.lines().collect();
+    let line_count = lines.len() as i64;
+    if lines.iter().all(|l| l.trim().is_empty()) {
+        return Ok(AgentReview {
+            findings: Vec::new(),
+            line_count,
+        });
+    }
+
+    let system = "You are a security code reviewer. Think about what the code does, \
+        then report real security vulnerabilities only (injection, unsafe deserialization, \
+        path traversal, hardcoded secrets, missing authz, unsafe eval, SSRF, weak crypto). \
+        Do not invent issues. After your reasoning, output a section that starts with the \
+        line FINDINGS: and then ONE issue per line in exactly this pipe format:\n\
+        <line_number> | <high|medium|low> | <CWE-id or -> | <short title> | <concrete fix>\n\
+        If there are no real vulnerabilities, write FINDINGS: then a single line: NONE";
+
+    // Review the WHOLE file in context-sized windows, so no file is skipped or
+    // rejected for being too large; findings from every window are aggregated.
+    // Each request stays under the character budget so it always fits the server
+    // context window, and the local client runs with no practical time limit —
+    // a slow review keeps going rather than being cut off.
+    let total = lines.len();
+    let mut findings: Vec<AgentFinding> = Vec::new();
+    let mut idx = 0usize;
+    let mut windows = 0usize;
+    while idx < total && windows < MAX_REVIEW_WINDOWS && findings.len() < 50 {
+        let start = idx;
+        let mut numbered = String::new();
+        while idx < total {
+            // Keep each line short so a hostile long line can't blow the window.
+            let line: String = lines[idx].chars().take(400).collect();
+            let row = format!("{}: {}\n", idx + 1, line);
+            // Always take at least one line, then stop before the char budget so
+            // the request fits the context window.
+            if !numbered.is_empty() && numbered.len() + row.len() > MAX_REVIEW_CHARS {
+                break;
+            }
+            numbered.push_str(&row);
+            idx += 1;
+            if idx - start >= MAX_REVIEW_LINES {
+                break;
+            }
+        }
+        windows += 1;
+        if numbered.trim().is_empty() {
+            continue;
+        }
+        // Label the window range when the file spans more than this one window.
+        let header = if start > 0 || idx < total {
+            format!(" (lines {}-{} of {total})", start + 1, idx)
+        } else {
+            String::new()
+        };
+        let user = format!("File: {relative_path}{header}\n\n{numbered}");
+        let request = ChatRequest {
+            model: provider.model.clone(),
+            messages: vec![ChatMessage::system(system), ChatMessage::user(user)],
+            tools: Vec::new(),
+            max_tokens: Some(700),
+            temperature: Some(0.1),
+        };
+        let cancel = AtomicBool::new(false);
+        let (result, _audit) = provider.client.chat(&request, None, &cancel);
+        match result {
+            Ok(response) => findings.extend(parse_findings(&response.content.unwrap_or_default())),
+            // Surface an error only if nothing has been reviewed yet; once there
+            // are partial results, stop gracefully rather than discard them.
+            Err(e) => {
+                if findings.is_empty() {
+                    return Err(e.to_string());
+                }
+                break;
+            }
+        }
+    }
+    findings.truncate(50);
+    Ok(AgentReview {
+        findings,
+        line_count,
+    })
+}
+
+/// One turn in the project chat.
+#[derive(serde::Deserialize)]
+pub struct ChatTurn {
+    role: String,
+    content: String,
+}
+
+/// Project-scoped chat with the connected on-device model. Grounds the model on
+/// the project name and a bounded sample of its file paths, then answers the
+/// operator's questions. Fully offline — nothing about the project leaves the
+/// machine.
+#[tauri::command]
+pub fn agent_chat(
+    project_id: String,
+    messages: Vec<ChatTurn>,
+    state: tauri::State<'_, AppState>,
+    app: tauri::AppHandle,
+) -> Result<String, String> {
+    let provider =
+        crate::workflow_commands::local_provider(&app)?.ok_or("agent is not connected")?;
+
+    let (name, files) = with_database(&state, |database| {
+        let name: String = database
+            .connection()
+            .query_row(
+                "SELECT display_name FROM projects WHERE id = ?1",
+                [&project_id],
+                |row| row.get(0),
+            )
+            .map_err(|e| format!("unknown project: {e}"))?;
+        let files = codetwin_core::ProjectQueryService::new(database)
+            .list_files(&project_id, None, 60)
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .map(|f| f.relative_path)
+            .collect::<Vec<_>>();
+        Ok((name, files))
+    })?;
+
+    let system = format!(
+        "You are an on-device AI assistant for the software project \"{name}\". \
+         Answer the user's questions about this project — its code, structure, security and tests — \
+         concisely and accurately. If something cannot be determined from what you know, say so \
+         rather than inventing details. A sample of the project's files:\n{}",
+        files.join("\n"),
+    );
+
+    let mut chat: Vec<ChatMessage> = Vec::with_capacity(messages.len() + 1);
+    chat.push(ChatMessage::system(system));
+    // Keep only the last 16 turns so the prompt stays inside the local context window.
+    let start = messages.len().saturating_sub(16);
+    for turn in &messages[start..] {
+        let content: String = turn.content.chars().take(4000).collect();
+        if content.trim().is_empty() {
+            continue;
+        }
+        if turn.role == "assistant" {
+            chat.push(ChatMessage {
+                role: "assistant".into(),
+                content: Some(content),
+                tool_calls: Vec::new(),
+                tool_call_id: None,
+            });
+        } else {
+            chat.push(ChatMessage::user(content));
+        }
+    }
+    if chat.len() == 1 {
+        return Err("send a message first".into());
+    }
+
+    let request = ChatRequest {
+        model: provider.model.clone(),
+        messages: chat,
+        tools: Vec::new(),
+        max_tokens: Some(800),
+        temperature: Some(0.3),
+    };
+    let cancel = AtomicBool::new(false);
+    let (result, _audit) = provider.client.chat(&request, None, &cancel);
+    let response = result.map_err(|e| e.to_string())?;
+    Ok(response.content.unwrap_or_default())
+}
+
+/// Parse the model's pipe-delimited FINDINGS section leniently.
+fn parse_findings(content: &str) -> Vec<AgentFinding> {
+    let after = match content.split_once("FINDINGS:") {
+        Some((_, rest)) => rest,
+        None => content, // tolerate models that skip the header
+    };
+    let mut findings = Vec::new();
+    for raw in after.lines() {
+        // The model sometimes repeats the `FINDINGS:` header on each row and
+        // leads rows with bullets; strip both before parsing.
+        let line = raw
+            .trim()
+            .trim_start_matches(['-', '*', '•', ' '])
+            .trim();
+        let line = line.strip_prefix("FINDINGS:").map(str::trim).unwrap_or(line);
+        if line.is_empty() || line.eq_ignore_ascii_case("NONE") {
+            continue;
+        }
+        let parts: Vec<&str> = line.split('|').map(str::trim).collect();
+        if parts.len() < 4 {
+            continue;
+        }
+        let line_no = parts[0]
+            .trim_start_matches(['L', 'l', ':', '#', ' '])
+            .chars()
+            .take_while(|c| c.is_ascii_digit())
+            .collect::<String>()
+            .parse::<i64>()
+            .unwrap_or(0);
+        let severity = match parts[1].to_ascii_lowercase() {
+            s if s.contains("high") || s.contains("crit") => "high",
+            s if s.contains("med") => "medium",
+            s if s.contains("low") => "low",
+            _ => "medium",
+        }
+        .to_string();
+        // Keep a CWE id only when the model actually gave one; it often writes
+        // placeholders like `-` or `->`, or a non-CWE word.
+        let cwe = extract_cwe(parts[2]);
+        findings.push(AgentFinding {
+            line: line_no,
+            severity,
+            cwe,
+            title: parts[3].chars().take(200).collect(),
+            fix: parts
+                .get(4)
+                .map(|s| s.chars().take(300).collect())
+                .unwrap_or_default(),
+        });
+        if findings.len() >= 50 {
+            break;
+        }
+    }
+    findings
+}
+
+/// Extract a `CWE-<n>` id from a field, case-insensitive; empty when absent.
+fn extract_cwe(field: &str) -> String {
+    let lower = field.to_ascii_lowercase();
+    let Some(pos) = lower.find("cwe-") else {
+        return String::new();
+    };
+    let digits: String = field[pos + 4..]
+        .chars()
+        .take_while(|c| c.is_ascii_digit())
+        .collect();
+    if digits.is_empty() {
+        String::new()
+    } else {
+        format!("CWE-{digits}")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn valid_model_file_guards_paths() {
+        assert!(valid_model_file("qwen2.5-coder-1.5b-instruct-q4_k_m.gguf"));
+        assert!(!valid_model_file("../evil.gguf"));
+        assert!(!valid_model_file("sub/dir.gguf"));
+        assert!(!valid_model_file("notamodel.txt"));
+        assert!(!valid_model_file(""));
+    }
+
+    #[test]
+    fn parse_findings_reads_pipe_rows() {
+        let out = "The code concatenates user input into a shell command.\n\
+                   FINDINGS:\n\
+                   4 | high | CWE-78 | Command injection via os.system | Use subprocess with a list and shlex.quote\n\
+                   - 7 | low | - | Missing timeout | Add a timeout argument";
+        let f = parse_findings(out);
+        assert_eq!(f.len(), 2);
+        assert_eq!(f[0].line, 4);
+        assert_eq!(f[0].severity, "high");
+        assert_eq!(f[0].cwe, "CWE-78");
+        assert_eq!(f[1].line, 7);
+        assert_eq!(f[1].cwe, "");
+    }
+
+    #[test]
+    fn parse_findings_handles_none() {
+        assert!(parse_findings("Looks fine.\nFINDINGS:\nNONE").is_empty());
+        assert!(parse_findings("no header at all").is_empty());
+    }
+
+    #[test]
+    fn extract_cwe_only_real_ids() {
+        assert_eq!(extract_cwe("CWE-78"), "CWE-78");
+        assert_eq!(extract_cwe(" cwe-502 "), "CWE-502");
+        assert_eq!(extract_cwe("->"), "");
+        assert_eq!(extract_cwe("-"), "");
+        assert_eq!(extract_cwe("os.system"), "");
+    }
+
+    #[test]
+    fn parse_findings_tolerates_real_small_model_output() {
+        // Exactly the shape the 1.5B model produced on a live run: repeated
+        // `FINDINGS:` headers and `->` placeholders instead of a CWE id.
+        let out = "FINDINGS: 3 | medium | -> | os.system | Executes user input as a shell command\n\
+                   FINDINGS: 7 | medium | -> | pickle.loads | Deserializes untrusted input";
+        let f = parse_findings(out);
+        assert_eq!(f.len(), 2);
+        assert_eq!(f[0].line, 3);
+        assert_eq!(f[0].cwe, "");
+        assert_eq!(f[1].line, 7);
+        assert_eq!(f[1].title, "pickle.loads");
+    }
+}
