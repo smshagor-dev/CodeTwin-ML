@@ -1,4 +1,4 @@
-"""Exercise the shipped v83/v84 SQLite migrations without a Rust build.
+"""Exercise shipped v83–v86 SQLite migrations without a Rust build.
 
 This is a schema/trigger integrity smoke, NOT a substitute for real HTTP,
 Chromium, Rust integration or Windows release tests.
@@ -36,6 +36,7 @@ def main() -> None:
     apply(db, "0083_web_discovery_queue.sql")
     apply(db, "0084_browser_http_handoff.sql")
     apply(db, "0085_web_passive_evidence.sql")
+    apply(db, "0086_web_inventory_pagination.sql")
     db.execute("INSERT INTO web_security_scans(id) VALUES('scan')")
     db.execute(
         "INSERT INTO autonomous_sessions(id,target_origin,status) "
@@ -162,6 +163,55 @@ def main() -> None:
         UPDATE web_discovery_runs SET passive_checked_count=-1
         WHERE scan_id='scan'
     """)
+    # A bounded SQLite keyset walk stays accurate across a growing inventory
+    # and never needs to load all URLs into a Python or UI list.
+    db.executemany(
+        "INSERT INTO web_discovery_items(scan_id,url,depth) VALUES('scan',?,1)",
+        ((f"http://127.0.0.1/page/{i}",) for i in range(20_000)),
+    )
+    bound = db.execute(
+        "SELECT MAX(id) FROM web_discovery_items WHERE scan_id='scan'"
+    ).fetchone()[0]
+    planner = db.execute(
+        "EXPLAIN QUERY PLAN SELECT id FROM web_discovery_items "
+        "WHERE scan_id='scan' AND id>0 AND id<=? ORDER BY id LIMIT 251",
+        (bound,),
+    ).fetchall()
+    assert any(
+        "idx_web_discovery_inventory_page" in str(detail)
+        for row in planner for detail in row
+    ), f"keyset index not used: {planner}"
+
+    cursor = 0
+    visited = 0
+    last_seen = 0
+    while True:
+        page = db.execute(
+            "SELECT id FROM web_discovery_items "
+            "WHERE scan_id='scan' AND id>? AND id<=? "
+            "ORDER BY id LIMIT 251",
+            (cursor, bound),
+        ).fetchall()
+        if not page:
+            break
+        bounded = page[:250]
+        assert len(bounded) <= 250
+        for (id_,) in bounded:
+            assert last_seen < id_ <= bound
+            last_seen = id_
+            visited += 1
+        cursor = last_seen
+        if visited == 250:
+            db.execute(
+                "INSERT INTO web_discovery_items(scan_id,url,depth) "
+                "VALUES('scan','http://127.0.0.1/late',1)"
+            )
+        if len(page) <= 250:
+            break
+    assert visited == 20_003, visited  # three original items, 20k new
+    assert db.execute(
+        "SELECT COUNT(*) FROM web_discovery_items WHERE scan_id='scan'"
+    ).fetchone() == (20_004,)
     db.execute("DELETE FROM web_security_scans WHERE id='scan'")
     assert db.execute(
         "SELECT COUNT(*) FROM web_discovery_browser_sources"
@@ -169,6 +219,7 @@ def main() -> None:
     assert db.execute(
         "SELECT COUNT(*) FROM web_discovery_items"
     ).fetchone() == (0,)
+    apply(db, "0086_web_inventory_pagination.down.sql")
     apply(db, "0085_web_passive_evidence.down.sql")
     apply(db, "0084_browser_http_handoff.down.sql")
     apply(db, "0083_web_discovery_queue.down.sql")
@@ -182,7 +233,10 @@ def main() -> None:
             (table,),
         ).fetchone() == (0,)
     db.close()
-    print("PASS: shipped v83/v84/v85 SQLite queue, handoff, passive findings/evidence, FK and rollback")
+    assert not db.execute(
+        "SELECT name FROM sqlite_master WHERE name='idx_web_discovery_inventory_page'"
+    ).fetchall()
+    print("PASS: shipped v83–v86 SQLite migrations, keyset index and 20k growing inventory")
 
 
 if __name__ == "__main__":
