@@ -164,10 +164,11 @@ const DOWN_MIGRATIONS: &[(i64, &str)] = &[
     (84, include_str!("../migrations/0084_browser_http_handoff.down.sql")),
     (85, include_str!("../migrations/0085_web_passive_evidence.down.sql")),
     (86, include_str!("../migrations/0086_web_inventory_pagination.down.sql")),
+    (87, include_str!("../migrations/0087_web_link_ingestion.down.sql")),
 ];
 
 /// Highest schema version this build applies.
-pub const LATEST_SCHEMA_VERSION: i64 = 86;
+pub const LATEST_SCHEMA_VERSION: i64 = 87;
 /// Pre-migration backups retained next to the database file.
 const MIGRATION_BACKUPS_KEPT: usize = 3;
 
@@ -466,6 +467,7 @@ impl Database {
         self.apply_migration(84, include_str!("../migrations/0084_browser_http_handoff.sql"))?;
         self.apply_migration(85, include_str!("../migrations/0085_web_passive_evidence.sql"))?;
         self.apply_migration(86, include_str!("../migrations/0086_web_inventory_pagination.sql"))?;
+        self.apply_migration(87, include_str!("../migrations/0087_web_link_ingestion.sql"))?;
         Ok(())
     }
 
