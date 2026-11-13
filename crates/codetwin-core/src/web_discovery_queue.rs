@@ -69,6 +69,66 @@ impl WebDiscoveryStatus {
     }
 }
 
+/// A single redacted UI row; the exact request URL remains in the
+/// privileged SQLite worker queue and is never returned through this API.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WebInventoryItem {
+    pub id: i64,
+    pub display_url: String,
+    pub depth: usize,
+    pub status: String,
+    pub attempts: u64,
+    pub response_status: Option<u16>,
+    pub response_bytes: u64,
+    pub truncated: bool,
+    pub browser_observed: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WebInventoryPage {
+    pub scan_id: String,
+    pub items: Vec<WebInventoryItem>,
+    pub next_cursor: Option<String>,
+    pub snapshot_max_id: i64,
+    pub limit: usize,
+    /// Observed stored URL count at query time, not a promise that the
+    /// target website has no undiscovered URLs or pages.
+    pub observed_stored_rows: u64,
+    pub omitted_links: u64,
+}
+
+/// A deliberately non-replayable UI representation: all query values are
+/// removed and common dynamic identifiers are masked. The original queued
+/// URL is used only inside the authorized Rust HTTP worker.
+fn inventory_display_url(raw: &str) -> String {
+    let Ok(mut url) = Url::parse(raw) else { return "[invalid queued URL]".into(); };
+    let had_query = url.query().is_some();
+    url.set_query(None);
+    url.set_fragment(None);
+    let mut previous = String::new();
+    let mut segments=Vec::new();
+    for segment in url.path().split('/') {
+        let lower=segment.to_ascii_lowercase();
+        let is_identifier = segment.parse::<u64>().is_ok()
+            || segment.len() > 64
+            || segment.contains('@') || lower.contains("%40")
+            || (segment.len() >= 20
+                && segment.bytes().all(|b| b.is_ascii_hexdigit() || b == b'-'))
+            || [
+                "user","users","profile","profiles","account","accounts",
+                "customer","customers","client","clients","transaction","transactions",
+                "order","orders","invoice","invoices","session","sessions",
+                "token","tokens","key","keys","secret","secrets","patient","patients",
+            ].contains(&previous.as_str());
+        segments.push(if is_identifier { ":id".to_string() } else { segment.into() });
+        previous = lower;
+    }
+    url.set_path(&segments.join("/"));
+    let mut display = url.to_string();
+    if had_query { display.push_str("?[query redacted]"); }
+    display
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WebDiscoveryLease {
     pub id: i64,
@@ -188,6 +248,97 @@ impl<'a> WebDiscoveryQueue<'a> {
                 evidence:count(row.get(22)?),
             }),
         ).optional().map_err(err)?.ok_or_else(|| "discovery run not found".into())
+    }
+
+    /// Read one bounded, ordered slice of a scan's full SQLite inventory.
+    /// No OFFSET scan, no global URL count materialization and no in-memory
+    /// all-URLs list. Cursor freezes the upper row-id watermark on page one:
+    /// newly discovered URLs appear after starting a fresh inventory view.
+    /// Row statuses remain live and may change while scanning.
+    pub fn inventory_page(
+        &self,
+        scan_id: &str,
+        cursor: Option<&str>,
+        requested_limit: Option<usize>,
+    ) -> Result<WebInventoryPage, String> {
+        // Keep the memory and IPC budget bounded *per page*, never impose a
+        // limit on the number of URLs that can exist in the database.
+        let limit = requested_limit.unwrap_or(100);
+        if limit == 0 { return Err("inventory page size must be greater than zero".into()); }
+        let limit = limit.min(250);
+        let status = self.get(scan_id)?;
+        let (snapshot_max_id,after_id)=if let Some(cursor)=cursor {
+            if cursor.is_empty() || cursor.len() > 48 {
+                return Err("invalid inventory cursor".into());
+            }
+            let (watermark,last) = cursor.split_once(':')
+                .ok_or_else(|| "invalid inventory cursor".to_string())?;
+            let watermark = watermark.parse::<i64>()
+                .map_err(|_| "invalid inventory cursor")?;
+            let last = last.parse::<i64>()
+                .map_err(|_| "invalid inventory cursor")?;
+            if watermark <= 0 || last <= 0 || last > watermark {
+                return Err("invalid inventory cursor".into());
+            }
+            (watermark,last)
+        } else {
+            let latest = self.db.connection().query_row(
+                "SELECT COALESCE(MAX(id),0) FROM web_discovery_items WHERE scan_id=?1",
+                [scan_id],|row|row.get(0)
+            ).map_err(err)?;
+            (latest,0i64)
+        };
+        // Validate a potentially user-manipulated cursor against this scan;
+        // only visible rows owned by this scan can ever be returned.
+        let latest_for_scan: i64 = self.db.connection().query_row(
+            "SELECT COALESCE(MAX(id),0) FROM web_discovery_items WHERE scan_id=?1",
+            [scan_id],|row|row.get(0)
+        ).map_err(err)?;
+        if snapshot_max_id > latest_for_scan {
+            return Err("inventory cursor watermark is not valid for this scan".into());
+        }
+
+        let mut stmt=self.db.connection().prepare(
+            "SELECT i.id,i.url,i.depth,i.status,i.attempts,
+                    i.response_status,i.response_bytes,i.truncated,
+                    (b.browser_session_id IS NOT NULL)
+             FROM web_discovery_items i
+             LEFT JOIN web_discovery_browser_sources b
+               ON b.scan_id=i.scan_id AND b.url=i.url
+             WHERE i.scan_id=?1 AND i.id>?2 AND i.id<=?3
+             ORDER BY i.id LIMIT ?4"
+        ).map_err(err)?;
+        let rows=stmt.query_map(
+            params![scan_id,after_id,snapshot_max_id,
+                i64::try_from(limit+1).unwrap_or(251)],
+            |row| {
+                let url: String=row.get(1)?;
+                let response: Option<i64>=row.get(5)?;
+                Ok(WebInventoryItem {
+                    id:row.get(0)?,
+                    display_url:inventory_display_url(&url),
+                    depth:usize::try_from(row.get::<_,i64>(2)?).unwrap_or(0),
+                    status:row.get(3)?,
+                    attempts:count(row.get(4)?),
+                    response_status:response.and_then(|x|u16::try_from(x).ok()),
+                    response_bytes:count(row.get(6)?),
+                    truncated:row.get::<_,i64>(7)? != 0,
+                    browser_observed:row.get::<_,i64>(8)? != 0,
+                })
+            }
+        ).map_err(err)?;
+        let mut items=rows.collect::<Result<Vec<_>,_>>().map_err(err)?;
+        let more=items.len()>limit;
+        items.truncate(limit);
+        let next_cursor=if more {
+            items.last().map(|last|format!("{snapshot_max_id}:{}",last.id))
+        } else { None };
+        Ok(WebInventoryPage {
+            scan_id:scan_id.into(),items,next_cursor,snapshot_max_id,limit,
+            observed_stored_rows:status.queued+status.leased+status.completed
+                +status.failed+status.skipped,
+            omitted_links:status.omitted_links,
+        })
     }
 
     /// Attach a Rust-observed anonymous browser GET inventory to an existing
