@@ -266,15 +266,20 @@ export function AuthorizedWebSecurityPanel() {
     }
   }
 
-  async function exportReport(format: "markdown" | "json") {
-    if (!scan) return;
+  async function exportReport(format: "markdown" | "json" | "jsonl") {
+    if (!scan || reportBusy) return;
+    setReportBusy(true);
     try {
       const path = await chooseWebSecurityReportPath(format);
       if (!path) return;
-      const saved = await workspaceApi.exportWebSecurityReport(scan.id, format, path);
+      const saved = format === "jsonl"
+        ? await workspaceApi.exportFullWebSecurityJsonl(scan.id, path)
+        : await workspaceApi.exportWebSecurityReport(scan.id, format, path);
       setToast({ tone: "success", message: "Security report exported to " + saved });
     } catch (error) {
       setToast({ tone: "error", message: "Could not export report: " + String(error) });
+    } finally {
+      setReportBusy(false);
     }
   }
 
@@ -402,6 +407,7 @@ export function AuthorizedWebSecurityPanel() {
             <button className="ws-button ws-button-secondary" disabled={reportBusy} onClick={() => void openReport("markdown")}>Preview Report</button>
             <button className="ws-button ws-button-secondary" onClick={() => void exportReport("markdown")}>Export MD</button>
             <button className="ws-button ws-button-secondary" onClick={() => void exportReport("json")}>Export JSON</button>
+            <button className="ws-button ws-button-secondary" disabled={reportBusy} title="Stream all persisted endpoint, finding and evidence details directly to a local file. Does not certify undiscovered URLs." onClick={() => void exportReport("jsonl")}>{reportBusy ? "Exporting report…" : "Export Full JSONL"}</button>
           </div>
           <details className="ws-scan-disclosure" open={scan.status === "running" || scan.status === "queued"}>
             <summary>Scan details <StatusBadge status={scan.status}/></summary>

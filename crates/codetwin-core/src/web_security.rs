@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
+use std::io::Write;
 
 use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -18,6 +19,8 @@ pub enum WebSecurityStoreError {
     Sqlite(#[from] rusqlite::Error),
     #[error("serialization error: {0}")]
     Json(#[from] serde_json::Error),
+    #[error("report I/O error: {0}")]
+    Io(#[from] std::io::Error),
     #[error("invalid web security scan configuration: {0}")]
     InvalidConfig(String),
     #[error("web security scan not found: {0}")]
@@ -252,6 +255,26 @@ pub struct WebFindingFilter {
     pub confidence: Option<String>,
     pub endpoint: Option<String>,
     pub status: Option<String>,
+}
+
+/// Streaming export counters. Only returned after the final JSONL line has
+/// been successfully written; no arbitrary 200/500-row report detail cap.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct FullWebSecurityExportReceipt {
+    pub endpoints: u64,
+    pub findings: u64,
+    pub evidence: u64,
+    pub source_links: u64,
+}
+
+fn write_redacted_jsonl_row<W: Write>(
+    writer: &mut W,
+    mut row: serde_json::Value,
+) -> Result<(), WebSecurityStoreError> {
+    web_report_redaction::redact_value(&mut row);
+    serde_json::to_writer(&mut *writer, &row)?;
+    writer.write_all(b"\n")?;
+    Ok(())
 }
 
 pub struct AuthorizedWebSecurityStore<'a> {
@@ -1336,6 +1359,159 @@ impl<'a> AuthorizedWebSecurityStore<'a> {
             )
             .optional()
             .map_err(Into::into)
+    }
+
+    /// Write the complete persisted security report as redacted JSON Lines.
+    /// Each SQLite cursor yields one record; only one record at a time is
+    /// materialized in Rust. The read transaction gives a consistent snapshot
+    /// while the scanner may be writing on other connections. An exported
+    /// *known* inventory is not a guarantee of discovering every site route.
+    ///
+    /// The last "complete" row appears only after every selected record was
+    /// successfully written. Callers MUST write to a fresh temporary file
+    /// and atomically rename it after a successful flush/close; never expose
+    /// a partially-written file as a valid report.
+    pub fn write_full_report_jsonl<W: Write>(
+        &self,
+        scan_id: &str,
+        writer: &mut W,
+    ) -> Result<FullWebSecurityExportReceipt, WebSecurityStoreError> {
+        let conn=self.database.connection();
+        let tx=conn.unchecked_transaction()?;
+        let scan=self.get_scan(scan_id)?
+            .ok_or_else(|| WebSecurityStoreError::NotFound(scan_id.into()))?;
+        let coverage=self.scan_coverage(scan_id)?;
+        let generated_at:String=tx.query_row(
+            "SELECT CURRENT_TIMESTAMP",[],|row|row.get(0)
+        )?;
+        let count_table=|table:&str| -> Result<u64,WebSecurityStoreError> {
+            // Table names are internal compile-time literals, never IPC input.
+            let query=match table {
+                "endpoints"=>"SELECT COUNT(*) FROM web_security_endpoints WHERE scan_id=?1",
+                "findings"=>"SELECT COUNT(*) FROM web_security_findings WHERE scan_id=?1",
+                "evidence"=>"SELECT COUNT(*) FROM web_security_evidence e
+                    JOIN web_security_findings f ON f.id=e.finding_id WHERE f.scan_id=?1",
+                "source_links"=>"SELECT COUNT(*) FROM web_source_endpoint_links l
+                    JOIN source_routes sr ON sr.id=l.source_route_id
+                    JOIN files f ON f.id=sr.file_id
+                    WHERE l.scan_id=?1",
+                _=>return Err(WebSecurityStoreError::InvalidConfig("unknown export section".into())),
+            };
+            let value:i64=tx.query_row(query,[scan_id],|row|row.get(0))?;
+            Ok(u64::try_from(value).unwrap_or(0))
+        };
+        let expected=FullWebSecurityExportReceipt {
+            endpoints:count_table("endpoints")?,
+            findings:count_table("findings")?,
+            evidence:count_table("evidence")?,
+            source_links:count_table("source_links")?,
+        };
+        write_redacted_jsonl_row(writer,json!({
+            "type":"manifest",
+            "schema":"codetwin-security-jsonl-v1",
+            "generated_at":generated_at,
+            "scan":scan.clone(),
+            "observed_scope_coverage":coverage.clone(),
+            "expected_rows":expected.clone(),
+            "data_snapshot":"single SQLite read transaction",
+            "methodology":"authorized observed-scope evidence, not an exhaustive vulnerability certificate",
+            "redaction":"URL queries and credentials stripped; recognized private metadata fields masked. Review arbitrary free text before sharing.",
+        }))?;
+        let mut written=FullWebSecurityExportReceipt {
+            endpoints:0,findings:0,evidence:0,source_links:0
+        };
+        {
+            let mut stmt=tx.prepare(
+                "SELECT id,scan_id,url,method,depth,source,parameter_names_json,
+                        parameter_locations_json,response_header_names_json,cookie_names_json,
+                        content_type,status_code,redirect_to,route_template,created_at
+                 FROM web_security_endpoints WHERE scan_id=?1"
+            )?;
+            let rows=stmt.query_map([scan_id],map_endpoint)?;
+            for row in rows {
+                write_redacted_jsonl_row(writer,json!({"type":"endpoint","record":row?}))?;
+                written.endpoints+=1;
+            }
+        }
+        {
+            let mut stmt=tx.prepare(
+                "SELECT wf.id,wf.scan_id,wf.fingerprint,wf.category,wf.severity,
+                        wf.confidence,wf.target,wf.endpoint_url,wf.method,
+                        wf.parameter_name,wf.title,wf.description,wf.reproduction_summary,
+                        wf.impact,wf.remediation,wf.references_json,
+                        wf.source_file_id,sf.relative_path,wf.source_symbol_id,ss.name,
+                        wf.source_confidence,wf.status,wf.first_detected,wf.last_detected
+                 FROM web_security_findings wf
+                 LEFT JOIN files sf ON sf.id=wf.source_file_id
+                 LEFT JOIN symbols ss ON ss.id=wf.source_symbol_id
+                 WHERE wf.scan_id=?1"
+            )?;
+            let rows=stmt.query_map([scan_id],map_finding)?;
+            for row in rows {
+                write_redacted_jsonl_row(writer,json!({"type":"finding","record":row?}))?;
+                written.findings+=1;
+            }
+        }
+        {
+            let mut stmt=tx.prepare(
+                "SELECT e.id,e.finding_id,e.summary,e.request_metadata_json,
+                        e.response_metadata_json,e.created_at
+                 FROM web_security_evidence e
+                 JOIN web_security_findings f ON f.id=e.finding_id
+                 WHERE f.scan_id=?1"
+            )?;
+            let rows=stmt.query_map([scan_id],map_evidence)?;
+            for row in rows {
+                write_redacted_jsonl_row(writer,json!({"type":"evidence","record":row?}))?;
+                written.evidence+=1;
+            }
+        }
+        {
+            let mut stmt=tx.prepare(
+                "SELECT l.id,l.scan_id,l.endpoint_id,l.source_route_id,
+                        f.relative_path,hf.relative_path,
+                        sr.framework,sr.http_method,l.effective_path_template,
+                        sr.handler_name,l.match_kind,l.confidence,
+                        l.parameter_overlap_json,l.created_at
+                 FROM web_source_endpoint_links l
+                 JOIN source_routes sr ON sr.id=l.source_route_id
+                 JOIN files f ON f.id=sr.file_id
+                 LEFT JOIN files hf ON hf.id=sr.handler_file_id
+                 WHERE l.scan_id=?1"
+            )?;
+            let rows=stmt.query_map([scan_id],|row| {
+                let overlap:String=row.get(12)?;
+                Ok(WebSourceEndpointLinkRecord {
+                    id:row.get(0)?,scan_id:row.get(1)?,endpoint_id:row.get(2)?,
+                    source_route_id:row.get(3)?,source_relative_path:row.get(4)?,
+                    handler_relative_path:row.get(5)?,source_framework:row.get(6)?,
+                    source_method:row.get(7)?,source_path_template:row.get(8)?,
+                    source_handler_name:row.get(9)?,match_kind:row.get(10)?,
+                    confidence:row.get(11)?,
+                    parameter_overlap:serde_json::from_str(&overlap).unwrap_or_default(),
+                    created_at:row.get(13)?,
+                })
+            })?;
+            for row in rows {
+                write_redacted_jsonl_row(writer,json!({"type":"source_link","record":row?}))?;
+                written.source_links+=1;
+            }
+        }
+        if written!=expected {
+            return Err(WebSecurityStoreError::State(
+                "export record totals differ from the SQLite snapshot".into()
+            ));
+        }
+        write_redacted_jsonl_row(writer,json!({
+            "type":"complete",
+            "schema":"codetwin-security-jsonl-v1",
+            "written_rows":written,
+            "all_stored_detail_rows_exported":true,
+            "website_coverage_complete":coverage.as_ref().is_some_and(|c|
+                c.coverage_complete && scan.status=="completed"),
+        }))?;
+        tx.commit()?;
+        Ok(written)
     }
 
     pub fn generate_report(
@@ -2504,6 +2680,101 @@ mod tests {
         assert!(!markdown.contains("EXPOSE_ME"));
         assert_eq!(store.list_findings(&scan.id,&Default::default(),500)
             .unwrap().len(),500);
+    }
+
+    #[test]
+    fn full_jsonl_streams_every_persisted_record_beyond_preview_caps() {
+        let db=Database::open_in_memory().unwrap();
+        let store=AuthorizedWebSecurityStore::new(&db);
+        let scan=store.create_scan(&create()).unwrap();
+        for index in 0..512 {
+            let url=format!("http://localhost:8080/items/{index}?query=PRIVATE_IN_REPORT");
+            store.record_endpoint(&scan.id,&WebEndpointInput {
+                url:url.clone(),route_template:None,method:"GET".into(),
+                depth:1,source:"html".into(),
+                parameter_names:vec!["query".into()],
+                parameter_locations:Default::default(),response_header_names:vec![],
+                cookie_names:vec![],content_type:Some("text/html".into()),
+                status_code:Some(200),redirect_to:None,
+            }).unwrap();
+            let finding=store.record_finding(&scan.id,&WebFindingInput {
+                fingerprint:format!("full-serial-{index}"),
+                category:"security_headers".into(),severity:"low".into(),
+                confidence:"Potential".into(),target:url.clone(),
+                endpoint_url:url,method:"GET".into(),parameter_name:None,
+                title:"Missing header".into(),description:"No CSP".into(),
+                reproduction_summary:"Inspect response headers".into(),
+                impact:"Reduced defense in depth".into(),
+                remediation:"Configure CSP".into(),references:vec![],
+                source:None,
+            }).unwrap();
+            if index==511 {
+                store.record_evidence(&finding.id,&WebEvidenceInput {
+                    summary:"Final page metadata".into(),
+                    request_metadata_json:serde_json::json!({
+                        "url":"http://localhost:8080/items/511?query=PRIVATE_IN_REPORT",
+                        "Authorization":"Bearer PRIVATE_IN_REPORT"
+                    }).to_string(),
+                    response_metadata_json:serde_json::json!({
+                        "status":200,"headers":{"Set-Cookie":"session=PRIVATE_IN_REPORT"}
+                    }).to_string(),
+                }).unwrap();
+            }
+        }
+        let mut bytes=Vec::new();
+        let counts=store.write_full_report_jsonl(&scan.id,&mut bytes).unwrap();
+        assert_eq!(counts.endpoints,512);
+        assert_eq!(counts.findings,512);
+        assert_eq!(counts.evidence,1);
+        assert_eq!(counts.source_links,0);
+        assert!(!String::from_utf8_lossy(&bytes).contains("PRIVATE_IN_REPORT"));
+        let rows:Vec<serde_json::Value>=bytes.split(|byte|*byte==b'\n')
+            .filter(|line|!line.is_empty())
+            .map(|line|serde_json::from_slice(line).unwrap()).collect();
+        assert_eq!(rows.len(),1027); // manifest + 512 endpoints + 512 findings + 1 proof + complete
+        assert_eq!(rows.first().unwrap()["type"],"manifest");
+        assert_eq!(rows.last().unwrap()["type"],"complete");
+        assert_eq!(rows.last().unwrap()["written_rows"]["endpoints"],512);
+        assert_eq!(rows.last().unwrap()["written_rows"]["findings"],512);
+        assert_eq!(rows.last().unwrap()["all_stored_detail_rows_exported"],true);
+        assert_eq!(rows.last().unwrap()["website_coverage_complete"],false);
+        // The internal persisted records still carry the exact scoped URL.
+        assert!(store.list_endpoints(&scan.id,1).unwrap()[0].url
+            .contains("PRIVATE_IN_REPORT"));
+        let preview:serde_json::Value=serde_json::from_str(
+            &store.generate_report(&scan.id,"json").unwrap()
+        ).unwrap();
+        assert_eq!(preview["export_detail_coverage"]["endpoints_truncated"],true);
+    }
+
+    #[test]
+    fn jsonl_writer_failure_never_writes_completion_receipt_or_changes_database() {
+        struct FailAfter {
+            data:Vec<u8>,
+            allowed:usize,
+        }
+        impl std::io::Write for FailAfter {
+            fn write(&mut self,bytes:&[u8])->std::io::Result<usize> {
+                if self.allowed==0 {
+                    return Err(std::io::Error::new(std::io::ErrorKind::Other,
+                        "synthetic disk full"));
+                }
+                let n=self.allowed.min(bytes.len());
+                self.data.extend_from_slice(&bytes[..n]);
+                self.allowed-=n;
+                Ok(n)
+            }
+            fn flush(&mut self)->std::io::Result<()> { Ok(()) }
+        }
+        let db=Database::open_in_memory().unwrap();
+        let store=AuthorizedWebSecurityStore::new(&db);
+        let scan=store.create_scan(&create()).unwrap();
+        let mut writer=FailAfter {data:Vec::new(),allowed:120};
+        assert!(store.write_full_report_jsonl(&scan.id,&mut writer).is_err());
+        let output=String::from_utf8_lossy(&writer.data);
+        assert!(!output.contains("\"type\":\"complete\""));
+        assert_eq!(store.get_scan(&scan.id).unwrap().unwrap().status,"queued");
+        assert!(store.list_endpoints(&scan.id,1).unwrap().is_empty());
     }
 
     #[test]

@@ -930,6 +930,9 @@ export const workspaceApi = {
   exportWebSecurityReport(scanId: string, format: "markdown" | "json", path: string) {
     return invoke<string>("export_web_security_report", { scanId, format, path });
   },
+  exportFullWebSecurityJsonl(scanId: string, path: string) {
+    return invoke<string>("export_full_web_security_jsonl", { scanId, path });
+  },
 };
 
 export function validateWebsiteUrl(value: string): string | null {
@@ -993,14 +996,14 @@ export async function importProjectPath(
 
 
 export async function chooseWebSecurityReportPath(
-  format: "markdown" | "json",
+  format: "markdown" | "json" | "jsonl",
 ): Promise<string | null> {
-  const extension = format === "json" ? "json" : "md";
+  const extension = format === "json" ? "json" : format === "jsonl" ? "jsonl" : "md";
   const selected = await save({
     title: "Export CodeTwin Security Report",
     defaultPath: "codetwin-security-report." + extension,
     filters: [{
-      name: format === "json" ? "JSON report" : "Markdown report",
+      name: format === "json" ? "JSON report" : format === "jsonl" ? "Full JSON Lines report" : "Markdown report",
       extensions: [extension],
     }],
   });
