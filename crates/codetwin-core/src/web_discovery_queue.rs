@@ -13,7 +13,10 @@ use url::Url;
 
 const LEASE_MS: i64 = 60_000;
 const MAX_RETRIES: i64 = 2;
-const MAX_CHILD_LINKS: usize = 2048;
+// Bounded per-response resource use without an arbitrary fixed URL-count cap.
+// HTTP response byte limits remain the primary source-side bound.
+const MAX_RECEIPT_LINK_BYTES: usize = 32 * 1024 * 1024;
+const INSERT_BATCH_ITEMS: usize = 256;
 const MAX_QUEUED_URL_BYTES: usize = 16_384;
 
 fn now_ms() -> i64 {
@@ -54,6 +57,11 @@ pub struct WebDiscoveryStatus {
     pub passive_missing: u64,
     pub findings: u64,
     pub evidence: u64,
+    /// Scoped child URLs seen in acknowledged responses, excluding self-links.
+    pub candidate_links: u64,
+    pub inserted_links: u64,
+    pub duplicate_links: u64,
+    pub ingestion_batches: u64,
 }
 
 impl WebDiscoveryStatus {
@@ -237,7 +245,8 @@ impl<'a> WebDiscoveryQueue<'a> {
                     browser_session_id,browser_candidates,browser_accepted,
                     browser_rejected,browser_duplicates,browser_incomplete,
                     passive_required,passive_checked_count,passive_missing_count,
-                    finding_count,evidence_count
+                    finding_count,evidence_count,
+                    candidate_links,inserted_links,duplicate_links,ingestion_batches
              FROM web_discovery_runs WHERE scan_id=?1",
             [scan_id],
             |row| Ok(WebDiscoveryStatus {
@@ -258,6 +267,10 @@ impl<'a> WebDiscoveryQueue<'a> {
                 passive_missing:count(row.get(20)?),
                 findings:count(row.get(21)?),
                 evidence:count(row.get(22)?),
+                candidate_links:count(row.get(23)?),
+                inserted_links:count(row.get(24)?),
+                duplicate_links:count(row.get(25)?),
+                ingestion_batches:count(row.get(26)?),
             }),
         ).optional().map_err(err)?.ok_or_else(|| "discovery run not found".into())
     }
@@ -551,12 +564,17 @@ impl<'a> WebDiscoveryQueue<'a> {
                 return Err("passive payload does not correspond to the leased GET response".into());
             }
         }
-        if receipt.links.len() > MAX_CHILD_LINKS { return Err("per-response link budget exceeded".into()); }
         let target = self.origin(&lease.scan_id)?;
         let mut children = Vec::with_capacity(receipt.links.len());
+        let mut candidate_bytes=0usize;
         for link in receipt.links {
             let url = Self::checked_url(&target, &link.url)?;
-            if url != lease.url { children.push((url, link.depth, link.skipped)); }
+            if url == lease.url { continue; }
+            candidate_bytes = candidate_bytes.saturating_add(url.len());
+            if candidate_bytes > MAX_RECEIPT_LINK_BYTES {
+                return Err("per-response URL inventory exceeds safe ingestion byte budget".into());
+            }
+            children.push((url, link.depth, link.skipped));
         }
         let error_message = receipt.failure.as_deref().map(|s| s.chars().take(500).collect::<String>());
         let (next_status, retry_at) = if error_message.is_none() {
@@ -602,24 +620,52 @@ impl<'a> WebDiscoveryQueue<'a> {
                 [&lease.scan_id]
             ).map_err(err)?;
         }
+        let mut inserted = 0usize;
+        let mut ingestion_batches = 0usize;
         if next_status == "completed" {
-            for (url,depth,skipped) in children {
-                tx.execute(
-                    "INSERT INTO web_discovery_items(scan_id,url,depth,status)
-                     VALUES(?1,?2,?3,?4) ON CONFLICT(scan_id,url) DO NOTHING",
-                    params![lease.scan_id,url,i64::try_from(depth).unwrap_or(i64::MAX),
-                        if skipped {"skipped"} else {"queued"}]
-                ).map_err(err)?;
+            // JSON1 accepts a fixed two-parameter statement independent of the
+            // number of discovered URLs. Small chunks keep SQL parameter counts,
+            // JSON buffers and temporary allocations bounded. All chunks and
+            // the parent response receipt share one transaction.
+            let mut insert = tx.prepare_cached(
+                "INSERT INTO web_discovery_items(scan_id,url,depth,status)
+                 SELECT ?1,
+                    json_extract(value,'$[0]'),
+                    CAST(json_extract(value,'$[1]') AS INTEGER),
+                    CASE WHEN json_extract(value,'$[2]')=1 THEN 'skipped'
+                         ELSE 'queued' END
+                 FROM json_each(?2) WHERE 1
+                 ON CONFLICT(scan_id,url) DO NOTHING"
+            ).map_err(err)?;
+            for batch in children.chunks(INSERT_BATCH_ITEMS) {
+                let encoded: Vec<_> = batch.iter()
+                    .map(|(url,depth,skipped)| {
+                        (url, i64::try_from(*depth).unwrap_or(i64::MAX), skipped)
+                    }).collect();
+                let payload = serde_json::to_string(&encoded).map_err(err)?;
+                inserted += insert.execute(params![lease.scan_id,payload]).map_err(err)?;
+                ingestion_batches += 1;
             }
         }
+        let candidates = if next_status=="completed" { children.len() } else { 0 };
+        let duplicates = candidates.saturating_sub(inserted);
         tx.execute(
             "UPDATE web_discovery_runs SET requests_observed=requests_observed+1,
                     response_bytes=response_bytes+?2,omitted_links=omitted_links+?3,
-                    truncated_count=truncated_count+?4,updated_at=CURRENT_TIMESTAMP
+                    truncated_count=truncated_count+?4,
+                    candidate_links=candidate_links+?5,
+                    inserted_links=inserted_links+?6,
+                    duplicate_links=duplicate_links+?7,
+                    ingestion_batches=ingestion_batches+?8,
+                    updated_at=CURRENT_TIMESTAMP
              WHERE scan_id=?1",
             params![lease.scan_id,i64::try_from(receipt.response_bytes).unwrap_or(i64::MAX),
                 i64::try_from(receipt.omitted_links).unwrap_or(i64::MAX),
-                i64::from(receipt.truncated)]
+                i64::from(receipt.truncated),
+                i64::try_from(candidates).unwrap_or(i64::MAX),
+                i64::try_from(inserted).unwrap_or(i64::MAX),
+                i64::try_from(duplicates).unwrap_or(i64::MAX),
+                i64::try_from(ingestion_batches).unwrap_or(i64::MAX)]
         ).map_err(err)?;
         tx.commit().map_err(err)
     }
@@ -961,6 +1007,102 @@ mod tests {
         q.finalize_if_drained(&id).unwrap().unwrap();
         assert_eq!(q.get(&id).unwrap().completed,1);
         assert_eq!(q.get(&id).unwrap().requests_observed,1);
+    }
+
+    #[test]
+    fn five_thousand_links_from_one_response_are_chunked_and_exactly_deduplicated() {
+        let db=Database::open_in_memory().unwrap();
+        let id=scan(&db);
+        let queue=WebDiscoveryQueue::new(&db);
+        queue.start(&id).unwrap();
+        let root=queue.claim(&id,"large-page").unwrap().unwrap();
+        let mut links:Vec<_>=(0..5120).map(|i| WebDiscoveryLink {
+            url:format!("http://127.0.0.1:8057/catalog/{i}"),
+            depth:1,skipped:i==5119,
+        }).collect();
+        links.push(links[7].clone());
+        links.push(WebDiscoveryLink {
+            url:root.url.clone(),depth:0,skipped:false,
+        });
+        queue.acknowledge(&root,"large-page",WebDiscoveryReceipt {
+            status_code:Some(200),response_bytes:100_000,truncated:false,
+            failure:None,links,omitted_links:0,
+        }).unwrap();
+        let state=queue.get(&id).unwrap();
+        assert_eq!(state.completed,1);
+        assert_eq!(state.queued,5119);
+        assert_eq!(state.skipped,1);
+        assert_eq!(state.known_urls(),5121);
+        assert_eq!(state.candidate_links,5121);
+        assert_eq!(state.inserted_links,5120);
+        assert_eq!(state.duplicate_links,1);
+        assert_eq!(state.ingestion_batches,21); // ceil(5121/256)
+        assert_eq!(state.omitted_links,0);
+        assert!(queue.finalize_if_drained(&id).unwrap().is_none());
+        assert!(queue.get(&id).unwrap().remaining()>0);
+    }
+
+    #[test]
+    fn failing_late_chunk_rolls_back_every_child_and_parent_receipt() {
+        let db=Database::open_in_memory().unwrap();
+        let id=scan(&db);
+        let queue=WebDiscoveryQueue::new(&db);
+        queue.start(&id).unwrap();
+        let lease=queue.claim(&id,"rollback-worker").unwrap().unwrap();
+        db.connection().execute_batch(
+            "CREATE TRIGGER fail_late_web_ingest BEFORE INSERT ON web_discovery_items
+             WHEN NEW.url LIKE '%/catalog/299'
+             BEGIN SELECT RAISE(ABORT, 'synthetic late batch failure'); END;"
+        ).unwrap();
+        let links:Vec<_>=(0..300).map(|i|WebDiscoveryLink {
+            url:format!("http://127.0.0.1:8057/catalog/{i}"),
+            depth:1,skipped:false,
+        }).collect();
+        let result=queue.acknowledge(&lease,"rollback-worker",WebDiscoveryReceipt {
+            status_code:Some(200),response_bytes:5_000,truncated:false,
+            failure:None,links:links.clone(),omitted_links:0,
+        });
+        assert!(result.is_err());
+        let failed=queue.get(&id).unwrap();
+        assert_eq!((failed.queued,failed.leased,failed.completed),(0,1,0));
+        assert_eq!((failed.candidate_links,failed.inserted_links,
+                    failed.duplicate_links,failed.ingestion_batches),(0,0,0,0));
+        let child_count:i64=db.connection().query_row(
+            "SELECT COUNT(*) FROM web_discovery_items WHERE scan_id=?1",
+            [&id],|row|row.get(0)
+        ).unwrap();
+        assert_eq!(child_count,1,"first batch must roll back too");
+        db.connection().execute_batch("DROP TRIGGER fail_late_web_ingest").unwrap();
+        queue.acknowledge(&lease,"rollback-worker",WebDiscoveryReceipt {
+            status_code:Some(200),response_bytes:5_000,truncated:false,
+            failure:None,links,omitted_links:0,
+        }).unwrap();
+        let result=queue.get(&id).unwrap();
+        assert_eq!((result.completed,result.queued),(1,300));
+        assert_eq!((result.inserted_links,result.ingestion_batches),(300,2));
+    }
+
+    #[test]
+    fn failed_response_never_claims_new_link_ingestion() {
+        let db=Database::open_in_memory().unwrap();
+        let id=scan(&db);
+        let queue=WebDiscoveryQueue::new(&db);
+        queue.start(&id).unwrap();
+        let lease=queue.claim(&id,"failed-worker").unwrap().unwrap();
+        queue.acknowledge(&lease,"failed-worker",WebDiscoveryReceipt {
+            status_code:None,response_bytes:0,truncated:false,
+            failure:Some("connection reset".into()),
+            links:vec![WebDiscoveryLink {
+                url:"http://127.0.0.1:8057/unconfirmed".into(),
+                depth:1,skipped:false,
+            }],
+            omitted_links:0,
+        }).unwrap();
+        let state=queue.get(&id).unwrap();
+        assert_eq!(state.queued,1);
+        assert_eq!(state.inserted_links,0);
+        assert_eq!(state.candidate_links,0);
+        assert_eq!(state.duplicate_links,0);
     }
 
     #[test]

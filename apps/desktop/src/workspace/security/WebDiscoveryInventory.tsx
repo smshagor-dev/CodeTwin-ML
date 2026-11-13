@@ -95,6 +95,13 @@ export function WebDiscoveryInventory({
         {" "}· {discovery.queued.toLocaleString()} queued
         {" "}· {discovery.leased.toLocaleString()} in progress
       </p>
+      <small>
+        Ingestion: {discovery.inserted_links.toLocaleString()} inserted of
+        {" "}{discovery.candidate_links.toLocaleString()} scoped link candidates;
+        {" "}{discovery.duplicate_links.toLocaleString()} duplicate observations,
+        {" "}{discovery.ingestion_batches.toLocaleString()} SQLite batches.
+        Duplicate links do not count as omitted coverage.
+      </small>
       <label className="ws-websec-inventory-progress">
         <span>Observed URL processing: {percent}%</span>
         <progress

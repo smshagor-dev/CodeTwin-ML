@@ -108,3 +108,24 @@ Implemented:
 **What does not change:** Browser seed cap (500), per-HTTP-response link cap (2048), configured request/depth budgets, explicit scan authorization, pause/resume gating, and CPU/network throughput limits. New URLs are limited to 16 KiB **per URL** to prevent oversized individual rows; this is not a global URL-count cap. The UI can page arbitrarily many stored rows, but this milestone does NOT make arbitrary websites instantly scannable or guarantee ingestion of millions of unique URLs. Existing `list_web_security_endpoints` still has its original 500-row view for the older scan mode; this new table reads the separate persistent queue directly.
 
 Acceptance requires real Cargo/TypeScript/Windows tests. Earlier stacked PRs #400, #402, #403 and #404 are not yet validated or merged.
+
+---
+
+## Milestone 6 — Bulk URL ingestion without the old 2048-link cutoff (stacked draft)
+
+**Implemented, not yet compiled or release validated.** Base branch is `web-inventory-pagination` (PR #405); underlying drafts #400, #402, #403 and #404 are required.
+
+### What changed
+- The explicit 2,048-child URL cutoff was removed from the queue receipt and read-only HTTP worker. Every safe in-scope link that fits the response's total URL-byte budget is now eligible for persistence.
+- One URL response is still bounded: individual canonical URL length ≤16 KiB; combined per-response candidate URL length ≤32 MiB; the network response itself is bounded by the owner's `response_limit_bytes`. Invalid/out-of-scope/credentialed URLs are not automatically fetched. Exceeded candidates are counted as `omitted_links`.
+- URL insertions now use **fixed 256-row JSON1 batches** with a constant two-parameter SQLite statement. `ON CONFLICT(scan_id,url) DO NOTHING` deduplicates already known links. Every batch is committed with the parent lease acknowledgement, passive endpoint/finding/evidence and coverage counters in one SQLite transaction. A late-batch failure rolls back earlier successful inserts and the parent receipt together.
+- Reversible SQLite v87 counters: `candidate_links`, `inserted_links`, `duplicate_links`, `ingestion_batches`. These distinguish new inventory growth from repeated anchors and report actual persisted work.
+- UI: Workspace Web Security, anonymous Chromium handoff and paged inventory show inserted/duplicate/batch counts alongside honest observed-scope progress.
+- Rust regressions authored: 5,120 unique links + duplicates/self-link from a single response, 300-link late-batch rollback and retry, failed-response no fake new URLs, actual local HTTP page with 4,096 hrefs staying queued after the one-GET budget, and 4,096-link HTML parser refusing POST form actions.
+- Python migration CI smoke extended to load **shipped v83–v87 SQL**, insert 4,096 URL children in 256-row chunks, reject duplicates, roll back a failing second chunk and downgrade v87. Earlier 20,000-row keyset inventory coverage remains in the same CI script.
+
+### Not yet solved / no unsupported completion claims
+- This does not automatically crawl pages after the configured request budget is exhausted. Explicit owner reauthorization remains necessary to resume.
+- Browser-only discovery still has its own finite seed/page caps; this change concerns the passive HTTP link queue, not unlimited Chromium observation or automated active penetration tests.
+- No Rust compiler or Windows desktop is available in this coding environment; no compiled end-to-end or 2-million-URL performance result exists.
+- Merging the stacked draft requires Rust tests, actual local HTTP/Chromium/Windows integration and CI results, not only a source diff or equivalent SQLite smoke.

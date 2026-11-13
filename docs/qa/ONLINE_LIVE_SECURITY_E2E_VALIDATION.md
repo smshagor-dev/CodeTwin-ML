@@ -151,3 +151,31 @@ npm run build
 ```
 
 Do not merge this stacked draft or label it release ready until builds, regressions and physical testing are complete.
+
+---
+
+## Milestone 6 implementation and validation (2026-11-13)
+
+| Check | Status | Evidence |
+|---|---|---|
+| SQLite 3.46.1: 20k child links, JSON1 256-link inserts, duplicate suppression and synthetic late-batch rollback | **PASS, local equivalent SQL** | In-memory 20,000 inserts, zero duplicates on second insertion, second-batch failure and rollback leaving no orphan URLs; database-level smoke only |
+| Shipped SQL v87 in Python CI | **Authored, NOT EXECUTED here** | `python scripts/check_web_discovery_migrations.py` includes actual migrations, 4096-link batch insert, duplicate suppression, failure rollback, reversible schema |
+| Atomic large receipt and precise insertion counts | **Rust tests authored, NOT EXECUTED** | `five_thousand_links_from_one_response_are_chunked_and_exactly_deduplicated`, `failing_late_chunk_rolls_back_every_child_and_parent_receipt` |
+| Real loopback HTTP root with 4096 anchors | **Rust integration test authored, NOT EXECUTED** | `large_real_loopback_page_keeps_all_scoped_links_not_just_first_2048`: after exactly one GET, 4096 links are queued and the scan pauses |
+| Read-only form action exclusion | **Rust regression test authored, NOT EXECUTED** | `resumable_get_queue_extracts_thousands_of_links_from_a_single_page` |
+| Cargo fmt/clippy/test, npm typecheck/test/build | **NOT EXECUTED** | No local Rust or project dependencies |
+| Windows packaged binary, Chromium and real 200k/2m network site | **NOT EXECUTED** | Platform/runtime unavailable |
+
+Validation commands for the configured CI/desktop runner:
+
+```bash
+python scripts/check_web_discovery_migrations.py
+cargo fmt --all -- --check
+cargo test -p codetwin-core web_discovery_queue -- --nocapture
+cargo test -p web-security-testing resumable_get_queue_extracts_thousands_of_links_from_a_single_page -- --nocapture
+cargo test -p codetwin-desktop large_real_loopback_page_keeps_all_scoped_links_not_just_first_2048 -- --nocapture
+cargo clippy --workspace --all-targets -- -D warnings
+npm run typecheck && npm run test && npm run build
+```
+
+No unlimited-page, 100% website coverage, source review success, compiled binary or passing GitHub Actions result is claimed here.

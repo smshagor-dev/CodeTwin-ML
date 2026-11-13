@@ -519,6 +519,8 @@ export function AutonomousPage() {
                     {" "}· Passive checks: {handoffProgress.passive_checked}
                     {" "}· Findings: {handoffProgress.findings}
                     {" "}· Evidence: {handoffProgress.evidence}
+                    {" "}· URLs inserted: {handoffProgress.inserted_links}
+                    {" "}· Duplicate links: {handoffProgress.duplicate_links}
                   </p>
                 )}
                 <p>

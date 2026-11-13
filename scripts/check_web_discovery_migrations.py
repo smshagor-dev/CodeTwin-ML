@@ -1,10 +1,11 @@
-"""Exercise shipped v83–v86 SQLite migrations without a Rust build.
+"""Exercise shipped v83–v87 SQLite migrations without a Rust build.
 
 This is a schema/trigger integrity smoke, NOT a substitute for real HTTP,
 Chromium, Rust integration or Windows release tests.
 """
 from pathlib import Path
 import sqlite3
+import json
 
 ROOT = Path(__file__).resolve().parents[1]
 MIGRATIONS = ROOT / "crates" / "codetwin-core" / "migrations"
@@ -37,6 +38,7 @@ def main() -> None:
     apply(db, "0084_browser_http_handoff.sql")
     apply(db, "0085_web_passive_evidence.sql")
     apply(db, "0086_web_inventory_pagination.sql")
+    apply(db, "0087_web_link_ingestion.sql")
     db.execute("INSERT INTO web_security_scans(id) VALUES('scan')")
     db.execute(
         "INSERT INTO autonomous_sessions(id,target_origin,status) "
@@ -212,6 +214,79 @@ def main() -> None:
     assert db.execute(
         "SELECT COUNT(*) FROM web_discovery_items WHERE scan_id='scan'"
     ).fetchone() == (20_004,)
+    # Validate the real JSON1 insert shape used in Rust. Each batch uses
+    # two SQL parameters, irrespective of inventory size or SQLite's
+    # maximum host-parameter count.
+    insert_sql = """
+        INSERT INTO web_discovery_items(scan_id,url,depth,status)
+        SELECT ?1, json_extract(value,'$[0]'),
+               CAST(json_extract(value,'$[1]') AS INTEGER),
+               CASE WHEN json_extract(value,'$[2]')=1 THEN 'skipped' ELSE 'queued' END
+        FROM json_each(?2) WHERE 1
+        ON CONFLICT(scan_id,url) DO NOTHING
+    """
+    links = [
+        [f"http://127.0.0.1/bulk/{i}", 1, i == 4095]
+        for i in range(4096)
+    ]
+    before = db.execute(
+        "SELECT COUNT(*) FROM web_discovery_items WHERE scan_id='scan'"
+    ).fetchone()[0]
+    batches = 0
+    inserted = 0
+    for pos in range(0, len(links), 256):
+        batch = links[pos:pos + 256]
+        inserted += db.execute(insert_sql, ("scan", json.dumps(batch))).rowcount
+        batches += 1
+    assert (inserted, batches) == (4096, 16)
+    assert db.execute(
+        "SELECT COUNT(*) FROM web_discovery_items WHERE scan_id='scan'"
+    ).fetchone()[0] == before + inserted
+    duplicate = db.execute(
+        insert_sql, ("scan", json.dumps(links[:256]))
+    ).rowcount
+    assert duplicate == 0
+    assert db.execute(
+        "SELECT status FROM web_discovery_items WHERE url=?",
+        ("http://127.0.0.1/bulk/4095",)
+    ).fetchone() == ("skipped",)
+    db.execute("""
+        UPDATE web_discovery_runs
+        SET candidate_links=4352, inserted_links=4096,
+            duplicate_links=256, ingestion_batches=17
+        WHERE scan_id='scan'
+    """)
+    assert db.execute(
+        "SELECT candidate_links,inserted_links,duplicate_links,ingestion_batches "
+        "FROM web_discovery_runs WHERE scan_id='scan'"
+    ).fetchone() == (4352,4096,256,17)
+
+    # Fail the second batch deliberately, verifying that a rollback
+    # removes every child row inserted by earlier successful chunks.
+    db.commit()
+    db.execute("""
+        CREATE TRIGGER fail_batch_check BEFORE INSERT ON web_discovery_items
+        WHEN NEW.url LIKE '%/failure/299'
+        BEGIN SELECT RAISE(ABORT, 'synthetic batch failure'); END
+    """)
+    db.execute("SAVEPOINT batch_check")
+    try:
+        for pos in range(0, 300, 256):
+            subset = [
+                [f"http://127.0.0.1/failure/{i}",1,False]
+                for i in range(pos,min(pos+256,300))
+            ]
+            db.execute(insert_sql, ("scan", json.dumps(subset)))
+    except sqlite3.IntegrityError:
+        db.execute("ROLLBACK TO batch_check")
+        db.execute("RELEASE batch_check")
+    else:
+        raise AssertionError("late batch insertion unexpectedly succeeded")
+    assert db.execute(
+        "SELECT COUNT(*) FROM web_discovery_items "
+        "WHERE url LIKE 'http://127.0.0.1/failure/%'"
+    ).fetchone() == (0,)
+    db.execute("DROP TRIGGER fail_batch_check")
     db.execute("DELETE FROM web_security_scans WHERE id='scan'")
     assert db.execute(
         "SELECT COUNT(*) FROM web_discovery_browser_sources"
@@ -219,6 +294,7 @@ def main() -> None:
     assert db.execute(
         "SELECT COUNT(*) FROM web_discovery_items"
     ).fetchone() == (0,)
+    apply(db, "0087_web_link_ingestion.down.sql")
     apply(db, "0086_web_inventory_pagination.down.sql")
     apply(db, "0085_web_passive_evidence.down.sql")
     apply(db, "0084_browser_http_handoff.down.sql")
@@ -236,7 +312,7 @@ def main() -> None:
     assert not db.execute(
         "SELECT name FROM sqlite_master WHERE name='idx_web_discovery_inventory_page'"
     ).fetchall()
-    print("PASS: shipped v83–v86 SQLite migrations, keyset index and 20k growing inventory")
+    print("PASS: shipped v83–v87 SQLite migrations, 20k keyset inventory, 4096 bulk-insert links, duplicate suppression and late-batch rollback")
 
 
 if __name__ == "__main__":

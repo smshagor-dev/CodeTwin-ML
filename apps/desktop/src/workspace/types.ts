@@ -538,6 +538,10 @@ export type WebDiscoveryStatus = {
   passive_missing: number;
   findings: number;
   evidence: number;
+  candidate_links: number;
+  inserted_links: number;
+  duplicate_links: number;
+  ingestion_batches: number;
 };
 
 export type WebInventoryItem = {

@@ -340,6 +340,12 @@ export function AuthorizedWebSecurityPanel() {
                 {" "}{discovery.failed} failed · {discovery.skipped} skipped
               </p>
               <p>{discovery.requests_observed} acknowledged outcomes · {discovery.omitted_links} omitted links · {discovery.truncated} truncated responses</p>
+              <p>
+                Link ingestion: {discovery.candidate_links.toLocaleString()} candidates ·
+                {" "}{discovery.inserted_links.toLocaleString()} new URLs ·
+                {" "}{discovery.duplicate_links.toLocaleString()} duplicates ·
+                {" "}{discovery.ingestion_batches.toLocaleString()} SQLite batches
+              </p>
               {discovery.passive_required && (
                 <p>
                   Passive HTTP checks: {discovery.passive_checked} pages ·
