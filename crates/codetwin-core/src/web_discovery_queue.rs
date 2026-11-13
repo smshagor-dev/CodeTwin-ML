@@ -28,8 +28,9 @@ fn err(e: impl std::fmt::Display) -> String { e.to_string() }
 fn count(x: i64) -> u64 { u64::try_from(x).unwrap_or(0) }
 
 /// Only a display/analysis reference, never a replay target. The authorized
-/// GET worker keeps the exact queued URL in the private queue while reports,
-/// findings and evidence omit query values (including unexpected secret names).
+/// GET worker keeps the exact queued URL in the private queue while passive
+/// finding references and new evidence omit query values. Other stored
+/// endpoint/inventory records may retain exact URLs for scoped work.
 pub fn passive_report_url(raw: &str) -> Result<String, String> {
     let mut url=Url::parse(raw).map_err(err)?;
     if !matches!(url.scheme(),"http"|"https") {
