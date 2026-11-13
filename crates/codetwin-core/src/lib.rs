@@ -224,8 +224,8 @@ pub use workspace::{
 pub use web_security::{
     AuthorizedWebSecurityStore, SourceRouteRecord, WebEndpointInput, WebEndpointRecord,
     WebEvidenceInput, WebEvidenceRecord, WebFindingFilter, WebFindingInput, WebFindingRecord,
-    WebScanCreate, WebScanRecord, WebSecurityStoreError, WebSourceCorrelation,
-    WebSourceEndpointLinkRecord,
+    WebScanCoverageRecord, WebScanCreate, WebScanRecord, WebSecurityStoreError,
+    WebSourceCorrelation, WebSourceEndpointLinkRecord,
 };
 
 pub mod autonomous_store;
