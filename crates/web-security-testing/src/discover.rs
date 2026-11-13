@@ -1642,6 +1642,20 @@ mod tests {
     }
 
     #[test]
+    fn resumable_get_queue_extracts_thousands_of_links_from_a_single_page() {
+        let base=Url::parse("http://127.0.0.1:8057/").unwrap();
+        let mut html=String::from("<html><body>");
+        for n in 0..4096 {
+            html.push_str(&format!("<a href=\\\"/catalog/{n}\\\">Item</a>"));
+        }
+        html.push_str("<form method='POST' action='/checkout'></form></body></html>");
+        let links=super::extract_links_for_queue(&base,&html);
+        assert_eq!(links.len(),4096);
+        assert!(links.iter().any(|url|url.path()=="/catalog/4095"));
+        assert!(!links.iter().any(|url|url.path()=="/checkout"));
+    }
+
+    #[test]
     fn resumable_get_queue_never_treats_post_form_action_as_navigation() {
         let base = Url::parse("http://127.0.0.1:8057/").unwrap();
         let html = r#"<a href="/help">Help</a><form method="post" action="/charge">
