@@ -87,6 +87,12 @@ type WorkspaceContextValue = {
   setToast: (toast: Toast) => void;
   refreshWorkspace: () => Promise<void>;
   pickAndImportProject: () => Promise<void>;
+  /** Path chosen for import and awaiting the "skip folders" prompt, or null. */
+  importExcludePrompt: string | null;
+  /** Finish the pending import, skipping the given folder names. */
+  confirmImportWithExcludes: (excludeDirs: string[]) => Promise<void>;
+  /** Dismiss the pending import prompt without importing. */
+  cancelImportPrompt: () => void;
   reindexProject: (project: ProjectOverview, fullRebuild?: boolean) => Promise<void>;
   removeProject: (project: ProjectOverview) => Promise<void>;
   addWebsite: (url: string, name: string, projectId: string | null) => Promise<WebsiteRecord>;
@@ -230,14 +236,28 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     if (projects.some((project) => project.id === id)) setActiveProjectIdState(id);
   }, [projects]);
 
+  // Import is two steps: pick the folder, then prompt for folders to skip (so a
+  // Laravel `vendor` or a JS `node_modules` is never indexed). The actual import
+  // runs in `confirmImportWithExcludes` once the operator confirms the prompt.
+  const [importExcludePrompt, setImportExcludePrompt] = useState<string | null>(null);
+
   const pickAndImportProject = useCallback(async () => {
+    const path = await chooseProjectFolder();
+    if (!path) return;
+    setImportExcludePrompt(path);
+  }, []);
+
+  const cancelImportPrompt = useCallback(() => setImportExcludePrompt(null), []);
+
+  const confirmImportWithExcludes = useCallback(async (excludeDirs: string[]) => {
+    const path = importExcludePrompt;
+    if (!path) return;
+    setImportExcludePrompt(null);
     setOperation({ kind: "project-import", stage: stageLabel("selecting"), importStage: "selecting", percent: null });
     try {
-      const path = await chooseProjectFolder();
-      if (!path) return;
       const result = await importProjectPath(path, preferences, (stage) => {
         setOperation({ kind: "project-import", stage: stageLabel(stage), importStage: stage, percent: null });
-      });
+      }, excludeDirs);
       await refreshWorkspace();
       setActiveProjectIdState(result.index.project_id);
       const { files_scanned, skipped_files, parse_errors } = result.index.delta;
@@ -260,7 +280,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     } finally {
       setOperation(null);
     }
-  }, [preferences, refreshWorkspace]);
+  }, [importExcludePrompt, preferences, refreshWorkspace]);
 
   const reindexProject = useCallback(async (project: ProjectOverview, fullRebuild = false) => {
     setOperation({ kind: "project-import", stage: (fullRebuild ? "Rebuilding " : "Re-indexing ") + project.display_name + "…", importStage: "indexing", percent: null });
@@ -394,6 +414,9 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     setToast,
     refreshWorkspace,
     pickAndImportProject,
+    importExcludePrompt,
+    confirmImportWithExcludes,
+    cancelImportPrompt,
     reindexProject,
     removeProject,
     addWebsite,
@@ -405,7 +428,8 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   }), [
     targetMode, setTargetMode, projects, websites, summary, activity, systemStatus, preferences, activeProjectId, activeProject,
     loading, operation, toast, websiteComposerOpen, setActiveProjectId, refreshWorkspace,
-    pickAndImportProject, reindexProject, removeProject, addWebsite, checkWebsite, removeWebsite,
+    pickAndImportProject, importExcludePrompt, confirmImportWithExcludes, cancelImportPrompt,
+    reindexProject, removeProject, addWebsite, checkWebsite, removeWebsite,
     runQaDiscovery, scanWebNow, savePreferences,
   ]);
 

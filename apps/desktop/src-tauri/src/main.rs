@@ -460,6 +460,7 @@ async fn discover_project(path: String) -> Result<ProjectProfile, String> {
 async fn index_project(
     path: String,
     full_rebuild: Option<bool>,
+    exclude_dirs: Option<Vec<String>>,
     state: tauri::State<'_, AppState>,
     app: tauri::AppHandle,
 ) -> Result<IndexSummary, String> {
@@ -470,6 +471,9 @@ async fn index_project(
     let cancelled = Arc::clone(&state.index_cancelled);
     let running = Arc::clone(&state.index_running);
     let database_path = state.database_path.clone();
+    // Operator-chosen directories to skip (e.g. vendor, node_modules). Empty list
+    // clears any previous selection so the exclusion is deterministic per import.
+    codetwin_core::persistent_index::set_excluded_dirs(exclude_dirs.unwrap_or_default());
     let result = tauri::async_runtime::spawn_blocking(move || {
         // Run indexing (hashing + tree-sitter parsing) at the mode-selected
         // thread priority so a large scan never starves the UI thread.

@@ -21,6 +21,14 @@ use crate::{
 
 mod streaming;
 
+/// Set extra directory names (e.g. `vendor`, custom heavy folders) to skip on the
+/// next index run, additive to the built-in dependency/build exclusions. The
+/// desktop calls this from the import flow before indexing; an empty list clears
+/// any prior selection so each import is deterministic.
+pub fn set_excluded_dirs(names: Vec<String>) {
+    source_indexer::set_extra_excluded_dirs(names);
+}
+
 const DEFAULT_CONFIG_JSON: &str = "{}";
 const MAX_COMPOSER_JSON_BYTES: u64 = 1024 * 1024;
 const MAX_COMPOSER_PSR4_ROOTS: usize = 256;

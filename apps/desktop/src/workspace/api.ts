@@ -477,8 +477,8 @@ export const workspaceApi = {
   discoverProject(path: string) {
     return invoke<ProjectProfile>("discover_project", { path });
   },
-  indexProject(path: string, fullRebuild = false) {
-    return invoke<IndexSummary>("index_project", { path, fullRebuild });
+  indexProject(path: string, fullRebuild = false, excludeDirs: string[] = []) {
+    return invoke<IndexSummary>("index_project", { path, fullRebuild, excludeDirs });
   },
   cancelIndex() {
     return invoke<boolean>("cancel_project_index");
@@ -1054,6 +1054,7 @@ export async function importProjectPath(
   path: string,
   preferences: AppPreferences,
   onStage?: (stage: ImportStage) => void,
+  excludeDirs: string[] = [],
 ): Promise<{ profile: ProjectProfile; index: IndexSummary; postImportErrors: string[] }> {
   const normalizedPath = path.trim();
   if (!normalizedPath) throw new Error("Choose a project folder first.");
@@ -1061,7 +1062,7 @@ export async function importProjectPath(
   onStage?.("discovering");
   const profile = await workspaceApi.discoverProject(normalizedPath);
   onStage?.("indexing");
-  const index = await workspaceApi.indexProject(normalizedPath);
+  const index = await workspaceApi.indexProject(normalizedPath, false, excludeDirs);
 
   const postImportErrors: string[] = [];
   // Static security analysis is no longer run on import; the on-device AI agent

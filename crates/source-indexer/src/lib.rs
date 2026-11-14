@@ -1018,26 +1018,61 @@ fn language_spec(path: &Path) -> Option<LanguageSpec> {
     }
 }
 
+/// Extra directory names the operator chose to skip at import time (e.g. a
+/// Laravel `vendor` or any other heavy folder). Set once per index run by the
+/// desktop before indexing, compared case-insensitively, and additive to the
+/// built-in list below. Never affects which files are *recorded as covered*
+/// beyond not walking into these directories, exactly like the built-ins.
+fn extra_excluded_dirs() -> &'static Mutex<BTreeSet<String>> {
+    static EXTRA: OnceLock<Mutex<BTreeSet<String>>> = OnceLock::new();
+    EXTRA.get_or_init(|| Mutex::new(BTreeSet::new()))
+}
+
+/// Replace the operator-chosen extra excluded directory names. Names are trimmed,
+/// lowercased and de-duplicated; empty entries are dropped. Passing an empty list
+/// clears any previous selection, so each import is deterministic.
+pub fn set_extra_excluded_dirs(names: impl IntoIterator<Item = String>) {
+    let set: BTreeSet<String> = names
+        .into_iter()
+        .map(|name| name.trim().trim_matches(['/', '\\']).to_ascii_lowercase())
+        .filter(|name| !name.is_empty())
+        .collect();
+    if let Ok(mut guard) = extra_excluded_dirs().lock() {
+        *guard = set;
+    }
+}
+
 fn should_prune(entry: &DirEntry) -> bool {
     if entry.depth() == 0 {
         return false;
     }
-    matches!(
-        entry.file_name().to_str(),
-        Some(
-            ".git"
-                | "node_modules"
-                | "target"
-                | ".venv"
-                | "venv"
-                | "dist"
-                | "build"
-                | "coverage"
-                | ".next"
-                | ".turbo"
-                | ".cache"
-        )
-    )
+    let Some(name) = entry.file_name().to_str() else {
+        return false;
+    };
+    // Built-in dependency / build / cache directories that are never source.
+    if matches!(
+        name,
+        ".git"
+            | "node_modules"
+            | "vendor"
+            | "target"
+            | ".venv"
+            | "venv"
+            | "dist"
+            | "build"
+            | "coverage"
+            | ".next"
+            | ".turbo"
+            | ".cache"
+    ) {
+        return true;
+    }
+    // Operator-chosen extra excludes (case-insensitive), set at import time.
+    let lowered = name.to_ascii_lowercase();
+    extra_excluded_dirs()
+        .lock()
+        .map(|set| set.contains(&lowered))
+        .unwrap_or(false)
 }
 
 fn normalized_relative_path(root: &Path, path: &Path) -> String {
@@ -1453,6 +1488,25 @@ export const exportedArrow = async () => 3;
         let result = index_project(dir.path(), &BTreeMap::new()).expect("index");
         assert_eq!(result.indexed_files.len(), 1);
         assert_eq!(result.indexed_files[0].relative_path, "src/main.js");
+    }
+
+    #[test]
+    fn prunes_vendor_and_operator_chosen_directories() {
+        let dir = tempdir().expect("tempdir");
+        fs::create_dir_all(dir.path().join("src")).expect("src");
+        fs::create_dir_all(dir.path().join("vendor/laravel")).expect("vendor");
+        fs::create_dir_all(dir.path().join("storage/logs")).expect("storage");
+        fs::write(dir.path().join("src/app.js"), "const a = 1;").expect("src file");
+        fs::write(dir.path().join("vendor/laravel/x.js"), "const v = 1;").expect("vendor file");
+        fs::write(dir.path().join("storage/logs/l.js"), "const s = 1;").expect("storage file");
+
+        // `vendor` is pruned by default; `storage` only once the operator asks.
+        super::set_extra_excluded_dirs(["Storage".to_string()]); // case-insensitive
+        let result = index_project(dir.path(), &BTreeMap::new()).expect("index");
+        super::set_extra_excluded_dirs(Vec::<String>::new()); // reset for other tests
+
+        let paths: Vec<&str> = result.indexed_files.iter().map(|f| f.relative_path.as_str()).collect();
+        assert_eq!(paths, vec!["src/app.js"], "vendor and storage must be skipped");
     }
 
     fn collect_progress(
