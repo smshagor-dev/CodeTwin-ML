@@ -16,6 +16,7 @@ mod native_agent_commands;
 mod native_agent_reasoning_commands;
 mod native_orchestration_commands;
 mod network_assessment_commands;
+mod performance_commands;
 mod platform_commands;
 mod privacy_consent;
 mod qa_commands;
@@ -470,6 +471,11 @@ async fn index_project(
     let running = Arc::clone(&state.index_running);
     let database_path = state.database_path.clone();
     let result = tauri::async_runtime::spawn_blocking(move || {
+        // Run indexing (hashing + tree-sitter parsing) at the mode-selected
+        // thread priority so a large scan never starves the UI thread.
+        performance_commands::apply_worker_thread_priority(
+            codetwin_core::cpu_scheduler::global().mode(),
+        );
         let database = Database::open(database_path).map_err(|error| error.to_string())?;
         let service = ProjectIndexService::new(&database);
         let report = |progress: codetwin_core::persistent_index::IndexProgress| {
@@ -533,6 +539,12 @@ async fn run_deep_scan(
     let database_path = state.database_path.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let _reservation = reservation;
+        // Deep scan (SAST / secret / quality workers) runs at the mode-selected
+        // thread priority; chunk-to-chunk backpressure is handled inside the
+        // queue via the scheduler. Coverage is unaffected.
+        performance_commands::apply_worker_thread_priority(
+            codetwin_core::cpu_scheduler::global().mode(),
+        );
         let database = Database::open(database_path).map_err(|e| e.to_string())?;
         codetwin_core::deep_scan_queue::ScanQueue::new(&database).run_until_stopped(&id)
     }).await.map_err(|e| e.to_string())?
@@ -1785,6 +1797,10 @@ fn main() {
             // Endpoint security: built-in rules, monitor tasks, stale agents and
             // responses interrupted mid-execution.
             soc_commands::bootstrap(database.connection()).map_err(std::io::Error::other)?;
+            // Load the persisted CPU performance mode into the process-global
+            // scheduler and start the background process-CPU monitor. New installs
+            // (and upgrades predating this feature) default to Balanced.
+            performance_commands::init(&database);
             app.manage(AppState {
                 database: Mutex::new(database),
                 database_path,
@@ -2307,6 +2323,9 @@ fn main() {
             research_report_commands::report_signers,
             research_report_commands::trust_report_signer,
             research_report_commands::revoke_report_signer,
+            performance_commands::performance_status,
+            performance_commands::performance_mode_get,
+            performance_commands::performance_mode_set,
         ])
         .run(tauri::generate_context!())
         .expect("error while running CodeTwin ML");

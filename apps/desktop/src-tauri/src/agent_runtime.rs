@@ -58,6 +58,12 @@ fn server_binary(app: &tauri::AppHandle) -> Result<PathBuf, String> {
 fn pid_file(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     Ok(runtime_dir(app)?.join("llama-server.pid"))
 }
+/// PID of the currently running inference server, if the pid file exists and is
+/// parseable. Used by the performance scheduler to re-prioritize a live model.
+pub(crate) fn running_pid(app: &tauri::AppHandle) -> Option<u32> {
+    let path = pid_file(app).ok()?;
+    std::fs::read_to_string(path).ok()?.trim().parse::<u32>().ok()
+}
 fn base_url() -> String {
     format!("http://127.0.0.1:{AGENT_PORT}/v1")
 }
@@ -298,11 +304,16 @@ pub fn agent_connect(file: String, app: tauri::AppHandle) -> Result<AgentStatus,
     }
 
     let bin = PathBuf::from(ensure_agent_runtime(app.clone())?);
-    let logical_cores = std::thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(4)
-        .clamp(1, 8)
+    // Inference thread count and OS process priority follow the adaptive CPU
+    // scheduler's current mode. Maximum preserves the historical clamp(1, 8)
+    // cores behavior exactly; Eco/Balanced use fewer threads and a lower
+    // priority class so the model yields CPU to the UI and the rest of the box.
+    let mode = codetwin_core::cpu_scheduler::global().mode();
+    let threads = codetwin_core::cpu_scheduler::global()
+        .budget()
+        .inference_threads
         .to_string();
+    let priority_class = crate::performance_commands::inference_priority_class(mode);
 
     #[cfg(windows)]
     {
@@ -318,10 +329,11 @@ pub fn agent_connect(file: String, app: tauri::AppHandle) -> Result<AgentStatus,
             "-c",
             &AGENT_CONTEXT_TOKENS.to_string(),
             "-t",
-            &logical_cores,
+            &threads,
             "--no-webui",
         ]);
-        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+        // CREATE_NO_WINDOW | mode-selected priority class.
+        cmd.creation_flags(0x0800_0000 | priority_class);
         cmd.stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null());
@@ -333,7 +345,7 @@ pub fn agent_connect(file: String, app: tauri::AppHandle) -> Result<AgentStatus,
     #[cfg(not(windows))]
     {
         let _ = bin;
-        let _ = logical_cores;
+        let _ = (threads, priority_class);
         return Err("the bundled agent runtime is Windows-only".into());
     }
 

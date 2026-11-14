@@ -60,6 +60,7 @@ pub mod import_resolver;
 pub use codetwin_lang::registry as language_registry;
 pub mod coverage_metrics;
 pub mod coverage_snapshot;
+pub mod cpu_scheduler;
 pub mod cross_language;
 pub mod authz_analysis;
 pub mod security_graph;
