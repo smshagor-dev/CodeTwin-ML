@@ -29,6 +29,59 @@ pub fn set_excluded_dirs(names: Vec<String>) {
     source_indexer::set_extra_excluded_dirs(names);
 }
 
+/// Persist, per project, the directory names the operator chose to skip, so a
+/// later re-index / rebuild reuses them without re-prompting. Stored as a JSON
+/// array on the `projects` row.
+pub fn set_project_excluded_dirs(
+    db: &Database,
+    project_id: &str,
+    names: &[String],
+) -> Result<(), IndexServiceError> {
+    let json = serde_json::to_string(names).unwrap_or_else(|_| "[]".to_string());
+    db.connection().execute(
+        "UPDATE projects SET excluded_dirs = ?2, updated_at = CURRENT_TIMESTAMP WHERE id = ?1",
+        params![project_id, json],
+    )?;
+    Ok(())
+}
+
+fn parse_excluded(stored: Option<String>) -> Vec<String> {
+    stored
+        .and_then(|value| serde_json::from_str::<Vec<String>>(&value).ok())
+        .unwrap_or_default()
+}
+
+/// The remembered skip-list for a project, by id. Empty if none / unknown.
+pub fn project_excluded_dirs(db: &Database, project_id: &str) -> Vec<String> {
+    let stored = db
+        .connection()
+        .query_row(
+            "SELECT excluded_dirs FROM projects WHERE id = ?1",
+            [project_id],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()
+        .ok()
+        .flatten();
+    parse_excluded(stored)
+}
+
+/// The remembered skip-list for a project, by its stored root path (used by
+/// re-index, which identifies the project by path). Empty if none / unknown.
+pub fn project_excluded_dirs_by_root(db: &Database, root_path: &str) -> Vec<String> {
+    let stored = db
+        .connection()
+        .query_row(
+            "SELECT excluded_dirs FROM projects WHERE root_path = ?1",
+            [root_path],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()
+        .ok()
+        .flatten();
+    parse_excluded(stored)
+}
+
 const DEFAULT_CONFIG_JSON: &str = "{}";
 const MAX_COMPOSER_JSON_BYTES: u64 = 1024 * 1024;
 const MAX_COMPOSER_PSR4_ROOTS: usize = 256;
@@ -4646,5 +4699,37 @@ class UserController
         super::record_cross_language_edges(conn, &project, "r", &result).expect("ffi records");
         let run = cross_language::load_run(conn, "p", "r").expect("load").expect("run");
         assert_eq!(run.state, cross_language::RUN_UNAVAILABLE);
+    }
+
+    #[test]
+    fn per_project_excluded_dirs_round_trip() {
+        let repository = tempdir().expect("repository");
+        fs::write(repository.path().join("main.rs"), "fn main() {}").expect("src");
+        let database = Database::open_in_memory().expect("database");
+        let summary = ProjectIndexService::new(&database)
+            .index_project(repository.path())
+            .expect("index");
+
+        // New projects start with no remembered excludes.
+        assert!(super::project_excluded_dirs(&database, &summary.project_id).is_empty());
+
+        // Persisted selection reads back by id and by root path.
+        let chosen = vec!["vendor".to_string(), "storage".to_string()];
+        super::set_project_excluded_dirs(&database, &summary.project_id, &chosen).expect("save");
+        assert_eq!(super::project_excluded_dirs(&database, &summary.project_id), chosen);
+
+        let root: String = database
+            .connection()
+            .query_row(
+                "SELECT root_path FROM projects WHERE id=?1",
+                [&summary.project_id],
+                |r| r.get(0),
+            )
+            .expect("root");
+        assert_eq!(super::project_excluded_dirs_by_root(&database, &root), chosen);
+
+        // Unknown project / path returns empty, never errors.
+        assert!(super::project_excluded_dirs(&database, "nope").is_empty());
+        assert!(super::project_excluded_dirs_by_root(&database, "/no/such").is_empty());
     }
 }

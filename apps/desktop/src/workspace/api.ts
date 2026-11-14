@@ -477,8 +477,14 @@ export const workspaceApi = {
   discoverProject(path: string) {
     return invoke<ProjectProfile>("discover_project", { path });
   },
-  indexProject(path: string, fullRebuild = false, excludeDirs: string[] = []) {
-    return invoke<IndexSummary>("index_project", { path, fullRebuild, excludeDirs });
+  // `excludeDirs` omitted (undefined) => reuse the project's remembered skip-list
+  // (re-index / rebuild). An array (even empty) is an explicit selection from the
+  // import popup and is remembered on the project.
+  indexProject(path: string, fullRebuild = false, excludeDirs?: string[]) {
+    return invoke<IndexSummary>(
+      "index_project",
+      excludeDirs === undefined ? { path, fullRebuild } : { path, fullRebuild, excludeDirs },
+    );
   },
   cancelIndex() {
     return invoke<boolean>("cancel_project_index");

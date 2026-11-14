@@ -471,9 +471,6 @@ async fn index_project(
     let cancelled = Arc::clone(&state.index_cancelled);
     let running = Arc::clone(&state.index_running);
     let database_path = state.database_path.clone();
-    // Operator-chosen directories to skip (e.g. vendor, node_modules). Empty list
-    // clears any previous selection so the exclusion is deterministic per import.
-    codetwin_core::persistent_index::set_excluded_dirs(exclude_dirs.unwrap_or_default());
     let result = tauri::async_runtime::spawn_blocking(move || {
         // Run indexing (hashing + tree-sitter parsing) at the mode-selected
         // thread priority so a large scan never starves the UI thread.
@@ -481,6 +478,15 @@ async fn index_project(
             codetwin_core::cpu_scheduler::global().mode(),
         );
         let database = Database::open(database_path).map_err(|error| error.to_string())?;
+        // Resolve the folders to skip: an explicit selection from the import popup
+        // wins and is remembered on the project; otherwise reuse what was
+        // remembered for this project (re-index / full rebuild don't re-prompt).
+        let explicit = exclude_dirs.is_some();
+        let effective = match exclude_dirs {
+            Some(dirs) => dirs,
+            None => codetwin_core::persistent_index::project_excluded_dirs_by_root(&database, &path),
+        };
+        codetwin_core::persistent_index::set_excluded_dirs(effective.clone());
         let service = ProjectIndexService::new(&database);
         let report = |progress: codetwin_core::persistent_index::IndexProgress| {
             // Index events only describe work actually performed, never a timer.
@@ -491,7 +497,18 @@ async fn index_project(
         } else {
             service.index_project_with_progress(path, cancelled.as_ref(), &report)
         };
-        result.map_err(|error| error.to_string())
+        let result = result.map_err(|error| error.to_string());
+        // Remember an explicit selection for next time, keyed by project id.
+        if explicit {
+            if let Ok(summary) = &result {
+                let _ = codetwin_core::persistent_index::set_project_excluded_dirs(
+                    &database,
+                    &summary.project_id,
+                    &effective,
+                );
+            }
+        }
+        result
     })
     .await;
     running.store(false, Ordering::SeqCst);
