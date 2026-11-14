@@ -180,6 +180,13 @@ pub struct SchedulerState {
     /// Last measured process CPU usage, in milli-percent (percent * 1000) of
     /// total logical capacity. Stored by the desktop monitor; read by the UI.
     process_cpu_millipercent: AtomicU32,
+    /// Thread count the *currently running* inference server was actually
+    /// launched with (0 when no server is running). This can differ from the
+    /// current mode's configured `inference_threads` after a live mode switch,
+    /// because an already-running model keeps its launch-time thread count until
+    /// it is next (re)connected. The desktop sets this at launch and clears it on
+    /// disconnect.
+    running_inference_threads: AtomicU32,
 }
 
 impl SchedulerState {
@@ -189,6 +196,7 @@ impl SchedulerState {
             logical_cores: logical_cores.max(1),
             over_target: AtomicBool::new(false),
             process_cpu_millipercent: AtomicU32::new(0),
+            running_inference_threads: AtomicU32::new(0),
         }
     }
 
@@ -239,6 +247,20 @@ impl SchedulerState {
         self.over_target.load(Ordering::Relaxed)
     }
 
+    /// Record the thread count the inference server was actually launched with
+    /// (0 clears it when the server stops). Set by the desktop at launch.
+    pub fn set_running_inference_threads(&self, threads: u32) {
+        self.running_inference_threads
+            .store(threads, Ordering::Relaxed);
+    }
+
+    /// Thread count the currently running inference server was launched with, or
+    /// 0 if no server is running. May differ from `budget().inference_threads`
+    /// after a live mode switch (the configured value) until the model reconnects.
+    pub fn running_inference_threads(&self) -> u32 {
+        self.running_inference_threads.load(Ordering::Relaxed)
+    }
+
     /// Cooperative, adaptive backoff for a CPU-bound worker between units of work.
     ///
     /// Returns **immediately** when the mode is Maximum or when the process is
@@ -284,6 +306,89 @@ static GLOBAL: OnceLock<SchedulerState> = OnceLock::new();
 /// value at startup via [`SchedulerState::set_mode`].
 pub fn global() -> &'static SchedulerState {
     GLOBAL.get_or_init(|| SchedulerState::new(PerformanceMode::default(), detect_logical_cores()))
+}
+
+// --------------------------------------------------- combined CPU accounting
+
+/// One process's CPU reading for a single monitor tick.
+///
+/// `creation_100ns` is the process creation time (100ns units) used to detect
+/// **PID reuse**: if a PID's creation time changes between ticks, it is a
+/// different process and its counter must be re-baselined rather than diffed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProcSample {
+    pub pid: u32,
+    pub creation_100ns: u64,
+    /// Combined kernel+user CPU time so far, in 100ns units.
+    pub cpu_100ns: u64,
+}
+
+/// Accumulates CPU usage across a *set* of processes (the desktop app **and** its
+/// managed inference child) into a single percentage of total logical capacity.
+///
+/// This is the tricky, correctness-sensitive part, kept pure and OS-independent
+/// so it is fully unit-testable. It handles:
+///
+/// * **Parent + child** — deltas from every supplied process are summed.
+/// * **Process termination** — a PID that disappears from the sample set has its
+///   baseline dropped, so it stops contributing and memory does not grow.
+/// * **PID reuse** — a PID whose creation time changed is re-baselined and
+///   contributes 0 for that tick (never a spurious spike from another process's
+///   lifetime CPU).
+/// * **First sighting** — a newly seen PID is baselined (contributes 0), so the
+///   model's entire pre-existing CPU time is never counted as one tick's usage.
+/// * **No double-counting** — state is keyed by PID; each PID contributes once.
+#[derive(Debug, Default)]
+pub struct CpuAccountant {
+    cores: f64,
+    last: std::collections::HashMap<u32, (u64, u64)>, // pid -> (creation, cpu)
+}
+
+impl CpuAccountant {
+    pub fn new(logical_cores: u32) -> CpuAccountant {
+        CpuAccountant {
+            cores: logical_cores.max(1) as f64,
+            last: std::collections::HashMap::new(),
+        }
+    }
+
+    /// Fold in the current set of live processes over `wall_100ns` elapsed wall
+    /// time (100ns units). Returns the combined CPU usage as a percentage of
+    /// total logical capacity (0..=100), or `None` for a degenerate interval.
+    pub fn accumulate(&mut self, samples: &[ProcSample], wall_100ns: u64) -> Option<f32> {
+        if wall_100ns == 0 {
+            return None;
+        }
+        let mut delta_sum: u64 = 0;
+        let mut seen: std::collections::HashSet<u32> =
+            std::collections::HashSet::with_capacity(samples.len());
+        for sample in samples {
+            // Guard against a caller accidentally passing the same PID twice: only
+            // the first occurrence per tick is accounted.
+            if !seen.insert(sample.pid) {
+                continue;
+            }
+            match self.last.get(&sample.pid) {
+                // Same process still alive: count the forward progress only.
+                Some(&(creation, last_cpu)) if creation == sample.creation_100ns => {
+                    delta_sum =
+                        delta_sum.saturating_add(sample.cpu_100ns.saturating_sub(last_cpu));
+                }
+                // New PID, or PID reused by a different process: re-baseline and
+                // contribute nothing this tick.
+                _ => {}
+            }
+            self.last
+                .insert(sample.pid, (sample.creation_100ns, sample.cpu_100ns));
+        }
+        // Forget processes that vanished (terminated) so a later PID reuse starts
+        // from a fresh baseline and the map stays bounded.
+        self.last.retain(|pid, _| seen.contains(pid));
+
+        let capacity = wall_100ns as f64 * self.cores;
+        let percent = (delta_sum as f64 / capacity) * 100.0;
+        Some(percent.clamp(0.0, 100.0) as f32)
+    }
 }
 
 // ----------------------------------------------------------- persistence
@@ -469,5 +574,102 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM performance_settings", [], |r| r.get(0))
             .unwrap();
         assert_eq!(count, 1);
+    }
+
+    #[test]
+    fn running_inference_threads_track_and_clear() {
+        let state = SchedulerState::new(PerformanceMode::Balanced, 8);
+        assert_eq!(state.running_inference_threads(), 0);
+        state.set_running_inference_threads(5);
+        assert_eq!(state.running_inference_threads(), 5);
+        // A live mode switch changes the *configured* budget but NOT the running
+        // thread count (the model keeps its launch-time threads until reconnect).
+        state.set_mode(PerformanceMode::Eco);
+        assert_eq!(state.budget().inference_threads, 2);
+        assert_eq!(state.running_inference_threads(), 5);
+        state.set_running_inference_threads(0);
+        assert_eq!(state.running_inference_threads(), 0);
+    }
+
+    // 1 second of wall time == 1e7 units of 100ns.
+    const ONE_SEC_100NS: u64 = 10_000_000;
+
+    #[test]
+    fn accountant_first_tick_baselines_to_zero() {
+        let mut acc = CpuAccountant::new(4);
+        // A process that has already used lots of CPU before we first see it must
+        // not be counted as one tick's worth of usage.
+        let pct = acc
+            .accumulate(
+                &[ProcSample { pid: 100, creation_100ns: 1, cpu_100ns: 50_000_000 }],
+                ONE_SEC_100NS,
+            )
+            .unwrap();
+        assert_eq!(pct, 0.0);
+    }
+
+    #[test]
+    fn accountant_sums_parent_and_child_deltas() {
+        let mut acc = CpuAccountant::new(4); // 4 cores
+        let parent0 = ProcSample { pid: 1, creation_100ns: 10, cpu_100ns: 0 };
+        let child0 = ProcSample { pid: 2, creation_100ns: 20, cpu_100ns: 0 };
+        assert_eq!(acc.accumulate(&[parent0, child0], ONE_SEC_100NS).unwrap(), 0.0);
+
+        // Over the next second: parent used 0.2s of CPU, child used 2.0s (fully
+        // busy across ~2 cores). Combined = 2.2 core-seconds out of 4 available
+        // core-seconds = 55%.
+        let parent1 = ProcSample { pid: 1, creation_100ns: 10, cpu_100ns: 2_000_000 };
+        let child1 = ProcSample { pid: 2, creation_100ns: 20, cpu_100ns: 20_000_000 };
+        let pct = acc.accumulate(&[parent1, child1], ONE_SEC_100NS).unwrap();
+        assert!((pct - 55.0).abs() < 0.5, "expected ~55%, got {pct}");
+    }
+
+    #[test]
+    fn accountant_handles_pid_reuse_without_spiking() {
+        let mut acc = CpuAccountant::new(4);
+        acc.accumulate(&[ProcSample { pid: 7, creation_100ns: 100, cpu_100ns: 5_000_000 }], ONE_SEC_100NS);
+        // Same PID, but a *different* creation time => different process. Its large
+        // lifetime CPU must be re-baselined, not diffed against the old process.
+        let pct = acc
+            .accumulate(
+                &[ProcSample { pid: 7, creation_100ns: 999, cpu_100ns: 80_000_000 }],
+                ONE_SEC_100NS,
+            )
+            .unwrap();
+        assert_eq!(pct, 0.0, "PID reuse must not produce a spurious spike");
+    }
+
+    #[test]
+    fn accountant_drops_terminated_process_and_rebaselines_on_return() {
+        let mut acc = CpuAccountant::new(4);
+        acc.accumulate(&[ProcSample { pid: 9, creation_100ns: 1, cpu_100ns: 1_000_000 }], ONE_SEC_100NS);
+        // Child terminates: absent from the sample set this tick.
+        let pct_gone = acc.accumulate(&[], ONE_SEC_100NS).unwrap();
+        assert_eq!(pct_gone, 0.0);
+        // A new child appears reusing the same PID with the same creation time but
+        // a *lower* cumulative CPU; because we dropped the old baseline, saturating
+        // subtraction keeps this at 0 rather than wrapping.
+        let pct_new = acc
+            .accumulate(&[ProcSample { pid: 9, creation_100ns: 1, cpu_100ns: 500_000 }], ONE_SEC_100NS)
+            .unwrap();
+        assert_eq!(pct_new, 0.0);
+    }
+
+    #[test]
+    fn accountant_degenerate_interval_returns_none() {
+        let mut acc = CpuAccountant::new(4);
+        assert!(acc
+            .accumulate(&[ProcSample { pid: 1, creation_100ns: 1, cpu_100ns: 0 }], 0)
+            .is_none());
+    }
+
+    #[test]
+    fn accountant_ignores_duplicate_pid_in_one_tick() {
+        let mut acc = CpuAccountant::new(1);
+        acc.accumulate(&[ProcSample { pid: 3, creation_100ns: 5, cpu_100ns: 0 }], ONE_SEC_100NS);
+        // Same PID listed twice in one tick must be counted once.
+        let dup = ProcSample { pid: 3, creation_100ns: 5, cpu_100ns: 5_000_000 };
+        let pct = acc.accumulate(&[dup, dup], ONE_SEC_100NS).unwrap();
+        assert!((pct - 50.0).abs() < 0.5, "expected ~50% once, got {pct}");
     }
 }

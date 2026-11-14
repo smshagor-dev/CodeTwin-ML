@@ -230,6 +230,7 @@ describe("adaptive CPU performance API", () => {
     logical_cores: 8,
     worker_limit: 5,
     inference_threads: 5,
+    inference_threads_running: 5,
     process_cpu_percent: 42.5,
     throttling: false,
     cpu_monitoring_supported: true,

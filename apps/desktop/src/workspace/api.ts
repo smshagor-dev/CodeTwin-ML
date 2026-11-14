@@ -12,6 +12,7 @@ export interface PerformanceStatus {
   logical_cores: number;
   worker_limit: number;
   inference_threads: number;
+  inference_threads_running: number;
   process_cpu_percent: number;
   throttling: boolean;
   cpu_monitoring_supported: boolean;

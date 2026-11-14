@@ -145,12 +145,19 @@ export function PerformanceControls({ variant = "full" }: { variant?: "full" | "
           <dd>{status.logical_cores}</dd>
         </div>
         <div>
-          <dt>Worker budget</dt>
+          <dt>CPU worker ceiling</dt>
           <dd>{status.worker_limit}</dd>
         </div>
         <div>
           <dt>Inference threads</dt>
-          <dd>{status.inference_threads}</dd>
+          <dd>
+            {status.inference_threads_running > 0 &&
+            status.inference_threads_running !== status.inference_threads
+              ? `${status.inference_threads_running} running / ${status.inference_threads} configured`
+              : status.inference_threads_running > 0
+                ? `${status.inference_threads_running} running`
+                : `${status.inference_threads} configured`}
+          </dd>
         </div>
         <div>
           <dt>Resource status</dt>
@@ -162,9 +169,11 @@ export function PerformanceControls({ variant = "full" }: { variant?: "full" | "
 
       <small className="ws-perf-note">
         Targets are utilization goals, not hard caps — scanning coverage, findings and
-        evidence are never reduced to hit a number. The inference-thread budget applies the
-        next time the on-device model connects; mode, priority and backpressure apply
-        immediately, even mid-scan.
+        evidence are never reduced to hit a number. Scans run sequentially today, so the
+        worker ceiling bounds future concurrency rather than counting running workers. A new
+        inference-thread count takes effect the next time the on-device model connects (shown
+        as “running / configured” after a live switch); mode, OS priority and backpressure
+        apply immediately, even mid-scan — the running model is never restarted.
       </small>
       {error && <p className="ws-perf-error">{error}</p>}
     </div>

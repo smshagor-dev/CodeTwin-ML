@@ -309,10 +309,10 @@ pub fn agent_connect(file: String, app: tauri::AppHandle) -> Result<AgentStatus,
     // cores behavior exactly; Eco/Balanced use fewer threads and a lower
     // priority class so the model yields CPU to the UI and the rest of the box.
     let mode = codetwin_core::cpu_scheduler::global().mode();
-    let threads = codetwin_core::cpu_scheduler::global()
+    let thread_count = codetwin_core::cpu_scheduler::global()
         .budget()
-        .inference_threads
-        .to_string();
+        .inference_threads;
+    let threads = thread_count.to_string();
     let priority_class = crate::performance_commands::inference_priority_class(mode);
 
     #[cfg(windows)]
@@ -345,7 +345,7 @@ pub fn agent_connect(file: String, app: tauri::AppHandle) -> Result<AgentStatus,
     #[cfg(not(windows))]
     {
         let _ = bin;
-        let _ = (threads, priority_class);
+        let _ = (threads, thread_count, priority_class);
         return Err("the bundled agent runtime is Windows-only".into());
     }
 
@@ -353,6 +353,10 @@ pub fn agent_connect(file: String, app: tauri::AppHandle) -> Result<AgentStatus,
     let deadline = Instant::now() + Duration::from_secs(900);
     while Instant::now() < deadline {
         if healthy() {
+            // Record the thread count this server was actually launched with, so
+            // the UI can distinguish it from the (possibly different) configured
+            // value after a later live mode switch.
+            codetwin_core::cpu_scheduler::global().set_running_inference_threads(thread_count);
             save_local_provider(&app, &gguf)?;
             return agent_runtime_status(app);
         }
@@ -392,6 +396,8 @@ pub fn agent_disconnect(app: tauri::AppHandle) -> Result<(), String> {
         }
     }
     let _ = std::fs::remove_file(&pidf);
+    // No inference server is running now; clear its recorded thread count.
+    codetwin_core::cpu_scheduler::global().set_running_inference_threads(0);
     // Disable the provider so nothing tries to use a dead endpoint.
     let _ = crate::platform_commands::save_local_model_settings(
         base_url(),

@@ -1798,9 +1798,10 @@ fn main() {
             // responses interrupted mid-execution.
             soc_commands::bootstrap(database.connection()).map_err(std::io::Error::other)?;
             // Load the persisted CPU performance mode into the process-global
-            // scheduler and start the background process-CPU monitor. New installs
-            // (and upgrades predating this feature) default to Balanced.
-            performance_commands::init(&database);
+            // scheduler and start the background CPU monitor (which accounts the
+            // desktop process AND its managed inference child). New installs (and
+            // upgrades predating this feature) default to Balanced.
+            performance_commands::init(app.handle().clone(), &database);
             app.manage(AppState {
                 database: Mutex::new(database),
                 database_path,
