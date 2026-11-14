@@ -6,9 +6,9 @@ import { Disclosure, Panel, StatusBadge, formatDate } from "./ui";
 const names: Record<string, string> = { "code.sast": "Source security", "code.quality": "Code quality" };
 export function AssessmentPanel({ projectId, projectName }: { projectId: string; projectName: string }) {
   const [jobs, setJobs] = useState<AssessmentJob[]>([]);
-  const [tools, setTools] = useState(["code.sast", "code.quality"]);
-  const [maxFiles, setMaxFiles] = useState(2000);
-  const [seconds, setSeconds] = useState(120);
+  // All analyzers always run, across every indexed file, with no file or time
+  // cap (0 = unbounded). The scope is the whole indexed project.
+  const tools = ["code.sast", "code.quality"];
   const [refresh, setRefresh] = useState(0);
   const [loading, setLoading] = useState(true);
   const [historyError, setHistoryError] = useState<string | null>(null);
@@ -46,17 +46,14 @@ export function AssessmentPanel({ projectId, projectName }: { projectId: string;
   }
   const running = jobs.some(job => job.status === "running");
   const latestRevision = Math.max(0, ...jobs.map(job => job.scope_revision));
-  const valid = tools.length > 0 && Number.isInteger(maxFiles) && maxFiles >= 1 && maxFiles <= 2000 && Number.isInteger(seconds) && seconds >= 1 && seconds <= 3600;
   return <Panel title="Passive assessment" className="ws-tool-run-panel">
     <p className="ws-form-help">Selected project: <strong>{projectName}</strong></p>
     <p>Save a plan for this project’s indexed files, review its scope, then start it. Source security and code quality run locally without executing project code.</p>
-    <p className="ws-form-help">Each new plan creates a scope revision and supersedes older unstarted plans. Changed source or indexing requires a fresh plan. Cancel and time limits are checked between analyzers; the current analyzer can finish first.</p>
+    <p className="ws-form-help">Each new plan creates a scope revision and supersedes older unstarted plans. Changed source or indexing requires a fresh plan. Cancellation is checked between analyzers; the current analyzer can finish first.</p>
     <fieldset disabled={Boolean(busy) || running} className="ws-assessment-options">
-      <legend>Plan tools and limits</legend>
-      {Object.entries(names).map(([id, name]) => <label key={id}><input type="checkbox" checked={tools.includes(id)} onChange={event => setTools(previous => event.target.checked ? [...previous, id] : previous.filter(value => value !== id))}/>{name}</label>)}
-      <label className="ws-field"><span>Maximum indexed files</span><input aria-label="Maximum indexed files" type="number" min={1} max={2000} value={maxFiles} onChange={event => setMaxFiles(Number(event.target.value))}/></label>
-      <label className="ws-field"><span>Time budget (seconds)</span><input aria-label="Time budget (seconds)" type="number" min={1} max={3600} value={seconds} onChange={event => setSeconds(Number(event.target.value))}/></label>
-      <button className="ws-button" disabled={!valid || loading || Boolean(historyError)} onClick={() => { void perform(() => workspaceApi.createAssessmentPlan(projectId, tools, maxFiles, seconds), "plan"); }}>{busy === "plan" ? "Saving plan…" : "Save assessment plan"}</button>
+      <legend>Plan assessment</legend>
+      <p className="ws-form-help">Runs every analyzer ({Object.values(names).join(" · ")}) across <strong>all indexed files</strong> — no file or time limit. It takes as long as the project needs.</p>
+      <button className="ws-button" disabled={loading || Boolean(historyError)} onClick={() => { void perform(() => workspaceApi.createAssessmentPlan(projectId, tools, 0, 0), "plan"); }}>{busy === "plan" ? "Saving plan…" : "Save assessment plan"}</button>
     </fieldset>
     {actionError && <p role="alert" className="ws-warning-box">Assessment action failed: {actionError}</p>}
     {historyError && <p role="alert" className="ws-warning-box">Assessment history unavailable: {historyError}. Displayed records may be stale.</p>}
@@ -65,7 +62,7 @@ export function AssessmentPanel({ projectId, projectName }: { projectId: string;
     {!loading && !historyError && !jobs.length && <p className="ws-inline-empty">No saved assessments for this project.</p>}
     {jobs.map(job => <article className="ws-assessment-job" key={job.id} aria-label={`Assessment revision ${job.scope_revision}`}>
       <div className="ws-tool-title"><h3>Scope revision {job.scope_revision}</h3><StatusBadge status={job.status}/></div>
-      <p>{job.file_count} indexed files · limit {job.max_files} · {job.budget_seconds}s at analyzer boundaries</p>
+      <p>{job.file_count} indexed files · {job.max_files === 0 ? "no file cap" : `limit ${job.max_files}`} · {job.budget_seconds === 0 ? "no time cap" : `${job.budget_seconds}s at analyzer boundaries`}</p>
       <progress aria-label={`Assessment revision ${job.scope_revision} progress`} max={job.steps.length} value={job.steps.filter(step => step.status === "completed").length}/>
       <ol>{job.steps.map(step => <li key={step.position}>{names[step.tool_id] ?? step.tool_id}: {step.status}{step.coverage_complete === false ? " · Partial source coverage" : ""}</li>)}</ol>
       {job.message && <p className="ws-warning-box">{job.message}</p>}

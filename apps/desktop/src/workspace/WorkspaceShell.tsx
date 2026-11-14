@@ -6,6 +6,7 @@ import { navigate, parseRoute, routeHref, type WorkspaceRoute } from "./routes";
 import type { WorkspaceSearchResult } from "./types";
 import { LoadingState, Modal, StatusBadge, formatDate } from "./ui";
 import { ProjectImportProgress } from "./ProjectImportProgress";
+import { ImportExcludeModal } from "./ImportExcludeModal";
 import { DESKTOP_BACKEND, useWorkspace, type TargetMode } from "./WorkspaceContext";
 import { DashboardPage } from "./pages/DashboardPage";
 import { ProjectsPage } from "./pages/ProjectsPage";
@@ -334,7 +335,7 @@ function AgentStatusBadge() {
 }
 
 export function WorkspaceShell({ route }: { route: WorkspaceRoute }) {
-  const { preferences, savePreferences, activity, operation, toast, setToast, setActiveProjectId, loading, targetMode, setTargetMode, activeProject, projects, websites } = useWorkspace();
+  const { preferences, savePreferences, activity, operation, toast, setToast, setActiveProjectId, loading, targetMode, setTargetMode, activeProject, projects, websites, importExcludePrompt, confirmImportWithExcludes, cancelImportPrompt } = useWorkspace();
   const alertCount = useMemo(() => activity.filter((item) => ["failed", "offline", "degraded"].includes(item.status)).length, [activity]);
   const initials = preferences.display_name.trim().split(/\s+/).map((part) => part[0]).join("").slice(0, 2).toUpperCase() || "U";
   const [collapsed, setCollapsedState] = useState(() => {
@@ -473,6 +474,8 @@ export function WorkspaceShell({ route }: { route: WorkspaceRoute }) {
         {toast && <div className={"ws-toast ws-toast-" + toast.tone} role={toast.tone === "error" ? "alert" : "status"}><span>{toast.message}</span><button aria-label="Dismiss notification" onClick={() => setToast(null)}><Icon name="close" size={16}/></button></div>}
         <main className="ws-content">{loading ? <LoadingState label="Loading CodeTwin workspace…"/> : workspaceRoutePage(route)}</main>
       </section>
+
+      <ImportExcludeModal path={importExcludePrompt} onConfirm={(dirs) => void confirmImportWithExcludes(dirs)} onCancel={cancelImportPrompt}/>
 
       <footer className="ws-statusbar" aria-label="Status bar">
         <span className="ws-status-mode"><Icon name={targetMode === "local" ? "code" : "websites"} size={13}/>{targetMode === "local" ? "Local" : "Web"}</span>

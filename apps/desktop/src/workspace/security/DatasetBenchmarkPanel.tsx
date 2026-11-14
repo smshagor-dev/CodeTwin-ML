@@ -160,14 +160,14 @@ export function DatasetBenchmarkPanel() {
           }
         >
           <p className="ws-inline-empty">
-            Scores CodeTwin's security analyzer and secret scanner against the pinned Hugging Face datasets the installer downloaded.
+            Scores CodeTwin's security analyzer and secret scanner against pinned Hugging Face datasets.
             Runs offline. Files are checked against their catalog SHA-256 before use.
           </p>
           {status && !status.root_exists && (
             <p className="ws-inline-empty ws-benchmark-hint">
-              No dataset pack at this location. On Windows the installer offers it during setup. On macOS and Linux run
-              {" "}<code>python3 install_openmindai_datasets.py --accept-dataset-terms</code> from the app's resources folder
-              (or <code>scripts/</code> in the source tree), or choose another directory.
+              No datasets at this location yet. Download security datasets from
+              {" "}<strong>Account → Setup Agent → Security datasets</strong> (fetched directly from Hugging Face),
+              or choose another directory that already contains a dataset pack.
             </p>
           )}
           <div className="ws-benchmark-datasets">

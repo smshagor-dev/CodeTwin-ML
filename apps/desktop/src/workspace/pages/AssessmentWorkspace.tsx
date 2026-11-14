@@ -116,17 +116,18 @@ function download(name: string, text: string, type: string) {
 
 const ACTIVE = new Set(["running", "validating", "queued", "awaiting_approval", "paused", "planned"]);
 
-/** Top-of-workspace coverage + severity totals for the on-device AI review. */
-function ReviewStatsBar({ stats, running }: { stats: ReviewStats; running: boolean }) {
+/** Top-of-workspace coverage + severity totals for the on-device AI review.
+ *  Severity/issue tiles are clickable and open a detail view of those findings. */
+function ReviewStatsBar({ stats, running, onSelect }: { stats: ReviewStats; running: boolean; onSelect: (sel: ReviewSeverityFilter) => void }) {
   const pct = stats.total ? Math.round((stats.reviewed / stats.total) * 100) : 0;
-  const tiles: Array<{ label: string; value: string | number; tone?: string }> = [
+  const tiles: Array<{ label: string; value: string | number; tone?: string; sel?: ReviewSeverityFilter; count?: number }> = [
     { label: "Pages scanned", value: `${stats.reviewed}/${stats.total}` },
     { label: "Lines of code", value: stats.lines.toLocaleString() },
-    { label: "Issues", value: stats.issues },
-    { label: "Critical", value: stats.critical, tone: "crit" },
-    { label: "High", value: stats.high, tone: "high" },
-    { label: "Medium", value: stats.medium, tone: "med" },
-    { label: "Low", value: stats.low, tone: "low" },
+    { label: "Issues", value: stats.issues, sel: "all", count: stats.issues },
+    { label: "Critical", value: stats.critical, tone: "crit", sel: "critical", count: stats.critical },
+    { label: "High", value: stats.high, tone: "high", sel: "high", count: stats.high },
+    { label: "Medium", value: stats.medium, tone: "med", sel: "medium", count: stats.medium },
+    { label: "Low", value: stats.low, tone: "low", sel: "low", count: stats.low },
     { label: "Clean", value: stats.clean, tone: "clean" },
   ];
   return (
@@ -137,13 +138,56 @@ function ReviewStatsBar({ stats, running }: { stats: ReviewStats; running: boole
         <span className="aw-statsbar-pct">{pct}%</span>
       </div>
       <div className="aw-statsbar-tiles">
-        {tiles.map((t) => (
-          <div key={t.label} className={"aw-stat" + (t.tone ? " aw-stat-" + t.tone : "")}>
-            <strong>{t.value}</strong><small>{t.label}</small>
-          </div>
-        ))}
+        {tiles.map((t) => {
+          const clickable = t.sel != null && (t.count ?? 0) > 0;
+          const cls = "aw-stat" + (t.tone ? " aw-stat-" + t.tone : "") + (clickable ? " aw-stat-click" : "");
+          return clickable ? (
+            <button key={t.label} type="button" className={cls} onClick={() => onSelect(t.sel!)} title={`View ${t.label.toLowerCase()} findings`}>
+              <strong>{t.value}</strong><small>{t.label} →</small>
+            </button>
+          ) : (
+            <div key={t.label} className={cls}>
+              <strong>{t.value}</strong><small>{t.label}</small>
+            </div>
+          );
+        })}
       </div>
     </div>
+  );
+}
+
+type ReviewSeverityFilter = "all" | "critical" | "high" | "medium" | "low";
+
+/** Flattened issue row used by the findings detail modal. */
+type ReviewIssue = FileFinding & { path: string };
+
+/** Modal listing on-device-review findings (optionally filtered by severity).
+ *  Each row jumps to the annotated source for that file and line. */
+function ReviewFindingsModal({ open, onClose, severity, findings, onOpenFile }: {
+  open: boolean; onClose: () => void; severity: ReviewSeverityFilter;
+  findings: Record<string, FileFinding[]>; onOpenFile: (path: string) => void;
+}) {
+  const rows: ReviewIssue[] = Object.entries(findings)
+    .flatMap(([path, list]) => list.map((f) => ({ ...f, path })))
+    .filter((r) => severity === "all" || r.severity.toLowerCase() === severity)
+    .sort((a, b) => a.path.localeCompare(b.path) || a.line_start - b.line_start);
+  const title = severity === "all" ? `All issues (${rows.length})` : `${severity[0].toUpperCase()}${severity.slice(1)} issues (${rows.length})`;
+  return (
+    <Modal open={open} onClose={onClose} title={title} description="On-device AI review findings. Select one to open it in the annotated source.">
+      <div className="aw-issues">
+        {rows.length === 0 ? <p className="aw-placeholder">No issues in this category.</p> : rows.map((r, i) => (
+          <button key={r.path + ":" + r.line_start + ":" + i} type="button" className={"aw-issue aw-sev-" + r.severity.toLowerCase()}
+            onClick={() => { onOpenFile(r.path); onClose(); }}>
+            <span className={"aw-badge aw-badge-sev-" + r.severity.toLowerCase()}>{r.severity}</span>
+            <span className="aw-issue-main">
+              <strong>{r.title}</strong>
+              <small className="mono">{r.path}:{r.line_start}{r.category ? ` · ${r.category}` : ""}</small>
+              {r.description && <small className="aw-issue-fix">{r.description}</small>}
+            </span>
+          </button>
+        ))}
+      </div>
+    </Modal>
   );
 }
 
@@ -245,8 +289,18 @@ export function AssessmentWorkspace() {
   // Web authorization popup — asked once per target, then remembered.
   const [authTarget, setAuthTarget] = useState<WebsiteRecord | null>(null);
   const [authConfirmed, setAuthConfirmed] = useState(false);
+  // Severity/issue drill-down modal opened from the review stats cards.
+  const [issueModal, setIssueModal] = useState<ReviewSeverityFilter | null>(null);
+  const reviewSectionRef = useRef<HTMLDivElement | null>(null);
   const website = websites.find((w) => w.id === websiteId) ?? websites[0] ?? null;
   const cursor = useRef(0);
+
+  // Open a file's line-by-line annotated review and scroll it into view. Used by
+  // both the clickable terminal finding lines and the issue drill-down modal.
+  const openFileReview = useCallback((path: string) => {
+    setSelectedReviewPath(path);
+    requestAnimationFrame(() => reviewSectionRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }));
+  }, []);
 
   const loadRuns = useCallback(async () => {
     if (!projectId) return;
@@ -694,7 +748,7 @@ export function AssessmentWorkspace() {
         </div>
       </header>
 
-      {source === "local" && reviewStats && <ReviewStatsBar stats={reviewStats} running={agentRunning}/>}
+      {source === "local" && reviewStats && <ReviewStatsBar stats={reviewStats} running={agentRunning} onSelect={setIssueModal}/>}
 
       {source === "local" && composing && <Composer projectId={projectId!} onCreated={(r) => { setComposing(false); void loadRuns().then(() => setRunId(r.id)); }} onError={onError}/>}
 
@@ -704,6 +758,7 @@ export function AssessmentWorkspace() {
         <section className="aw-stream-col" aria-label="Live execution stream">
           {meta ? (
             <LiveStream items={displayItems} filter={filter} setFilter={setFilter} meta={meta} agentRunning={source === "local" && agentRunning} canExportReport={source === "local" && run != null} projectId={source === "local" ? (projectId ?? "") : (webSession?.project_id ?? "")} target={target}
+              onPickFile={source === "local" ? openFileReview : undefined}
               onChanged={() => { if (source === "local" && runId) { cursor.current = 0; void refresh(runId); } else if (webSessionId) void refreshWeb(webSessionId); }} onError={onError}/>
           ) : (
             <div className="aw-placeholder">{source === "local" ? <>No assessment selected. Press <strong>Scan now</strong> to start the on-device AI agent review.</> : <>No web scan selected. Pick a target and press <strong>Scan now</strong>, or <strong>+ Add website</strong> first.</>}</div>
@@ -726,7 +781,7 @@ export function AssessmentWorkspace() {
       </div>
 
       {source === "local" && projectId && Object.keys(reviewFindings).length > 0 && (
-        <section className="aw-review-files" aria-label="Line-by-line AI review">
+        <section className="aw-review-files" aria-label="Line-by-line AI review" ref={reviewSectionRef}>
           <div className="aw-review-chips">
             <span className="aw-review-label">Line-by-line review</span>
             {Object.entries(reviewFindings).map(([path, fs]) => (
@@ -739,6 +794,16 @@ export function AssessmentWorkspace() {
             <AnnotatedFileViewer projectId={projectId} relativePath={selectedReviewPath} findings={reviewFindings[selectedReviewPath] ?? []}/>
           )}
         </section>
+      )}
+
+      {source === "local" && (
+        <ReviewFindingsModal
+          open={issueModal !== null}
+          onClose={() => setIssueModal(null)}
+          severity={issueModal ?? "all"}
+          findings={reviewFindings}
+          onOpenFile={openFileReview}
+        />
       )}
 
       <Modal
@@ -834,9 +899,10 @@ const REPLAY_SPEEDS = [0.5, 1, 2, 4, 8];
 // appears about every quarter second so it reads like live `ping` output.
 const REPLAY_BASE_MS = 260;
 
-function LiveStream({ items, filter, setFilter, meta, agentRunning, canExportReport, projectId, target, onChanged, onError }: {
+function LiveStream({ items, filter, setFilter, meta, agentRunning, canExportReport, projectId, target, onChanged, onError, onPickFile }: {
   items: StreamItem[]; filter: StreamFilter; setFilter: (f: StreamFilter) => void; meta: StreamMeta | null;
   agentRunning?: boolean; canExportReport: boolean; projectId: string; target: string; onChanged: () => void; onError: (e: unknown) => void;
+  onPickFile?: (path: string) => void;
 }) {
   const scroller = useRef<HTMLDivElement>(null);
   const [follow, setFollow] = useState(true);
@@ -951,7 +1017,7 @@ function LiveStream({ items, filter, setFilter, meta, agentRunning, canExportRep
         <div className="aw-prompt"><span className="aw-ps1">$</span> codetwin assess --target "{target}" --goal "{meta?.goal.slice(0, 120) ?? ""}"</div>
         {shown.length === 0 && <div className="aw-placeholder">{items.length ? "No events match the current filters." : "Waiting for events. Approve the plan and start the assessment."}</div>}
         {shown.map((item) => item.type === "event"
-          ? <EventRow key={item.key} event={item} fresh={isFresh(item.seq)}/>
+          ? <EventRow key={item.key} event={item} fresh={isFresh(item.seq)} onPickFile={onPickFile}/>
           : <FindingCardView key={item.key} card={item} projectId={projectId} onChanged={onChanged} onError={onError}/>)}
         {(live || (replay !== null && replay < items.length)) && (
           <div className="aw-cursor-line"><span className="aw-ps1">&gt;</span> {replay !== null ? "replaying recorded events" : agentRunning ? "AI agent reviewing flagged files" : "agents working"}<span className="aw-blink" aria-hidden="true">_</span></div>
@@ -966,20 +1032,28 @@ function LiveStream({ items, filter, setFilter, meta, agentRunning, canExportRep
   );
 }
 
-const EventRow = memo(function EventRow({ event, fresh }: { event: StreamEvent; fresh: boolean }) {
+const EventRow = memo(function EventRow({ event, fresh, onPickFile }: { event: StreamEvent; fresh: boolean; onPickFile?: (path: string) => void }) {
   const [open, setOpen] = useState(false);
+  // A "finding line" is a review/scan row that flagged an issue on a file. It
+  // carries the file path in `target`; clicking it opens that file's annotated
+  // source so the operator can read the issue in context (one click → issue).
+  const isFinding = !!event.target && (event.status === "error" || event.message.includes("⚠"));
+  const canJump = isFinding && !!onPickFile && !!event.target;
   return (
-    <div className={"aw-line aw-stage-" + event.stage.toLowerCase() + (fresh ? " aw-fresh" : "")}>
-      <button type="button" className="aw-line-main" aria-expanded={open} onClick={() => setOpen(!open)}>
+    <div className={"aw-line aw-stage-" + event.stage.toLowerCase() + (fresh ? " aw-fresh" : "") + (canJump ? " aw-line-finding" : "")}>
+      <button type="button" className="aw-line-main" aria-expanded={!canJump ? open : undefined}
+        title={canJump ? `Open ${event.target} in annotated source` : undefined}
+        onClick={() => { if (canJump) onPickFile!(event.target!); else setOpen(!open); }}>
         <span className="aw-line-meta">
           <span className="aw-ts">{formatClock(event.ts_ms)}</span>
           <span className="aw-tag">{event.stage}</span>
           {event.agent && <span className="aw-agent">{event.agent.replaceAll("_", " ")}</span>}
         </span>
         <span className="aw-msg">{event.message}</span>
+        {canJump && <span className="aw-line-view" aria-hidden="true">view issue →</span>}
         {event.duration_ms != null && <span className="aw-dur">{formatDuration(event.duration_ms)}</span>}
       </button>
-      {open && (
+      {open && !canJump && (
         <dl className="aw-line-detail">
           <div><dt>seq</dt><dd>{event.seq}</dd></div>
           <div><dt>assessment</dt><dd>{event.run_id}</dd></div>

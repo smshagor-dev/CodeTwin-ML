@@ -423,7 +423,7 @@ function CloudTab({ projectId }: { projectId: string }) {
     <div className="wf-grid">
       <Panel title="Offline Agent" className="wf-col">
         <div className="ws-form-stack">
-          <p className="ws-form-help">This project runs fully on-device via the OpenMind AI agent — <strong>AirLLM</strong> (primary) then <strong>llama.cpp</strong>. No online API connection.</p>
+          <p className="ws-form-help">This project runs fully on-device via the OpenMind AI agent on <strong>llama.cpp</strong>. No online API connection.</p>
           <div className="ws-button-row"><button type="button" className="ws-button ws-button-primary" onClick={() => navigate("setup-agent")}>Open Setup Agent</button></div>
         </div>
       </Panel>

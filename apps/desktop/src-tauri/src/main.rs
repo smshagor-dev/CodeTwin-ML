@@ -460,6 +460,7 @@ async fn discover_project(path: String) -> Result<ProjectProfile, String> {
 async fn index_project(
     path: String,
     full_rebuild: Option<bool>,
+    exclude_dirs: Option<Vec<String>>,
     state: tauri::State<'_, AppState>,
     app: tauri::AppHandle,
 ) -> Result<IndexSummary, String> {
@@ -477,6 +478,15 @@ async fn index_project(
             codetwin_core::cpu_scheduler::global().mode(),
         );
         let database = Database::open(database_path).map_err(|error| error.to_string())?;
+        // Resolve the folders to skip: an explicit selection from the import popup
+        // wins and is remembered on the project; otherwise reuse what was
+        // remembered for this project (re-index / full rebuild don't re-prompt).
+        let explicit = exclude_dirs.is_some();
+        let effective = match exclude_dirs {
+            Some(dirs) => dirs,
+            None => codetwin_core::persistent_index::project_excluded_dirs_by_root(&database, &path),
+        };
+        codetwin_core::persistent_index::set_excluded_dirs(effective.clone());
         let service = ProjectIndexService::new(&database);
         let report = |progress: codetwin_core::persistent_index::IndexProgress| {
             // Index events only describe work actually performed, never a timer.
@@ -487,7 +497,18 @@ async fn index_project(
         } else {
             service.index_project_with_progress(path, cancelled.as_ref(), &report)
         };
-        result.map_err(|error| error.to_string())
+        let result = result.map_err(|error| error.to_string());
+        // Remember an explicit selection for next time, keyed by project id.
+        if explicit {
+            if let Ok(summary) = &result {
+                let _ = codetwin_core::persistent_index::set_project_excluded_dirs(
+                    &database,
+                    &summary.project_id,
+                    &effective,
+                );
+            }
+        }
+        result
     })
     .await;
     running.store(false, Ordering::SeqCst);
