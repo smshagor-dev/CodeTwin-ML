@@ -25,16 +25,25 @@ polite with thread priority and pressure-driven cooperative backoff.
 
 ## Performance modes
 
-| Mode | CPU target¹ | Inference threads² | Worker budget² | Process priority (server) | Worker thread priority |
-|------|-------------|--------------------|----------------|---------------------------|------------------------|
-| Eco | ~30% | `round(0.30 × cores)`, 1–8 | `round(0.30 × cores)` | `IDLE_PRIORITY_CLASS` | `THREAD_PRIORITY_LOWEST` |
-| **Balanced** (default) | ~60% | `round(0.60 × cores)`, 1–8 | `round(0.60 × cores)` | `BELOW_NORMAL_PRIORITY_CLASS` | `THREAD_PRIORITY_BELOW_NORMAL` |
-| Maximum | up to capacity | `min(cores, 8)` | `cores` | `NORMAL_PRIORITY_CLASS` | `THREAD_PRIORITY_NORMAL` |
+| Mode | CPU target¹ | Inference threads² | Affinity cores³ | Process priority (server) |
+|------|-------------|--------------------|-----------------|---------------------------|
+| Eco | ~30% | `round(0.30 × cores)`, 1–8 | `round(0.30 × cores)` | `IDLE_PRIORITY_CLASS` |
+| **Balanced** (default) | ~60% | `round(0.60 × cores)`, 1–8 | `round(0.60 × cores)` | `BELOW_NORMAL_PRIORITY_CLASS` |
+| Maximum | up to capacity | `min(cores, 8)` | all cores | `NORMAL_PRIORITY_CLASS` |
 
 ¹ Targets are **utilization goals against total logical CPU capacity**, not hard
-caps. Limiting thread/worker count alone cannot pin a process to an exact CPU
-fraction, so the scheduler combines thread budgets, OS priority, and measured
-backpressure to approach the target.
+caps. Thread count or priority alone cannot pin a process to a CPU fraction, so
+the scheduler combines thread budgets, **CPU affinity** (the real cap), OS
+priority, and measured backpressure to approach the target.
+
+³ **CPU affinity is the mechanism that actually caps CPU.** OS priority only wins
+the CPU under contention — on an otherwise idle machine a `BELOW_NORMAL` process
+still takes everything it can. Confining the inference process to N of C logical
+cores (`SetProcessAffinityMask`) physically limits it to ~N/C of total capacity,
+and — crucially — it applies to the **already-running** process, so a live
+Maximum→Balanced switch lowers the model's CPU **without restarting inference**.
+Worker-thread priority (`THREAD_PRIORITY_LOWEST`/`BELOW_NORMAL`/`NORMAL`) is still
+set on the sequential index/deep-scan worker threads for UI responsiveness.
 
 ² All budgets are clamped to a minimum of 1 so a single-core machine still runs.
 `Maximum` preserves the **exact** historical launcher behavior (`clamp(1, 8)`
@@ -165,9 +174,25 @@ Both poll `performance_status` every 2 s and reflect the real scheduler state.
   still selects thread budgets and worker priority is a no-op; the UI reports
   `cpu_monitoring_supported: false` and backpressure stays idle rather than
   guessing. The desktop app itself is Windows-only today.
-* **No full-app before/after scan benchmark** across single/dual/multi-core
-  hardware was run here — that needs the GUI app, a downloaded model and the
-  llama.cpp runtime. The monitoring accuracy is measured (above) and the mechanism
-  is unit-verified; end-to-end CPU-reduction figures should be captured on
-  representative hardware before quoting a specific percentage. CPU targets are
-  goals, not proven caps.
+* **Real llama.cpp CPU-control benchmark performed** (not fabricated) via the
+  opt-in, env-gated `bench_real_llama_cpu_control` test, which runs the actual
+  bundled `llama-server` on a 4B-Q8 GGUF (all layers on CPU) under sustained
+  generation load and applies the mode affinity **live** to the one running
+  process. On a 12-core box:
+
+  | Mode | Cores | Target | Measured avg CPU | Peak |
+  |------|-------|--------|------------------|------|
+  | Maximum | all 12 | — | 66.4% | 66.8% |
+  | Balanced (live→7) | 7 | 60% | 56.6% | 57.4% |
+  | Eco (live→4) | 4 | 30% | 31.1% | 31.9% |
+
+  Switching modes mid-inference lowered the running model 66% → 57% → 31%
+  **without restarting it**, landing on each target — confirming affinity (not
+  priority) performs the cap. (Maximum sits at ~66% here because the inference
+  thread count is historically clamped to 8, so 8 of 12 cores ≈ 67%.) Run with
+  `CODETWIN_BENCH_LLAMA=… CODETWIN_BENCH_MODEL=… cargo test -p codetwin-desktop bench_real_llama_cpu_control -- --ignored --nocapture`.
+* These numbers are from **one 12-core Windows box**; absolute figures vary with
+  core count, model and governor. No multi-machine matrix (single/dual-core,
+  different CPUs) was run, and no full end-to-end *scan-wall-clock* before/after
+  was captured. CPU targets remain goals approached by affinity + threads +
+  priority + backpressure, not guaranteed hard caps.

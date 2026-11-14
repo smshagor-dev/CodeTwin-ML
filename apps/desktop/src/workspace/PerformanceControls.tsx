@@ -172,8 +172,9 @@ export function PerformanceControls({ variant = "full" }: { variant?: "full" | "
         evidence are never reduced to hit a number. Scans run sequentially today, so the
         worker ceiling bounds future concurrency rather than counting running workers. A new
         inference-thread count takes effect the next time the on-device model connects (shown
-        as “running / configured” after a live switch); mode, OS priority and backpressure
-        apply immediately, even mid-scan — the running model is never restarted.
+        as “running / configured” after a live switch); CPU affinity (the real cap), OS
+        priority and backpressure apply immediately to the running model, even mid-scan — it
+        is never restarted.
       </small>
       {error && <p className="ws-perf-error">{error}</p>}
     </div>
