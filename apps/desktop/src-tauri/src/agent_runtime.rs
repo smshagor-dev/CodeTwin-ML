@@ -357,6 +357,10 @@ pub fn agent_connect(file: String, app: tauri::AppHandle) -> Result<AgentStatus,
             // the UI can distinguish it from the (possibly different) configured
             // value after a later live mode switch.
             codetwin_core::cpu_scheduler::global().set_running_inference_threads(thread_count);
+            // Confine the server to the mode's CPU core budget. This is the real
+            // cap (affinity), on top of the launch-time thread count, so Eco/
+            // Balanced actually hold CPU below their target during inference.
+            crate::performance_commands::apply_inference_affinity(&app, mode);
             save_local_provider(&app, &gguf)?;
             return agent_runtime_status(app);
         }

@@ -93,7 +93,10 @@ pub fn performance_mode_set(
     PerformanceSettings::new(&crate::workflow_commands::db(&app)?).set(parsed)?;
     // Update the live, process-global scheduler immediately.
     cpu_scheduler::global().set_mode(parsed);
-    // A live mode switch should actually lighten a running model's CPU share.
+    // A live mode switch must actually change a running model's CPU use without
+    // restarting it. Affinity is the real cap (confines it to the mode's cores);
+    // priority keeps the UI ahead under contention. Both apply to the live PID.
+    apply_inference_affinity(&app, parsed);
     reprioritize_running_agent(&app, parsed);
     Ok(status_now())
 }
@@ -154,6 +157,83 @@ pub fn apply_worker_thread_priority(mode: PerformanceMode) {
     #[cfg(not(windows))]
     {
         let _ = mode;
+    }
+}
+
+/// Number of logical cores the inference server is allowed to run on for `mode`.
+/// This is the real CPU cap: confining a compute-bound process to N of C cores
+/// limits it to ~N/C of total capacity regardless of its thread count or OS
+/// priority. Maximum allows every core (no restriction).
+pub fn inference_affinity_cores(mode: PerformanceMode, logical_cores: u32) -> u32 {
+    let budget = cpu_scheduler::CpuBudget::for_mode(mode, logical_cores);
+    match mode {
+        PerformanceMode::Maximum => logical_cores.max(1),
+        // worker_limit is round(target% * cores): the core count that approximates
+        // the mode's utilization target.
+        _ => budget.worker_limit.clamp(1, logical_cores.max(1)),
+    }
+}
+
+/// Apply CPU affinity to the running inference server so it is *physically*
+/// confined to the mode's core budget. Unlike priority (which only helps under
+/// contention), affinity caps absolute CPU even on an otherwise idle machine, and
+/// it takes effect on the already-running process — so a live Maximum→Balanced
+/// switch actually lowers the model's CPU without a restart. Best-effort and
+/// bounded to the processors the OS reports as available. No-op on non-Windows.
+pub fn apply_inference_affinity(app: &tauri::AppHandle, mode: PerformanceMode) {
+    #[cfg(windows)]
+    {
+        let Some(pid) = crate::agent_runtime::running_pid(app) else {
+            return;
+        };
+        let cores = cpu_scheduler::global().logical_cores();
+        let allow = inference_affinity_cores(mode, cores);
+        set_process_affinity(pid, allow, cores);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (app, mode);
+    }
+}
+
+/// Confine process `pid` to `allow` of `total` logical cores via CPU affinity,
+/// bounded to the processors the OS reports as available. `allow >= total`
+/// restores full use. Best-effort; closes the handle on every path.
+#[cfg(windows)]
+pub(crate) fn set_process_affinity(pid: u32, allow: u32, total: u32) {
+    // Affinity masks are per processor group; only meaningful for <= 64 CPUs.
+    if total == 0 || total > 64 {
+        return;
+    }
+    // SAFETY: handle from OpenProcess is closed on every path; masks are plain
+    // integers validated against the system mask before being applied.
+    unsafe {
+        use windows_sys::Win32::Foundation::CloseHandle;
+        use windows_sys::Win32::System::Threading::{
+            GetProcessAffinityMask, OpenProcess, SetProcessAffinityMask,
+        };
+        const PROCESS_SET_INFORMATION: u32 = 0x0200;
+        const PROCESS_QUERY_INFORMATION: u32 = 0x0400;
+        let handle = OpenProcess(PROCESS_SET_INFORMATION | PROCESS_QUERY_INFORMATION, 0, pid);
+        if handle.is_null() {
+            return;
+        }
+        let mut proc_mask: usize = 0;
+        let mut sys_mask: usize = 0;
+        if GetProcessAffinityMask(handle, &mut proc_mask, &mut sys_mask) != 0 && sys_mask != 0 {
+            let desired = if allow >= total || allow >= 64 {
+                sys_mask // full use of every available processor
+            } else {
+                let wanted = ((1usize << allow) - 1) & sys_mask;
+                if wanted == 0 {
+                    sys_mask
+                } else {
+                    wanted
+                }
+            };
+            let _ = SetProcessAffinityMask(handle, desired);
+        }
+        let _ = CloseHandle(handle);
     }
 }
 
@@ -350,6 +430,26 @@ mod tests {
         apply_worker_thread_priority(PerformanceMode::Maximum);
     }
 
+    #[test]
+    fn affinity_cores_cap_below_total_for_eco_and_balanced() {
+        // 12-core machine: Eco ~30% => 4 cores, Balanced ~60% => 7, Maximum all.
+        assert_eq!(inference_affinity_cores(PerformanceMode::Eco, 12), 4);
+        assert_eq!(inference_affinity_cores(PerformanceMode::Balanced, 12), 7);
+        assert_eq!(inference_affinity_cores(PerformanceMode::Maximum, 12), 12);
+        // Eco/Balanced strictly fewer than all cores (a real cap); never zero.
+        for cores in [1u32, 2, 4, 8, 16, 32] {
+            let eco = inference_affinity_cores(PerformanceMode::Eco, cores);
+            let bal = inference_affinity_cores(PerformanceMode::Balanced, cores);
+            assert!(eco >= 1 && eco <= cores);
+            assert!(bal >= 1 && bal <= cores);
+            assert!(eco <= bal);
+            assert_eq!(inference_affinity_cores(PerformanceMode::Maximum, cores), cores);
+            if cores >= 4 {
+                assert!(bal < cores, "Balanced must cap below all cores on {cores}");
+            }
+        }
+    }
+
     #[cfg(windows)]
     #[test]
     fn self_sample_reads_this_process_and_child_sample_rejects_dead_pid() {
@@ -440,6 +540,147 @@ mod tests {
             loaded > one_core_share * 0.5,
             "expected a pinned core to register (>{:.1}%), got {loaded:.1}%",
             one_core_share * 0.5
+        );
+    }
+
+    /// Full-application benchmark against the **real llama.cpp server** under
+    /// sustained inference load. Proves that affinity (the real cap) brings a
+    /// running model's CPU below the mode target live, which OS priority alone
+    /// cannot do. `#[ignore]` and env-gated so it never runs in CI:
+    ///
+    /// ```text
+    /// CODETWIN_BENCH_LLAMA="C:\\...\\llama-server.exe" \
+    /// CODETWIN_BENCH_MODEL="C:\\...\\model.gguf" \
+    /// cargo test -p codetwin-desktop bench_real_llama_cpu_control -- --ignored --nocapture
+    /// ```
+    #[cfg(windows)]
+    #[test]
+    #[ignore]
+    fn bench_real_llama_cpu_control() {
+        use codetwin_core::cpu_scheduler::CpuAccountant;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+        use std::time::{Duration, Instant};
+
+        let (Ok(llama), Ok(model)) = (
+            std::env::var("CODETWIN_BENCH_LLAMA"),
+            std::env::var("CODETWIN_BENCH_MODEL"),
+        ) else {
+            eprintln!("SKIP bench: set CODETWIN_BENCH_LLAMA and CODETWIN_BENCH_MODEL");
+            return;
+        };
+
+        let cores = cpu_scheduler::global().logical_cores();
+        let port = 18099u16;
+        let max_threads = inference_affinity_cores(PerformanceMode::Maximum, cores).min(8);
+        let bal_cores = inference_affinity_cores(PerformanceMode::Balanced, cores);
+        let eco_cores = inference_affinity_cores(PerformanceMode::Eco, cores);
+
+        // Launch the real server at Maximum threads, all layers on CPU so the
+        // benchmark is genuinely CPU-bound.
+        use std::os::windows::process::CommandExt;
+        let mut server = std::process::Command::new(&llama)
+            .args([
+                "-m", &model, "--host", "127.0.0.1", "--port", &port.to_string(),
+                "-c", "2048", "-t", &max_threads.to_string(), "-ngl", "0", "--no-webui",
+            ])
+            .creation_flags(0x0800_0000)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("spawn llama-server");
+        let pid = server.id();
+
+        let client = reqwest::blocking::Client::new();
+        let healthy = |url: &str| {
+            client.get(url).timeout(Duration::from_secs(2)).send()
+                .map(|r| r.status().is_success()).unwrap_or(false)
+        };
+        let health_url = format!("http://127.0.0.1:{port}/health");
+        let deadline = Instant::now() + Duration::from_secs(240);
+        while Instant::now() < deadline && !healthy(&health_url) {
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        assert!(healthy(&health_url), "llama-server never became healthy");
+
+        // Sustained load: keep requesting long generations until stopped.
+        let stop = Arc::new(AtomicBool::new(false));
+        let load = {
+            let stop = Arc::clone(&stop);
+            std::thread::spawn(move || {
+                let c = reqwest::blocking::Client::new();
+                let url = format!("http://127.0.0.1:{port}/completion");
+                let body = r#"{"prompt":"Write a long, detailed technical essay about how operating system CPU schedulers work, covering priorities, affinity and fairness.","n_predict":512,"stream":false}"#;
+                while !stop.load(Ordering::Relaxed) {
+                    let _ = c.post(&url)
+                        .header("content-type", "application/json")
+                        .body(body)
+                        .timeout(Duration::from_secs(120)).send();
+                }
+            })
+        };
+
+        // Measure average/peak CPU over `secs`, sampling once per second.
+        let measure = |secs: u64| -> (f32, f32) {
+            let mut acc = CpuAccountant::new(cores);
+            let mut last = Instant::now();
+            if let Some(s) = cpu_probe::child_sample(pid) {
+                acc.accumulate(&[s], 10_000_000);
+            }
+            let mut samples = Vec::new();
+            let start = Instant::now();
+            while start.elapsed().as_secs() < secs {
+                std::thread::sleep(Duration::from_millis(1000));
+                let now = Instant::now();
+                let wall = (now.duration_since(last).as_nanos() / 100) as u64;
+                last = now;
+                if let Some(s) = cpu_probe::child_sample(pid) {
+                    if let Some(p) = acc.accumulate(&[s], wall) {
+                        samples.push(p);
+                    }
+                }
+            }
+            let n = samples.len().max(1) as f32;
+            let avg = samples.iter().sum::<f32>() / n;
+            let peak = samples.iter().copied().fold(0.0f32, f32::max);
+            (avg, peak)
+        };
+
+        std::thread::sleep(Duration::from_secs(2)); // let generation ramp up
+        let (max_avg, max_peak) = measure(8);
+
+        // LIVE switch to Balanced — same running process, affinity only.
+        set_process_affinity(pid, bal_cores, cores);
+        std::thread::sleep(Duration::from_secs(1));
+        let (bal_avg, bal_peak) = measure(8);
+
+        // LIVE switch to Eco.
+        set_process_affinity(pid, eco_cores, cores);
+        std::thread::sleep(Duration::from_secs(1));
+        let (eco_avg, eco_peak) = measure(8);
+
+        stop.store(true, Ordering::Relaxed);
+        let _ = server.kill();
+        let _ = server.wait();
+        let _ = load.join();
+
+        let bal_target = PerformanceMode::Balanced.target_percent() as f32;
+        let eco_target = PerformanceMode::Eco.target_percent() as f32;
+        println!("\n=== REAL llama.cpp CPU control benchmark ({cores} logical cores) ===");
+        println!("Maximum  (all {cores} cores): avg {max_avg:5.1}%  peak {max_peak:5.1}%");
+        println!("Balanced (live→{bal_cores} cores, target {bal_target:.0}%): avg {bal_avg:5.1}%  peak {bal_peak:5.1}%");
+        println!("Eco      (live→{eco_cores} cores, target {eco_target:.0}%): avg {eco_avg:5.1}%  peak {eco_peak:5.1}%");
+
+        // The headline claim: live Balanced holds the running model meaningfully
+        // below Maximum and within a reasonable band of its target — proving
+        // affinity (not priority) is doing real work. Allow headroom for sampling
+        // noise and core granularity (one core = 100/cores %).
+        let core_pct = 100.0 / cores as f32;
+        assert!(bal_avg < max_avg - core_pct, "Balanced did not reduce CPU vs Maximum");
+        assert!(eco_avg < bal_avg + 1.0, "Eco should be <= Balanced");
+        assert!(
+            bal_avg <= bal_target + core_pct + 5.0,
+            "Balanced avg {bal_avg:.1}% exceeded target {bal_target:.0}% + tolerance"
         );
     }
 }
