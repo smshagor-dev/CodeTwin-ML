@@ -2150,7 +2150,9 @@ html[data-theme="system"] .ws-security-fix-warning {
 .ws-scan-scanning { color: #4aa3ff; }
 .ws-scan-completed { color: #35c48a; }
 .ws-scan-failed { color: #ff6b6b; }
-.ws-scan-log { max-height: 280px; overflow: auto; border: 1px solid var(--ws-line, #2a3340); border-radius: 6px; padding: 6px; font-size: 12px; margin-top: 8px; }
+.ws-scan-log { max-height: 320px; overflow: auto; border: 1px solid #1c2430; border-radius: 8px; padding: 10px 12px; font-size: 12px; line-height: 1.5; margin-top: 8px; background: #0c0f14; color: #cfd6e4; font-family: ui-monospace, Menlo, Consolas, monospace; scroll-behavior: smooth; }
+.ws-scan-log .ws-scan-phase { color: #7f8ba0; }
+.ws-scan-log .mono { color: #9ab7ff; }
 .ws-scan-line { display: flex; gap: 8px; align-items: baseline; padding: 1px 0; white-space: nowrap; }
 .ws-scan-phase { color: var(--ws-muted, #8a97a6); min-width: 120px; }
 .ws-scan-lang { color: #7aa2f7; }

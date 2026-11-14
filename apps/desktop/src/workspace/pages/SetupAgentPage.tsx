@@ -32,7 +32,7 @@ type CatalogModel = {
 };
 
 // OpenMind AI–branded offline models. Everything is a local GGUF run via the
-// on-device runtime (AirLLM first, llama.cpp fallback) — no online API.
+// on-device llama.cpp runtime — no online API.
 const CATALOG: CatalogModel[] = [
   { id: "om-1_5b", brand: "OpenMind AI Lite", name: "OpenMind AI 1.5B", kind: "Coder", params: "1.5B", quant: "Q4_K_M", minVramGb: 2, sizeGb: 1.1, repo: "Qwen/Qwen2.5-Coder-1.5B-Instruct-GGUF", file: "qwen2.5-coder-1.5b-instruct-q4_k_m.gguf", note: "Fast, low-VRAM coding assistant." },
   { id: "om-3b", brand: "OpenMind AI Lite", name: "OpenMind AI 3B", kind: "Coder", params: "3B", quant: "Q4_K_M", minVramGb: 4, sizeGb: 2.0, repo: "Qwen/Qwen2.5-Coder-3B-Instruct-GGUF", file: "qwen2.5-coder-3b-instruct-q4_k_m.gguf", note: "Balanced small coder." },
@@ -43,7 +43,7 @@ const CATALOG: CatalogModel[] = [
   { id: "om-8b", brand: "OpenMind AI Core", name: "OpenMind AI 8B", kind: "Instruct", params: "8B", quant: "Q4_K_M", minVramGb: 7, sizeGb: 4.9, repo: "bartowski/Llama-3.1-Nemotron-Nano-8B-v1-GGUF", file: "Llama-3.1-Nemotron-Nano-8B-v1-Q4_K_M.gguf", note: "General instruct model." },
   { id: "om-14b", brand: "OpenMind AI Pro", name: "OpenMind AI 14B", kind: "Coder", params: "14B", quant: "Q4_K_M", minVramGb: 10, sizeGb: 9.0, repo: "Qwen/Qwen2.5-Coder-14B-Instruct-GGUF", file: "qwen2.5-coder-14b-instruct-q4_k_m.gguf", note: "High-accuracy coder." },
   { id: "om-14b-r", brand: "OpenMind AI Pro", name: "OpenMind AI 14B R", kind: "Reasoning", params: "14B", quant: "Q4_K_M", minVramGb: 10, sizeGb: 9.0, repo: "bartowski/DeepSeek-R1-Distill-Qwen-14B-GGUF", file: "DeepSeek-R1-Distill-Qwen-14B-Q4_K_M.gguf", note: "Deeper reasoning." },
-  { id: "om-32b", brand: "OpenMind AI Pro", name: "OpenMind AI 32B", kind: "Coder", params: "32B", quant: "Q4_K_M", minVramGb: 20, sizeGb: 20.0, repo: "Qwen/Qwen2.5-Coder-32B-Instruct-GGUF", file: "qwen2.5-coder-32b-instruct-q4_k_m.gguf", note: "Top local coder; AirLLM runs it on low VRAM." },
+  { id: "om-32b", brand: "OpenMind AI Pro", name: "OpenMind AI 32B", kind: "Coder", params: "32B", quant: "Q4_K_M", minVramGb: 20, sizeGb: 20.0, repo: "Qwen/Qwen2.5-Coder-32B-Instruct-GGUF", file: "qwen2.5-coder-32b-instruct-q4_k_m.gguf", note: "Top local coder; needs ample RAM/VRAM." },
 ];
 
 // Cybersecurity knowledge datasets the on-device agent can draw on. Each is a
@@ -80,7 +80,7 @@ type Fit = { label: string; tone: "ok" | "warn" | "info" | "bad" };
 function fitFor(vramGb: number, ramGb: number, m: CatalogModel): Fit {
   if (vramGb >= m.minVramGb) return { label: "Runs on your GPU", tone: "ok" };
   if (vramGb >= m.minVramGb * 0.75) return { label: "Tight on VRAM", tone: "warn" };
-  if (ramGb >= m.minVramGb + 4) return { label: "CPU / AirLLM", tone: "info" };
+  if (ramGb >= m.minVramGb + 4) return { label: "Runs on CPU", tone: "info" };
   return { label: "Needs more memory", tone: "bad" };
 }
 
@@ -229,8 +229,7 @@ export function SetupAgentPage() {
         </Panel>
         <Panel title="Runtime">
           <div className="sa-runtime">
-            <div className="sa-rt-row"><span className="sa-chip sa-ok">1</span><strong>AirLLM</strong><span>primary — layer-by-layer, runs large models on limited VRAM</span></div>
-            <div className="sa-rt-row"><span className="sa-chip sa-info">2</span><strong>llama.cpp</strong><span>fallback — GGUF inference</span></div>
+            <div className="sa-rt-row"><span className="sa-chip sa-ok">●</span><strong>llama.cpp</strong><span>on-device GGUF inference — CPU and GPU</span></div>
             <div className="sa-offline"><Icon name="security" size={15}/><span><strong>Offline</strong> — models run on this PC; no online API connection.</span></div>
           </div>
         </Panel>
@@ -281,8 +280,8 @@ export function SetupAgentPage() {
 
       <p className="ws-form-help">
         Models download from Hugging Face into this app's local models folder and then run offline.
-        Fit badges compare each model to your detected VRAM/RAM; “CPU / AirLLM” models still run via
-        AirLLM’s layer-by-layer execution when VRAM is short.
+        Fit badges compare each model to your detected VRAM/RAM; “Runs on CPU” models execute on the
+        CPU via llama.cpp when VRAM is short.
       </p>
 
       <div className="sa-datasets-head">
@@ -475,7 +474,7 @@ function AgentConsole({ downloaded, nameFor }: { downloaded: string[]; nameFor: 
       <div className="ac-status">
         <div><dt>Runtime</dt><dd>{status?.runtime_present ? "llama.cpp ready" : "will download on first connect (~25 MB)"}</dd></div>
         <div><dt>Endpoint</dt><dd className="mono">{connected ? `127.0.0.1:${status?.port}` : "—"}</dd></div>
-        <div><dt>Model</dt><dd className="mono">{status?.model ? status.model.split(/[\\/]/).pop() : "—"}</dd></div>
+        <div><dt>Model</dt><dd>{status?.model ? nameFor(status.model.split(/[\\/]/).pop() ?? "") : "—"}</dd></div>
       </div>
 
       <div className="ac-row">

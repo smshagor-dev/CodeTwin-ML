@@ -27,6 +27,10 @@ export function ScanProgressPanel({ projectId }: { projectId: string }) {
   const [error, setError] = useState<string | null>(null);
   const cursor = useRef(0);
   const mounted = useRef(false);
+  // Terminal-style log: keep the newest line pinned to the bottom, but stop
+  // auto-following once the operator scrolls up to read earlier output.
+  const logRef = useRef<HTMLDivElement | null>(null);
+  const follow = useRef(true);
   useEffect(() => {
     mounted.current = true;
     return () => {
@@ -42,7 +46,15 @@ export function ScanProgressPanel({ projectId }: { projectId: string }) {
     setSnapshot(emptyScanSnapshot());
     activeRun.current = null;
     cursor.current = 0;
+    follow.current = true;
   }, [projectId]);
+
+  // Keep the log pinned to the newest line as events stream in (terminal style),
+  // unless the operator has scrolled up.
+  useEffect(() => {
+    const el = logRef.current;
+    if (el && follow.current) el.scrollTop = el.scrollHeight;
+  }, [events]);
 
   // Discover the newest run, then poll its events incrementally until terminal.
   useEffect(() => {
@@ -135,7 +147,16 @@ export function ScanProgressPanel({ projectId }: { projectId: string }) {
         <div><dt>Enumeration errors</dt><dd>{snap.enumerationErrors}</dd></div>
       </dl>
 
-      <div className="ws-scan-log" role="log" aria-live="polite">
+      <div
+        className="ws-scan-log"
+        role="log"
+        aria-live="polite"
+        ref={logRef}
+        onScroll={(e) => {
+          const el = e.currentTarget;
+          follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+        }}
+      >
         {tail.map((event) => (
           <div key={event.seq} className={`ws-scan-line ws-scan-${event.phase}`}>
             <span className="ws-scan-phase">{phaseLabel(event.phase)}</span>

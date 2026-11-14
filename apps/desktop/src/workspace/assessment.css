@@ -420,3 +420,34 @@
   .aw .aw-scope-heading, .aw .aw-scope-search { width: 100%; }
   .aw .aw-scope-search input { flex: 1 1 auto; }
 }
+
+/* Clickable review stat cards (drill into findings). */
+.aw-stat.aw-stat-click { cursor: pointer; text-align: left; font: inherit; color: inherit; transition: transform .1s, box-shadow .12s, border-color .12s; }
+.aw-stat.aw-stat-click:hover { transform: translateY(-1px); box-shadow: 0 2px 10px rgba(0,0,0,.14); border-color: rgba(127,127,127,.5); }
+.aw-stat.aw-stat-click:focus-visible { outline: 2px solid #22b8cf; outline-offset: 2px; }
+.aw-stat.aw-stat-click small { opacity: .85; }
+
+/* Terminal finding line: clickable, jumps to annotated source. */
+.aw .aw-line-finding .aw-line-main { cursor: pointer; }
+.aw .aw-line-finding:hover .aw-line-main { background: rgba(127,127,127,.08); }
+.aw .aw-line-view { margin-left: auto; font-size: 11px; color: #22b8cf; white-space: nowrap; opacity: 0; transition: opacity .1s; }
+.aw .aw-line-finding:hover .aw-line-view, .aw .aw-line-finding .aw-line-main:focus-visible .aw-line-view { opacity: 1; }
+
+/* Findings drill-down modal (portal-safe: explicit colors, no .aw vars). */
+.aw-issues { display: flex; flex-direction: column; gap: 8px; max-height: 60vh; overflow: auto; }
+.aw-issue { display: flex; gap: 10px; align-items: flex-start; text-align: left; width: 100%; padding: 10px 12px; border: 1px solid rgba(127,127,127,.25); border-left-width: 3px; border-radius: 8px; background: rgba(127,127,127,.04); color: inherit; font: inherit; cursor: pointer; transition: background .12s, border-color .12s; }
+.aw-issue:hover { background: rgba(127,127,127,.1); }
+.aw-issue:focus-visible { outline: 2px solid #22b8cf; outline-offset: 2px; }
+.aw-issue.aw-sev-critical { border-left-color: #ef5350; }
+.aw-issue.aw-sev-high { border-left-color: #fb8c3c; }
+.aw-issue.aw-sev-medium { border-left-color: #eab308; }
+.aw-issue.aw-sev-low { border-left-color: #5b9cf6; }
+.aw-issue-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.aw-issue-main strong { font-size: 13px; }
+.aw-issue-main small { font-size: 11.5px; opacity: .72; }
+.aw-issue-fix { opacity: .62 !important; }
+.aw-issue .aw-badge { flex: none; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; text-transform: capitalize; }
+.aw-issue .aw-badge-sev-critical { color: #fff; background: #ef5350; }
+.aw-issue .aw-badge-sev-high { color: #1c0f05; background: #fb8c3c; }
+.aw-issue .aw-badge-sev-medium { color: #1c1603; background: #eab308; }
+.aw-issue .aw-badge-sev-low { color: #fff; background: #5b9cf6; }
