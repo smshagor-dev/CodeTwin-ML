@@ -390,10 +390,19 @@ impl<'a> ScanQueue<'a> {
             [id],
         ).map_err(sql_error)?;
         let run_result = (|| {
+            // Backoff is pressure-driven and bounded; this never cancels the
+            // worker, it only yields CPU time slices between chunks when the
+            // process is measured to be over the configured CPU target. The run
+            // loop itself re-checks the run status (and any cancellation) at the
+            // top of `run_one`, so coverage and cancellation are unaffected.
+            let no_cancel = std::sync::atomic::AtomicBool::new(false);
             loop {
                 if !self.run_one(id)? {
                     break;
                 }
+                // Cede CPU cooperatively under measured load (no-op in Maximum
+                // or when under target), keeping the UI responsive mid-scan.
+                crate::cpu_scheduler::global().cooperative_backoff(&no_cancel);
             }
             self.finalize(id)
         })();

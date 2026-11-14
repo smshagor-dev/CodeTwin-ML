@@ -217,3 +217,36 @@ describe("workspace API workflows", () => {
     expect(invokeMock.mock.calls.map((call) => call[0])).not.toContain("run_security_analysis");
   });
 });
+
+describe("adaptive CPU performance API", () => {
+  beforeEach(() => {
+    invokeMock.mockReset();
+  });
+
+  const sampleStatus = {
+    mode: "balanced",
+    mode_label: "Balanced",
+    target_percent: 60,
+    logical_cores: 8,
+    worker_limit: 5,
+    inference_threads: 5,
+    inference_threads_running: 5,
+    process_cpu_percent: 42.5,
+    throttling: false,
+    cpu_monitoring_supported: true,
+  };
+
+  it("reads live scheduler status", async () => {
+    invokeMock.mockResolvedValueOnce(sampleStatus);
+    const status = await workspaceApi.performanceStatus();
+    expect(status).toEqual(sampleStatus);
+    expect(invokeMock).toHaveBeenCalledWith("performance_status");
+  });
+
+  it("switches mode and forwards the chosen mode id", async () => {
+    invokeMock.mockResolvedValueOnce({ ...sampleStatus, mode: "eco", mode_label: "Eco", target_percent: 30 });
+    const status = await workspaceApi.performanceModeSet("eco");
+    expect(status.mode).toBe("eco");
+    expect(invokeMock).toHaveBeenCalledWith("performance_mode_set", { mode: "eco" });
+  });
+});

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 
 import { Icon } from "../Icon";
+import { PerformanceControls } from "../PerformanceControls";
 import type { AppPreferences } from "../types";
 import { PageHeader, Panel } from "../ui";
 import { useWorkspace } from "../WorkspaceContext";
@@ -47,6 +48,19 @@ export function SettingsPage() {
           <div className="ws-form-stack">
             <label className="ws-check-field"><input type="checkbox" checked={draft.auto_discover_tests_on_import} onChange={(event) => patch({ auto_discover_tests_on_import: event.target.checked })}/><span><strong>Discover tests and configs</strong><small>Does not execute repository tests.</small></span></label>
           </div>
+        </div>
+      </Panel>
+      <Panel title="Performance & CPU usage" className="ws-preferences-panel">
+        <div className="ws-preference-row ws-preference-row-stacked">
+          <div>
+            <h3>Scanning CPU mode</h3>
+            <p>
+              Controls how much CPU on-device scanning (AI review, indexing and deep scans)
+              may use. Balanced is recommended. Switching takes effect immediately — no
+              restart, no loss of scan coverage.
+            </p>
+          </div>
+          <PerformanceControls variant="full" />
         </div>
       </Panel>
     </div>

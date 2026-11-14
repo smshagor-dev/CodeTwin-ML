@@ -4,6 +4,7 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { workspaceApi } from "../api";
 import { AnnotatedFileViewer, type FileFinding } from "../AnnotatedFileViewer";
 import { Icon, type IconName } from "../Icon";
+import { PerformanceControls } from "../PerformanceControls";
 import { navigate } from "../routes";
 import { GUIDED_AUTHORIZATION_STATEMENT } from "../security/guidedSecurityModel";
 import type { GuidedSecuritySessionRecord, WebsiteRecord } from "../types";
@@ -688,6 +689,7 @@ export function AssessmentWorkspace() {
             <button type="button" className="aw-btn" onClick={() => setWebsiteComposerOpen(true)}>+ Add website</button>
             <button type="button" className="aw-btn" disabled={!webSessionId} onClick={() => { if (webSessionId) void refreshWeb(webSessionId); }}>Refresh</button>
           </>}
+          <PerformanceControls variant="compact" />
           <button type="button" className="aw-btn aw-icon" aria-pressed={panelOpen} aria-label={panelOpen ? "Hide context panel" : "Show context panel"} title={panelOpen ? "Hide context panel" : "Show context panel"} onClick={() => { setPanelOpen(!panelOpen); writePref(PANEL_KEY, !panelOpen); }}>{panelOpen ? "⇥" : "⇤"}</button>
         </div>
       </header>

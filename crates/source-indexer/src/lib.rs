@@ -653,7 +653,7 @@ pub fn index_project_to_sink(
         let entry = entry.map_err(|e| IndexError::Traversal(e.to_string()))?;
         if entry.file_type().is_file() {
             total = total.saturating_add(1);
-            if total % 256 == 0 {
+            if total.is_multiple_of(256) {
                 progress(IndexProgress {
                     phase: "discovering".into(), files_discovered: total,
                     files_processed: 0, files_total: None,
@@ -725,7 +725,7 @@ pub fn index_project_to_sink(
         };
         sink(indexed).map_err(IndexError::Staging)?;
         processed += 1;
-        if processed % STREAM_PROGRESS_EVERY == 0 || processed == total {
+        if processed.is_multiple_of(STREAM_PROGRESS_EVERY) || processed == total {
             progress(IndexProgress {
                 phase: "indexing".into(), files_discovered: total,
                 files_processed: processed, files_total: Some(total),

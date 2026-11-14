@@ -1,6 +1,23 @@
 import { invoke } from "@tauri-apps/api/core";
 import { open, save } from "@tauri-apps/plugin-dialog";
 
+/** Adaptive CPU performance mode. */
+export type PerformanceMode = "eco" | "balanced" | "maximum";
+
+/** Live state of the adaptive CPU scheduler, mirrored from the backend. */
+export interface PerformanceStatus {
+  mode: PerformanceMode;
+  mode_label: string;
+  target_percent: number;
+  logical_cores: number;
+  worker_limit: number;
+  inference_threads: number;
+  inference_threads_running: number;
+  process_cpu_percent: number;
+  throttling: boolean;
+  cpu_monitoring_supported: boolean;
+}
+
 import type {
   AppPreferences,
   GuidedActivityRecord,
@@ -573,6 +590,16 @@ export const workspaceApi = {
   },
   agentChat(projectId: string, messages: { role: "user" | "assistant"; content: string }[]) {
     return invoke<string>("agent_chat", { projectId, messages });
+  },
+  // Adaptive CPU scheduler: live state and mode switching.
+  performanceStatus() {
+    return invoke<PerformanceStatus>("performance_status");
+  },
+  performanceModeGet() {
+    return invoke<PerformanceStatus>("performance_mode_get");
+  },
+  performanceModeSet(mode: PerformanceMode) {
+    return invoke<PerformanceStatus>("performance_mode_set", { mode });
   },
   flaggedFiles(projectId: string) {
     return invoke<{ relative_path: string; findings: number; top_severity: string }[]>(

@@ -2158,3 +2158,44 @@ html[data-theme="system"] .ws-security-fix-warning {
 .ws-scan-line.ws-scan-file_skipped .ws-scan-phase,
 .ws-scan-line.ws-scan-enumeration_error .ws-scan-phase,
 .ws-scan-line.ws-scan-run_failed .ws-scan-phase { color: #ff6b6b; }
+
+/* ---------------------------------------- Adaptive CPU performance controls */
+.ws-perf { display: grid; gap: 14px; width: 100%; }
+.ws-perf-loading { color: var(--ws-muted); font-size: 12px; }
+.ws-preference-row-stacked { display: grid; grid-template-columns: 1fr; gap: 12px; }
+.ws-perf-modes { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.ws-perf-mode {
+  display: grid; gap: 3px; text-align: left; padding: 10px 12px; cursor: pointer;
+  border: 1px solid var(--ws-border); border-radius: 10px; background: var(--ws-surface-soft);
+  color: var(--ws-text); transition: border-color .12s, background .12s;
+}
+.ws-perf-mode:hover:not(:disabled) { border-color: var(--ws-border-strong); }
+.ws-perf-mode.active { border-color: var(--ws-primary); box-shadow: inset 0 0 0 1px var(--ws-primary); }
+.ws-perf-mode strong { font-size: 13px; }
+.ws-perf-mode small { color: var(--ws-muted); font-size: 11px; line-height: 1.35; }
+.ws-perf-mode:disabled { opacity: .6; cursor: default; }
+
+.ws-perf-meter { display: grid; gap: 6px; }
+.ws-perf-meter-head { display: flex; justify-content: space-between; font-size: 12px; font-weight: 650; }
+.ws-perf-meter-value { font-variant-numeric: tabular-nums; }
+.ws-perf-bar { position: relative; height: 10px; border-radius: 999px; background: var(--ws-surface-soft); border: 1px solid var(--ws-border); overflow: hidden; }
+.ws-perf-bar-fill { height: 100%; background: var(--ws-primary); border-radius: 999px; transition: width .4s ease; }
+.ws-perf-bar-fill[data-throttling="true"] { background: var(--ws-warning); }
+.ws-perf-bar-target { position: absolute; top: -2px; width: 2px; height: 14px; background: var(--ws-text); opacity: .55; }
+.ws-perf-meter-foot { color: var(--ws-faint); font-size: 11px; }
+
+.ws-perf-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 10px; margin: 0; }
+.ws-perf-stats > div { display: grid; gap: 2px; }
+.ws-perf-stats dt { color: var(--ws-muted); font-size: 11px; }
+.ws-perf-stats dd { margin: 0; font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.ws-perf-stats dd[data-throttling="true"] { color: var(--ws-warning); }
+.ws-perf-note { color: var(--ws-faint); font-size: 11px; line-height: 1.45; }
+.ws-perf-error { color: var(--ws-danger); font-size: 12px; margin: 0; }
+
+/* Compact chip for the scan toolbar. */
+.ws-perf-chip { display: inline-flex; align-items: center; gap: 6px; padding: 3px 6px; border: 1px solid var(--ws-border); border-radius: 999px; background: var(--ws-surface-soft); font-size: 12px; }
+.ws-perf-chip-dot { width: 8px; height: 8px; border-radius: 999px; background: var(--ws-success); }
+.ws-perf-chip-dot[data-throttling="true"] { background: var(--ws-warning); }
+.ws-perf-chip-cpu { color: var(--ws-muted); font-variant-numeric: tabular-nums; }
+.ws-perf-chip-select { border: none; background: transparent; color: var(--ws-text); font-size: 12px; font-weight: 600; padding: 0 2px; cursor: pointer; }
+.ws-perf-chip-throttle { color: var(--ws-warning); font-size: 11px; }

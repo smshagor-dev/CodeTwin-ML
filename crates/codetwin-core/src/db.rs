@@ -161,10 +161,11 @@ const DOWN_MIGRATIONS: &[(i64, &str)] = &[
     (81, include_str!("../migrations/0081_deep_scan_quality_stage.down.sql")),
     (82, include_str!("../migrations/0082_web_scan_coverage.down.sql")),
     (83, include_str!("../migrations/0083_web_discovery_queue.down.sql")),
+    (84, include_str!("../migrations/0084_performance_settings.down.sql")),
 ];
 
 /// Highest schema version this build applies.
-pub const LATEST_SCHEMA_VERSION: i64 = 83;
+pub const LATEST_SCHEMA_VERSION: i64 = 84;
 /// Pre-migration backups retained next to the database file.
 const MIGRATION_BACKUPS_KEPT: usize = 3;
 
@@ -460,6 +461,7 @@ impl Database {
         self.apply_migration(81, include_str!("../migrations/0081_deep_scan_quality_stage.sql"))?;
         self.apply_migration(82, include_str!("../migrations/0082_web_scan_coverage.sql"))?;
         self.apply_migration(83, include_str!("../migrations/0083_web_discovery_queue.sql"))?;
+        self.apply_migration(84, include_str!("../migrations/0084_performance_settings.sql"))?;
         Ok(())
     }
 
