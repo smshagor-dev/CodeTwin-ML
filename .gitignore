@@ -4,6 +4,9 @@ node_modules/
 dist/
 build/
 target/
+release/
+apps/desktop/.build-log.txt
+apps/desktop/.installer-build.log
 .venv/
 venv/
 __pycache__/

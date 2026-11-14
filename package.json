@@ -15,7 +15,10 @@
     "tauri:dev": "npm --workspace @codetwin/desktop run tauri:dev",
     "tauri:build": "npm --workspace @codetwin/desktop run tauri:build",
     "build:go-sidecar": "node scripts/build-go-sidecar.mjs",
-    "build:browser-sidecar": "node scripts/build-browser-sidecar.mjs"
+    "build:browser-sidecar": "node scripts/build-browser-sidecar.mjs",
+    "release:build": "npm run tauri -- build --bundles nsis",
+    "release:collect": "node scripts/release.mjs",
+    "release": "node scripts/release.mjs --build"
   },
   "engines": {
     "node": ">=22"
