@@ -27,6 +27,7 @@ mod security_campaign_commands;
 mod security_fix_commands;
 mod semantic_memory_commands;
 mod malware_commands;
+mod scan_authorization_commands;
 mod soc_commands;
 mod supply_chain_commands;
 mod web_policy_commands;
@@ -2264,6 +2265,10 @@ fn main() {
             malware_commands::analyze_malware_sample,
             malware_commands::list_malware_analyses,
             malware_commands::get_malware_analysis,
+            scan_authorization_commands::create_scan_authorization,
+            scan_authorization_commands::verify_scan_authorization,
+            scan_authorization_commands::list_scan_authorizations,
+            scan_authorization_commands::is_host_authorized,
             soc_commands::soc_overview,
             soc_commands::soc_capabilities,
             soc_commands::soc_enroll_local,
