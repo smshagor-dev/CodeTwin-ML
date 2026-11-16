@@ -13,7 +13,7 @@
 -- (route/method/path compatibility), never proof that a call reached a server at
 -- runtime or that a vulnerability exists.
 
-CREATE TABLE service_boundary_edges (
+CREATE TABLE IF NOT EXISTS service_boundary_edges (
     id                   TEXT PRIMARY KEY,
     project_id           TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
     run_id               TEXT NOT NULL REFERENCES analysis_runs(id) ON DELETE CASCADE,
@@ -51,16 +51,16 @@ CREATE TABLE service_boundary_edges (
     UNIQUE (project_id, run_id, source_relative_path, source_symbol, category, source_start_line)
 );
 
-CREATE INDEX idx_service_boundary_edges_run
+CREATE INDEX IF NOT EXISTS idx_service_boundary_edges_run
     ON service_boundary_edges (project_id, run_id);
-CREATE INDEX idx_service_boundary_edges_target
+CREATE INDEX IF NOT EXISTS idx_service_boundary_edges_target
     ON service_boundary_edges (project_id, run_id, target_relative_path);
 
 -- Explicit per-category execution record for the service-boundary analyzers, so
 -- an outcome is never silently assumed completed. Mirrors ffi_analysis_runs but
 -- keyed per (run, category) because REST / gRPC / IPC can each run and fail
 -- independently of one another.
-CREATE TABLE service_analysis_runs (
+CREATE TABLE IF NOT EXISTS service_analysis_runs (
     run_id           TEXT NOT NULL REFERENCES analysis_runs(id) ON DELETE CASCADE,
     project_id       TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
     category         TEXT NOT NULL CHECK (category IN ('rest','grpc','ipc')),
@@ -76,5 +76,5 @@ CREATE TABLE service_analysis_runs (
     PRIMARY KEY (run_id, category)
 );
 
-CREATE INDEX idx_service_analysis_runs_project
+CREATE INDEX IF NOT EXISTS idx_service_analysis_runs_project
     ON service_analysis_runs (project_id, created_at DESC);

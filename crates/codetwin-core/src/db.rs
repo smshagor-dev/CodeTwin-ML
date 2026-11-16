@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use rusqlite::Connection;
 use thiserror::Error;
@@ -164,10 +164,11 @@ const DOWN_MIGRATIONS: &[(i64, &str)] = &[
     (84, include_str!("../migrations/0084_performance_settings.down.sql")),
     (85, include_str!("../migrations/0085_assessment_unbounded_scope.down.sql")),
     (86, include_str!("../migrations/0086_project_excluded_dirs.down.sql")),
+    (87, include_str!("../migrations/0087_malware_analyses.down.sql")),
 ];
 
 /// Highest schema version this build applies.
-pub const LATEST_SCHEMA_VERSION: i64 = 86;
+pub const LATEST_SCHEMA_VERSION: i64 = 87;
 /// Pre-migration backups retained next to the database file.
 const MIGRATION_BACKUPS_KEPT: usize = 3;
 
@@ -207,6 +208,59 @@ impl Database {
         }
         database.migrate()?;
         Ok(database)
+    }
+
+    /// Open the primary application database, self-healing a corrupt or
+    /// divergent-lineage file that cannot be migrated to the current schema.
+    ///
+    /// A normal [`open`](Self::open) is attempted first. If it fails *and* a
+    /// non-empty file already exists at `path`, the file (plus its WAL/SHM
+    /// sidecars) is renamed aside to `<name>.incompatible-lineage-<stamp>` and
+    /// a fresh database is created in its place, so startup never aborts on a
+    /// frankensteined lineage (e.g. one recording an old schema version while
+    /// already holding newer tables). The quarantine path is returned when a
+    /// reset occurred, so the caller can surface it. A fresh/empty path that
+    /// fails to open is a genuine error and is propagated unchanged.
+    pub fn open_or_quarantine(
+        path: impl AsRef<Path>,
+    ) -> Result<(Self, Option<PathBuf>), DatabaseError> {
+        let path = path.as_ref();
+        match Self::open(path) {
+            Ok(database) => Ok((database, None)),
+            Err(first_error) => {
+                let existed = path.metadata().is_ok_and(|m| m.len() > 0);
+                if !existed {
+                    // Nothing to quarantine: a brand-new database that cannot
+                    // be created is a real, non-recoverable failure.
+                    return Err(first_error);
+                }
+                let quarantine = Self::quarantine_incompatible(path)?;
+                // The failing `open` has been dropped, releasing its handle, so
+                // the path is now absent and a fresh schema is created cleanly.
+                let database = Self::open(path)?;
+                Ok((database, Some(quarantine)))
+            }
+        }
+    }
+
+    /// Rename an unmigratable database file aside, along with its WAL/SHM
+    /// sidecars, so a fresh one can take its place. Returns the new path of the
+    /// quarantined main file.
+    fn quarantine_incompatible(path: &Path) -> Result<PathBuf, DatabaseError> {
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or_else(|| DatabaseError::Backup("database path has no file name".into()))?;
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let quarantine = path.with_file_name(format!("{name}.incompatible-lineage-{stamp}"));
+        std::fs::rename(path, &quarantine).map_err(|e| DatabaseError::Backup(e.to_string()))?;
+        // Discard WAL/SHM sidecars so they cannot attach to the fresh database.
+        for suffix in ["-wal", "-shm"] {
+            let _ = std::fs::remove_file(path.with_file_name(format!("{name}{suffix}")));
+        }
+        Ok(quarantine)
     }
 
     /// Current applied schema version, or `None` for an empty/non-CodeTwin file.
@@ -466,6 +520,7 @@ impl Database {
         self.apply_migration(84, include_str!("../migrations/0084_performance_settings.sql"))?;
         self.apply_migration(85, include_str!("../migrations/0085_assessment_unbounded_scope.sql"))?;
         self.apply_migration(86, include_str!("../migrations/0086_project_excluded_dirs.sql"))?;
+        self.apply_migration(87, include_str!("../migrations/0087_malware_analyses.sql"))?;
         Ok(())
     }
 
@@ -595,6 +650,87 @@ mod tests {
             )
             .unwrap();
         assert!(has_57, "version 57 is recorded again after the self-heal");
+    }
+
+    #[test]
+    fn reapplies_newer_versions_whose_tables_exist_but_records_were_lost() {
+        // The exact state that crashed installs: a build left tables from
+        // migrations 73-77 (ffi_analysis_runs, service_boundary_edges,
+        // security_flows, authz_findings) present while the recorded schema
+        // version fell back, so those versions re-run. Their CREATEs must be
+        // idempotent (CREATE ... IF NOT EXISTS) and re-apply as no-ops rather
+        // than crash on "table already exists".
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("codetwin.sqlite3");
+        {
+            let db = Database::open(&path).expect("open + migrate");
+            db.connection()
+                .execute(
+                    "DELETE FROM schema_migrations WHERE version IN (73, 74, 76, 77)",
+                    [],
+                )
+                .unwrap();
+        }
+        let db = Database::open(&path).expect("reopen self-heals on existing newer tables");
+        assert_eq!(db.schema_version().unwrap(), Some(LATEST_SCHEMA_VERSION));
+        for version in [73, 74, 76, 77] {
+            let present: bool = db
+                .connection()
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = ?1)",
+                    [version],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert!(present, "version {version} re-recorded after the self-heal");
+        }
+    }
+
+    #[test]
+    fn unmigratable_database_is_quarantined_and_replaced_with_a_fresh_one() {
+        // A genuinely divergent lineage that cannot be patched table-by-table
+        // (missing a v64-era table that a later rebuild migration depends on)
+        // must not take the whole app down: the broken file is renamed aside
+        // and a fresh database takes its place.
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("codetwin.sqlite3");
+        {
+            let db = Database::open(&path).expect("open + migrate");
+            db.connection()
+                .execute_batch("PRAGMA foreign_keys=OFF; DROP TABLE source_index_stream_files;")
+                .unwrap();
+            db.connection()
+                .execute("DELETE FROM schema_migrations WHERE version >= 78", [])
+                .unwrap();
+        }
+        // A plain open fails on the broken lineage...
+        assert!(
+            Database::open(&path).is_err(),
+            "divergent DB cannot be migrated"
+        );
+        // ...but the resilient open quarantines it and starts fresh.
+        let (db, quarantined) = Database::open_or_quarantine(&path).expect("self-heals");
+        assert_eq!(db.schema_version().unwrap(), Some(LATEST_SCHEMA_VERSION));
+        let quarantined = quarantined.expect("a reset occurred");
+        assert!(quarantined.exists(), "the broken file is preserved aside");
+        assert!(
+            quarantined
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .contains(".incompatible-lineage-"),
+            "quarantine name marks the incompatible lineage"
+        );
+        // The replacement carries the full, current schema.
+        let rebuilt: bool = db
+            .connection()
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='source_index_stream_files')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(rebuilt, "the fresh database has the complete schema");
     }
 
     #[test]

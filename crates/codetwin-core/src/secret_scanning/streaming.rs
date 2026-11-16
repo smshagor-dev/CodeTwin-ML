@@ -227,22 +227,20 @@ pub(super) fn scan_streamed(
             }
             // Every new/changed redacted evidence receipt is persisted
             // immediately in the one atomic run transaction.
-            match record_observation(
+            // Already-seen or invalid findings return None; never double-count.
+            if let Some(new) = record_observation(
                 &tx, project_id, run_id, &relative_path, &text, &finding,
             )? {
-                Some(new) => {
-                    observations = observations.saturating_add(1);
-                    if finding.in_test_path {
-                        observations_in_test_paths =
-                            observations_in_test_paths.saturating_add(1);
-                    }
-                    if new {
-                        findings_opened = findings_opened.saturating_add(1);
-                    } else {
-                        findings_refreshed = findings_refreshed.saturating_add(1);
-                    }
+                observations = observations.saturating_add(1);
+                if finding.in_test_path {
+                    observations_in_test_paths =
+                        observations_in_test_paths.saturating_add(1);
                 }
-                None => {} // Already seen or invalid; never double-count.
+                if new {
+                    findings_opened = findings_opened.saturating_add(1);
+                } else {
+                    findings_refreshed = findings_refreshed.saturating_add(1);
+                }
             }
         }
     }

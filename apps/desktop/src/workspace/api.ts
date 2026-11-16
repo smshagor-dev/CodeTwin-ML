@@ -594,8 +594,8 @@ export const workspaceApi = {
       { projectId, relativePath },
     );
   },
-  agentChat(projectId: string, messages: { role: "user" | "assistant"; content: string }[]) {
-    return invoke<string>("agent_chat", { projectId, messages });
+  agentChat(projectId: string, messages: { role: "user" | "assistant"; content: string }[], context?: string) {
+    return invoke<string>("agent_chat", { projectId, messages, context: context ?? null });
   },
   // Adaptive CPU scheduler: live state and mode switching.
   performanceStatus() {

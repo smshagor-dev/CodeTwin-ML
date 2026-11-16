@@ -8,7 +8,7 @@
 -- excluded changed/unreadable files is `partial`, and a project with no
 -- FFI-relevant files is `unavailable`.
 
-CREATE TABLE ffi_analysis_runs (
+CREATE TABLE IF NOT EXISTS ffi_analysis_runs (
     run_id           TEXT PRIMARY KEY REFERENCES analysis_runs(id) ON DELETE CASCADE,
     project_id       TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
     state            TEXT NOT NULL
@@ -22,5 +22,5 @@ CREATE TABLE ffi_analysis_runs (
     created_at       TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
-CREATE INDEX idx_ffi_analysis_runs_project
+CREATE INDEX IF NOT EXISTS idx_ffi_analysis_runs_project
     ON ffi_analysis_runs (project_id, created_at DESC);

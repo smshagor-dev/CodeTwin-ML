@@ -26,6 +26,7 @@ mod runtime_commands;
 mod security_campaign_commands;
 mod security_fix_commands;
 mod semantic_memory_commands;
+mod malware_commands;
 mod soc_commands;
 mod supply_chain_commands;
 mod web_policy_commands;
@@ -1773,7 +1774,18 @@ fn main() {
             let app_data_dir = app.path().codetwin_data_dir()?;
             std::fs::create_dir_all(&app_data_dir)?;
             let database_path = app_data_dir.join("codetwin.sqlite3");
-            let database = Database::open(&database_path)?;
+            // Self-heal instead of crashing when an existing database cannot be
+            // migrated to the current schema (e.g. a divergent lineage left by
+            // an earlier build). The unusable file is quarantined and a fresh
+            // one takes its place; a brand-new database that fails is a real
+            // error and still aborts startup.
+            let (database, quarantined) = Database::open_or_quarantine(&database_path)?;
+            if let Some(quarantined) = &quarantined {
+                eprintln!(
+                    "codetwin: existing database could not be migrated and was quarantined to {}; a fresh database was created.",
+                    quarantined.display()
+                );
+            }
             // Reconcile every durable database-backed store left mid-run by a
             // previous process in one audited place. `recover_all` is the single
             // authority for which stores are recovered at startup, so a newly
@@ -1836,6 +1848,10 @@ fn main() {
                 ml_running: Arc::new(AtomicBool::new(false)),
                 web_security_cancellations: Arc::new(Mutex::new(HashMap::new())),
             });
+            // Bring the on-device agent up automatically when a model is already
+            // downloaded, so it is connected and ready without a manual Connect.
+            // Runs on a background thread; a missing model or runtime is a no-op.
+            agent_runtime::auto_connect_on_startup(app.handle().clone());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -2245,6 +2261,9 @@ fn main() {
             intelligence_commands::embed_project_memory,
             intelligence_commands::compare_workflow_runs,
             intelligence_commands::diagnose_workflow_stall,
+            malware_commands::analyze_malware_sample,
+            malware_commands::list_malware_analyses,
+            malware_commands::get_malware_analysis,
             soc_commands::soc_overview,
             soc_commands::soc_capabilities,
             soc_commands::soc_enroll_local,

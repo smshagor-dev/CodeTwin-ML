@@ -756,8 +756,7 @@ fn promote(
                 params![project.id, removed_cursor, session.generation, to_i64(PROMOTION_PAGE_FILES)],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )?;
-            let collected = rows.collect::<Result<Vec<_>, _>>()?;
-            collected
+            rows.collect::<Result<Vec<_>, _>>()?
         };
         if removed.is_empty() { break; }
         for (id, path, _) in &removed {

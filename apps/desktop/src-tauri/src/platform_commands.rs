@@ -69,6 +69,16 @@ pub fn local_model_status(app: tauri::AppHandle) -> Result<LocalModelStatus, Str
     })
 }
 
+/// Path of the most recently enabled local model (`default_local`), if one is
+/// recorded. Used to auto-reconnect the on-device agent on startup so the
+/// operator does not have to click Connect. Returns `None` on any error or when
+/// no local model has been connected before.
+pub fn last_local_model_path(app: &tauri::AppHandle) -> Option<String> {
+    let database = db(app).ok()?;
+    let settings = CloudSettings::new(&database).provider(LOCAL_PROVIDER).ok()??;
+    settings.role_models.default_local
+}
+
 /// Loopback OpenAI-compatible endpoint (e.g. llama.cpp server, Ollama).
 #[tauri::command]
 pub fn save_local_model_settings(

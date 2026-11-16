@@ -55,7 +55,7 @@ html[data-theme="dark"] :is(.ws-app, .ws-advanced-shell) {
 .ws-user-menu summary { font-size: 11px; }
 /* Fill the whole content column; a left-aligned max-width cap here left an empty
    right-side gutter when the window was maximized / fullscreen on wide monitors. */
-.ws-content { width: 100%; padding: 30px 32px 40px; }
+.ws-content { width: 100%; padding: 30px 32px 40px; container-type: inline-size; container-name: wscontent; }
 .ws-eyebrow { font-size: 10px; letter-spacing: .08em; color: var(--ws-faint); font-weight: 600; margin-bottom: 7px; }
 .ws-page-header { align-items: start; margin-bottom: 24px; }
 .ws-page-header h1, .ws-welcome h1 { font-size: 25px; font-weight: 600; letter-spacing: -.04em; }
@@ -121,7 +121,7 @@ html[data-theme="dark"] :is(.ws-app, .ws-advanced-shell) {
 .ws-modal-head, .ws-modal-footer { flex: none; padding: 16px 20px; }
 .ws-modal-body { overflow-y: auto; min-height: 0; padding: 16px 20px; }
 .ws-field > span { font-size: 12px; font-weight: 500; }
-.ws-field input, .ws-field select, .ws-field textarea { border-radius: 5px; font-size: 12px; }
+.ws-field input:not([type="checkbox"]):not([type="radio"]), .ws-field select, .ws-field textarea { border-radius: 5px; font-size: 12px; }
 .ws-toast { border-radius: 7px; box-shadow: 0 4px 20px #0002; }
 .ws-advanced-shell { background: var(--ws-bg); color: var(--ws-text); }
 .ws-advanced-bar { background: var(--ws-surface); color: var(--ws-muted); border-bottom: 1px solid var(--ws-border); box-shadow: none; }
@@ -205,7 +205,9 @@ html[data-theme="dark"] :is(.ws-app, .ws-advanced-shell) { color-scheme: dark; }
 .ws-header-actions { flex-shrink: 0; }
 .ws-page-header p:not(.ws-eyebrow) { max-width: 680px; }
 .ws-panel > .ws-field { margin-top: 14px; margin-bottom: 14px; }
-.ws-field input, .ws-field select { min-height: 36px; padding: 7px 10px; }
+.ws-field input:not([type="checkbox"]):not([type="radio"]), .ws-field select { min-height: 36px; padding: 7px 10px; }
+.ws-field input[type="checkbox"], .ws-field input[type="radio"] { width: 15px; height: 15px; min-height: 0; flex: 0 0 auto; margin: 0 8px 0 0; padding: 0; accent-color: var(--ws-accent, #4f8cff); vertical-align: middle; cursor: pointer; }
+.ws-field > span { display: inline-flex; align-items: center; }
 .ws-app :is(.ws-form-help, .ws-safe-note p, .ws-limitation-banner p) { font-size: 12px; line-height: 1.6; }
 .ws-app :is(.ws-safe-note, .ws-status-note) { background: var(--ws-surface-soft); border-color: var(--ws-border); color: var(--ws-muted); }
 .ws-safe-note strong { color: var(--ws-text); font-weight: 500; }
@@ -431,3 +433,47 @@ html[data-theme="dark"] :is(.ws-app, .ws-advanced-shell) { --ws-success: #79d5ab
 .ws-tool-card > .ws-button { margin-top: 12px; }
 .ws-tool-run-panel { margin-top: 24px; }
 .ws-status-requires_setup, .ws-status-blocked { background: var(--ws-surface-soft); color: var(--ws-muted); }
+
+/* ------------------------------------------------------------------ *
+ * Content-width responsiveness (container queries).                   *
+ * The page content lives inside `.ws-content`, whose width is the      *
+ * window minus the sidebar. Viewport @media breakpoints cannot see     *
+ * that the ~250px sidebar steals space, so two-column rows and card    *
+ * grids stayed cramped at small windows. These container queries       *
+ * collapse them based on the REAL available content width, so every    *
+ * page reflows correctly whether the sidebar is expanded or collapsed. *
+ * Unsupported runtimes simply ignore these and fall back to @media.    *
+ * ------------------------------------------------------------------ */
+@container wscontent (max-width: 780px) {
+  /* Settings / preference label|control rows → single column. */
+  .ws-preference-row { grid-template-columns: minmax(0, 1fr); gap: 14px; padding: 18px 0; }
+  /* Two- and three-up card grids → single column. */
+  .ws-integration-grid,
+  .ws-settings-grid,
+  .ws-doc-grid,
+  .ws-guided-grid,
+  .ws-perf-modes { grid-template-columns: minmax(0, 1fr); }
+  /* Side-by-side working layouts → stacked. */
+  .ws-split-layout,
+  .ws-analysis-layout,
+  .ws-security-layout,
+  .ws-security-layout.ws-supply-layout { grid-template-columns: minmax(0, 1fr); }
+  /* Dense metric strips → two across instead of four. */
+  .ws-analysis-metrics,
+  .ws-overview-metrics,
+  .ws-summary-grid,
+  .ws-websec-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@container wscontent (max-width: 520px) {
+  /* Very narrow: everything goes single column. */
+  .ws-analysis-metrics,
+  .ws-overview-metrics,
+  .ws-summary-grid,
+  .ws-websec-summary,
+  .ws-webscan-limits,
+  .ws-webscan-check-grid,
+  .ws-guided-limits { grid-template-columns: minmax(0, 1fr); }
+  /* Header actions drop below the title and stretch full width. */
+  .ws-page-header { flex-wrap: wrap; }
+  .ws-header-actions { width: 100%; }
+}

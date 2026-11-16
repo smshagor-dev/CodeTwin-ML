@@ -1,6 +1,6 @@
 -- Observed URL coverage is independent of execution termination. This ledger does
 -- not claim undiscoverable routes have been audited, and is not a resume queue.
-CREATE TABLE web_security_scan_coverage (
+CREATE TABLE IF NOT EXISTS web_security_scan_coverage (
     scan_id TEXT PRIMARY KEY REFERENCES web_security_scans(id) ON DELETE CASCADE,
     execution_finished INTEGER NOT NULL CHECK(execution_finished IN (0, 1)),
     coverage_complete INTEGER NOT NULL CHECK(coverage_complete IN (0, 1)),

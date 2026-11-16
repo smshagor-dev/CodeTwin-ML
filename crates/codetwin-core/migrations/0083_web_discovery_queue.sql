@@ -1,6 +1,6 @@
 -- Distinct read-only, anonymous HTTP discovery workflow; regular security
 -- scans retain their existing execution path. No credentials are persisted.
-CREATE TABLE web_discovery_runs (
+CREATE TABLE IF NOT EXISTS web_discovery_runs (
     scan_id TEXT PRIMARY KEY REFERENCES web_security_scans(id) ON DELETE CASCADE,
     status TEXT NOT NULL CHECK(status IN ('running','paused','cancelled','completed')),
     queued_count INTEGER NOT NULL DEFAULT 0 CHECK(queued_count >= 0),
@@ -16,9 +16,9 @@ CREATE TABLE web_discovery_runs (
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
-CREATE INDEX idx_web_discovery_runs_status ON web_discovery_runs(status,updated_at);
+CREATE INDEX IF NOT EXISTS idx_web_discovery_runs_status ON web_discovery_runs(status,updated_at);
 
-CREATE TABLE web_discovery_items (
+CREATE TABLE IF NOT EXISTS web_discovery_items (
     id INTEGER PRIMARY KEY,
     scan_id TEXT NOT NULL REFERENCES web_discovery_runs(scan_id) ON DELETE CASCADE,
     url TEXT NOT NULL,
@@ -36,8 +36,8 @@ CREATE TABLE web_discovery_items (
     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     UNIQUE(scan_id,url)
 );
-CREATE INDEX idx_web_discovery_claim ON web_discovery_items(scan_id,status,depth,id);
-CREATE INDEX idx_web_discovery_lease ON web_discovery_items(scan_id,status,lease_until_ms);
+CREATE INDEX IF NOT EXISTS idx_web_discovery_claim ON web_discovery_items(scan_id,status,depth,id);
+CREATE INDEX IF NOT EXISTS idx_web_discovery_lease ON web_discovery_items(scan_id,status,lease_until_ms);
 
 CREATE TRIGGER trg_web_discovery_new AFTER INSERT ON web_discovery_items
 BEGIN

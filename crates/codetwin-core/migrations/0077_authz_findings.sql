@@ -13,7 +13,7 @@
 -- recorded as 'ambiguous'/'partial' and is NOT treated as enforcement. Rows are
 -- keyed to the index run (source snapshot) and immutable per run.
 
-CREATE TABLE authz_findings (
+CREATE TABLE IF NOT EXISTS authz_findings (
     id                    TEXT PRIMARY KEY,
     project_id            TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
     run_id                TEXT NOT NULL REFERENCES analysis_runs(id) ON DELETE CASCADE,
@@ -46,10 +46,10 @@ CREATE TABLE authz_findings (
     created_at            TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
-CREATE INDEX idx_authz_findings_run ON authz_findings (project_id, run_id);
-CREATE INDEX idx_authz_findings_class ON authz_findings (project_id, run_id, finding_class);
+CREATE INDEX IF NOT EXISTS idx_authz_findings_run ON authz_findings (project_id, run_id);
+CREATE INDEX IF NOT EXISTS idx_authz_findings_class ON authz_findings (project_id, run_id, finding_class);
 
-CREATE TABLE authz_analysis_runs (
+CREATE TABLE IF NOT EXISTS authz_analysis_runs (
     run_id              TEXT PRIMARY KEY REFERENCES analysis_runs(id) ON DELETE CASCADE,
     project_id          TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
     state               TEXT NOT NULL
@@ -63,4 +63,4 @@ CREATE TABLE authz_analysis_runs (
     created_at          TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
-CREATE INDEX idx_authz_analysis_runs_project ON authz_analysis_runs (project_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_authz_analysis_runs_project ON authz_analysis_runs (project_id, created_at DESC);

@@ -22,9 +22,12 @@
   --aw-info: #9b9fa8;
   --aw-radius: 8px;
   --aw-mono: "JetBrains Mono", ui-monospace, "Cascadia Code", "SF Mono", Menlo, Consolas, monospace;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  grid-template-rows: auto auto auto minmax(0, 1fr);
+  /* Flex column (was a fixed 4-row grid): optional rows like the summary bar or
+     the review section come and go, and with the grid the body fell into an
+     `auto` track and collapsed — so the chat panel was short. As a flex column
+     the body always takes the remaining height regardless of which rows exist. */
+  display: flex;
+  flex-direction: column;
   gap: 12px;
   height: calc(100vh - 112px);
   min-height: 520px;
@@ -77,6 +80,10 @@
 .aw .aw-select-field select { width: 100%; }
 .aw .aw-meta { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .aw .aw-run-controls { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+/* Separate the primary actions from the CPU/panel controls on the right with a
+   thin divider, without disturbing the perf chip's pill shape. */
+.aw .aw-run-controls .ws-perf-chip { margin-left: 10px; position: relative; }
+.aw .aw-run-controls .ws-perf-chip::before { content: ""; position: absolute; left: -10px; top: 50%; transform: translateY(-50%); width: 1px; height: 20px; background: var(--aw-border); }
 .aw .aw-state {
   display: inline-flex; align-items: center; gap: 6px; font-size: 11px; font-weight: 600; text-transform: uppercase;
   letter-spacing: .05em; padding: 3px 10px; border-radius: 999px; background: var(--aw-raised); border: 1px solid var(--aw-border); color: var(--aw-muted);
@@ -138,7 +145,7 @@
 @media (max-width: 640px) { .aw .aw-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 
 /* Body */
-.aw .aw-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; min-height: 0; }
+.aw .aw-body { flex: 1 1 auto; display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); gap: 12px; min-height: 0; }
 .aw.aw-with-panel .aw-body { grid-template-columns: minmax(0, 1fr) minmax(270px, 320px); }
 .aw .aw-stream-col { display: grid; grid-template-rows: auto minmax(0, 1fr); gap: 8px; min-height: 0; min-width: 0; position: relative; }
 .aw .aw-filters { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
@@ -288,6 +295,22 @@
 .aw-recent-open { flex: none; font-size: 13px; font-weight: 600; opacity: .7; }
 .aw-recent-item:hover .aw-recent-open { opacity: 1; color: var(--aw-accent, #4f7cff); }
 
+/* Import call-to-action card on the clean workspace landing */
+.aw-import-card { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; width: 100%; max-width: 560px;
+  margin: 0 auto; padding: 18px 18px; text-align: left;
+  border: 1px dashed var(--aw-border-strong, rgba(127,127,127,.4)); border-radius: 12px;
+  background: var(--aw-surface, rgba(127,127,127,.05)); }
+.aw-import-icon { flex: none; display: inline-flex; align-items: center; justify-content: center;
+  width: 44px; height: 44px; border-radius: 11px; color: var(--aw-accent, #4f7cff);
+  background: var(--aw-surface-hover, rgba(79,124,255,.1)); }
+.aw-import-text { flex: 1 1 200px; min-width: 0; display: grid; gap: 3px; }
+.aw-import-text strong { font-size: 14px; }
+.aw-import-text small { font-size: 12px; opacity: .6; line-height: 1.45; }
+.aw-import-card .aw-btn { flex: none; }
+@container wscontent (max-width: 480px) {
+  .aw-import-card .aw-btn { flex: 1 1 100%; justify-content: center; }
+}
+
 /* AI review stats bar (top of the workspace) */
 .aw-statsbar { margin: 0 0 12px; padding: 10px 12px; border: 1px solid var(--aw-border, rgba(127,127,127,.22)); border-radius: 10px; background: var(--aw-raised, rgba(127,127,127,.06)); }
 .aw-statsbar-head { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
@@ -298,14 +321,24 @@
 .aw-statsbar-tiles { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 8px; }
 @media (max-width: 1100px) { .aw-statsbar-tiles { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
 @media (max-width: 560px) { .aw-statsbar-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-.aw-stat { display: grid; gap: 1px; padding: 7px 9px; border-radius: 8px; background: rgba(127,127,127,.08); border: 1px solid transparent; }
-.aw-stat strong { font-size: 17px; font-variant-numeric: tabular-nums; line-height: 1.1; }
-.aw-stat small { font-size: 10.5px; opacity: .6; text-transform: uppercase; letter-spacing: .03em; }
-.aw-stat-crit { background: rgba(220,38,38,.12); border-color: rgba(220,38,38,.35); } .aw-stat-crit strong { color: #ef4444; }
-.aw-stat-high { background: rgba(249,115,22,.12); border-color: rgba(249,115,22,.32); } .aw-stat-high strong { color: #fb923c; }
-.aw-stat-med  { background: rgba(234,179,8,.12); border-color: rgba(234,179,8,.3); } .aw-stat-med strong { color: #eab308; }
-.aw-stat-low  { background: rgba(120,130,150,.12); } .aw-stat-low strong { color: #94a3b8; }
-.aw-stat-clean { background: rgba(52,199,89,.12); border-color: rgba(52,199,89,.32); } .aw-stat-clean strong { color: #34c759; }
+/* The findings SummaryBar also uses `.aw-stat`, but with a two-column icon-card
+   layout (`.aw .aw-stat`, specificity 0,2,0). Without re-scoping, these stats-bar
+   tiles inherit that grid and render tall with the number shoved left and long
+   labels ("PAGES SCANNED") wrapping. Scope every tile rule under
+   `.aw .aw-statsbar-tiles` (0,3,0+) so the tiles keep their own compact,
+   number-over-label layout and equal, snug height. */
+.aw .aw-statsbar-tiles .aw-stat {
+  display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto;
+  align-content: center; justify-items: start; gap: 3px; padding: 10px 12px; min-height: 0;
+  border-radius: 8px; background: rgba(127,127,127,.08); border: 1px solid rgba(127,127,127,.14);
+}
+.aw .aw-statsbar-tiles .aw-stat strong { font-size: 19px; font-weight: 650; font-variant-numeric: tabular-nums; line-height: 1.1; }
+.aw .aw-statsbar-tiles .aw-stat small { font-size: 10px; opacity: .62; text-transform: uppercase; letter-spacing: .04em; line-height: 1.2; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+.aw .aw-statsbar-tiles .aw-stat-crit { background: rgba(239,83,80,.12); border-color: rgba(239,83,80,.3); } .aw .aw-statsbar-tiles .aw-stat-crit strong { color: #ef5350; }
+.aw .aw-statsbar-tiles .aw-stat-high { background: rgba(251,140,60,.12); border-color: rgba(251,140,60,.28); } .aw .aw-statsbar-tiles .aw-stat-high strong { color: #fb8c3c; }
+.aw .aw-statsbar-tiles .aw-stat-med  { background: rgba(234,179,8,.12); border-color: rgba(234,179,8,.26); } .aw .aw-statsbar-tiles .aw-stat-med strong { color: #eab308; }
+.aw .aw-statsbar-tiles .aw-stat-low  { background: rgba(91,156,246,.1); border-color: rgba(91,156,246,.22); } .aw .aw-statsbar-tiles .aw-stat-low strong { color: #5b9cf6; }
+.aw .aw-statsbar-tiles .aw-stat-clean { background: rgba(52,194,122,.12); border-color: rgba(52,194,122,.28); } .aw .aw-statsbar-tiles .aw-stat-clean strong { color: #34c27a; }
 
 /* Right-side project chat */
 .aw-right-col { display: flex; flex-direction: column; gap: 12px; min-height: 0; max-height: 100%; overflow: hidden; }
@@ -322,14 +355,82 @@
 .aw-chat-input { display: flex; gap: 8px; padding: 9px; border-top: 1px solid var(--aw-border, rgba(127,127,127,.18)); align-items: flex-end; }
 .aw-chat-input textarea { flex: 1; resize: none; font: inherit; font-size: 13px; padding: 7px 9px; border-radius: 8px; border: 1px solid var(--aw-border, rgba(127,127,127,.3)); background: var(--aw-surface, rgba(127,127,127,.06)); color: inherit; }
 .aw-chat-input textarea:disabled { opacity: .5; }
+/* Animated "thinking" indicator: a cycling status word + three pulsing dots. */
+.aw-chat-thinking { display: inline-flex; align-items: center; gap: 8px; opacity: .85; }
+.aw-chat-think-label { font-size: 12.5px; color: var(--aw-muted); }
+.aw-chat-think-dots { display: inline-flex; gap: 3px; }
+.aw-chat-think-dots i { width: 5px; height: 5px; border-radius: 50%; background: var(--aw-accent, #22b8cf); display: inline-block; animation: aw-think 1s ease-in-out infinite; }
+.aw-chat-think-dots i:nth-child(2) { animation-delay: .16s; }
+.aw-chat-think-dots i:nth-child(3) { animation-delay: .32s; }
+@keyframes aw-think { 0%, 80%, 100% { opacity: .25; transform: translateY(0); } 40% { opacity: 1; transform: translateY(-3px); } }
+/* Typewriter reveal: a blinking caret trails the text while it types out. */
+.aw-chat-typed { white-space: pre-wrap; overflow-wrap: anywhere; }
+.aw-chat-caret { display: inline-block; width: 2px; height: 1em; margin-left: 1px; vertical-align: text-bottom; background: currentColor; opacity: .7; animation: aw-caret 1s step-end infinite; }
+@keyframes aw-caret { 50% { opacity: 0; } }
+/* Lightweight Markdown rendering inside assistant replies. */
+.aw-md { display: flex; flex-direction: column; gap: 6px; }
+.aw-md-h { margin: 2px 0 0; font-size: 13px; font-weight: 700; }
+.aw-md-p { margin: 0; }
+.aw-md-ul { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 3px; }
+.aw-md code { font-family: var(--aw-mono); font-size: 12px; padding: 1px 5px; border-radius: 5px; background: rgba(127,127,127,.22); overflow-wrap: anywhere; }
+@media (prefers-reduced-motion: reduce) {
+  .aw-chat-think-dots i, .aw-chat-caret { animation: none; }
+}
 
 /* Line-by-line AI review (below the terminal) */
-.aw-review-files { margin-top: 12px; }
-.aw-review-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 10px; }
-.aw-review-label { font-size: 12px; font-weight: 600; opacity: .7; margin-right: 4px; }
-.aw-chip { font-size: 12px; padding: 4px 10px; border-radius: 999px; border: 1px solid var(--aw-border, rgba(127,127,127,.3)); background: var(--aw-surface, rgba(127,127,127,.06)); color: inherit; cursor: pointer; }
+/* When the line-by-line review is shown, the terminal and the review become two
+   SEPARATE, independently-scrolling panes stacked vertically — never collapsing
+   into each other. The terminal keeps a sensible height and is user-resizable
+   (drag its bottom edge to make it smaller); the review takes the rest and
+   scrolls on its own. */
+/* When a scan produces review results, the workspace GROWS downward and the page
+   scrolls — so the terminal keeps its full height instead of being squeezed, and
+   the tabs + annotated viewer appear as separate sections below it. */
+.aw:has(> .aw-review-viewer) { height: auto; min-height: calc(100vh - 112px); }
+.aw:has(> .aw-review-viewer) .aw-body {
+  flex: 0 0 auto;
+  height: 58vh;
+  min-height: 320px;
+  resize: vertical;
+  overflow: hidden;
+}
+/* The reviewed-files tabs are their own compact section (label + the horizontal
+   scrolling chip strip). The annotated source viewer is a TOTALLY SEPARATE
+   section below it: its own card with a generous height whose code scrolls
+   internally. The .aw column gap keeps a clear break between the two. */
+.aw-review-tabs { flex: 0 0 auto; display: flex; flex-direction: column; }
+.aw-review-tabs > .aw-review-head, .aw-review-tabs > .aw-review-chips-v { flex: 0 0 auto; }
+.aw-review-viewer {
+  flex: 0 0 auto;
+  height: 56vh;
+  min-height: 360px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.aw-review-viewer > .ws-panel { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+.aw-review-viewer > .ws-panel > .ws-panel-head { flex: 0 0 auto; }
+.aw-review-viewer .afv-meta { flex: 0 0 auto; }
+.aw-review-viewer .afv-code { flex: 1 1 auto; min-height: 0; max-height: none; }
+.aw-review-viewer > .aw-review-empty { flex: 1 1 auto; }
+/* Virtualized chip grid: only the chips in view are mounted (see ReviewChips).
+   The container is a bounded, responsive scroll viewport; the inner element is
+   sized to the full virtual height and chips are absolutely positioned. */
+.aw-review-head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; }
+.aw-review-label { font-size: 12px; font-weight: 600; opacity: .7; flex: 0 0 auto; }
+.aw-review-sub { font-size: 11px; opacity: .45; }
+.aw-review-chips-v { position: relative; overflow-x: auto; overflow-y: hidden; white-space: nowrap; height: 42px; scrollbar-width: thin; overscroll-behavior: contain x; }
+.aw-review-chips-inner { position: relative; height: 28px; }
+.aw-review-chips-v .aw-chip { max-width: none; height: 28px; box-sizing: border-box; display: inline-flex; align-items: center; justify-content: flex-start; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.aw-chip { font-size: 12px; padding: 4px 11px; border-radius: 999px; border: 1px solid var(--aw-border, rgba(127,127,127,.3)); background: var(--aw-surface, rgba(127,127,127,.06)); color: inherit; cursor: pointer; flex: 0 1 auto; min-width: 0; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; transition: border-color .12s, background .12s; }
 .aw-chip:hover { border-color: var(--aw-accent, #4f7cff); }
 .aw-chip.on { background: var(--aw-accent, #4f7cff); color: #fff; border-color: transparent; }
+/* Empty state shown until a file chip is picked — fills the pane instead of
+   leaving a bare strip with a stray scrollbar. */
+.aw-review-empty { display: flex; align-items: center; justify-content: center; gap: 10px; min-height: 148px; padding: 24px; color: var(--aw-faint); font-size: 12.5px; text-align: center; border: 1px dashed var(--aw-border); border-radius: 8px; background: rgba(127,127,127,.03); }
+.aw-review-empty svg { opacity: .55; flex: none; }
+/* Visible grip cueing that the terminal pane is drag-resizable. */
+.aw:has(> .aw-review-viewer) .aw-body::after { content: ""; position: absolute; right: 7px; bottom: 5px; width: 20px; height: 4px; border-radius: 3px; background: var(--aw-border-strong); opacity: .7; pointer-events: none; z-index: 3; }
 
 /* Responsive */
 @media (max-width: 1280px) {
@@ -435,8 +536,12 @@
 
 /* Findings drill-down modal (portal-safe: explicit colors, no .aw vars). */
 .aw-issues { display: flex; flex-direction: column; gap: 8px; max-height: 60vh; overflow: auto; }
-.aw-issue { display: flex; gap: 10px; align-items: flex-start; text-align: left; width: 100%; padding: 10px 12px; border: 1px solid rgba(127,127,127,.25); border-left-width: 3px; border-radius: 8px; background: rgba(127,127,127,.04); color: inherit; font: inherit; cursor: pointer; transition: background .12s, border-color .12s; }
-.aw-issue:hover { background: rgba(127,127,127,.1); }
+/* `.ws-app button` (workspace.css) resets padding/border/background on every
+   button inside the app shell; its specificity beats a bare `.aw-issue`, which
+   stripped these rows of their card styling and collapsed them. Prefix with
+   `.ws-app` so the findings rows keep their padding, severity bar and spacing. */
+.ws-app .aw-issue, .aw-issue { display: flex; flex: 0 0 auto; gap: 10px; align-items: flex-start; text-align: left; width: 100%; min-height: 0; padding: 10px 12px; border: 1px solid rgba(127,127,127,.25); border-left-width: 3px; border-radius: 8px; background: rgba(127,127,127,.04); color: inherit; font: inherit; font-weight: 400; cursor: pointer; transition: background .12s, border-color .12s; }
+.ws-app .aw-issue:hover, .aw-issue:hover { background: rgba(127,127,127,.1); }
 .aw-issue:focus-visible { outline: 2px solid #22b8cf; outline-offset: 2px; }
 .aw-issue.aw-sev-critical { border-left-color: #ef5350; }
 .aw-issue.aw-sev-high { border-left-color: #fb8c3c; }

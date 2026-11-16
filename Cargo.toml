@@ -10,6 +10,7 @@ members = [
   "crates/endpoint-agent",
   "crates/endpoint-security",
   "crates/lsp-enrichment",
+  "crates/malware-analysis",
   "crates/model-gateway",
   "crates/project-discovery",
   "crates/qa-analyzer",

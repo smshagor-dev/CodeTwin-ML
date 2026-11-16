@@ -1,5 +1,5 @@
 import { listen } from "@tauri-apps/api/event";
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { workspaceApi } from "../api";
 import { AnnotatedFileViewer, type FileFinding } from "../AnnotatedFileViewer";
@@ -158,6 +158,64 @@ function ReviewStatsBar({ stats, running, onSelect }: { stats: ReviewStats; runn
 
 type ReviewSeverityFilter = "all" | "critical" | "high" | "medium" | "low";
 
+/** Single-row, horizontally-scrolling (left↔right) chip strip for the line-by-line
+ *  review. A review can cover hundreds of files, so it's virtualized: only the
+ *  chips in (or near) the horizontal viewport are mounted. Uniform cell width keeps
+ *  positions predictable; the container width is measured via ResizeObserver so the
+ *  visible window stays correct on resize. */
+function ReviewChips({ findings, selected, onSelect }: {
+  findings: Record<string, FileFinding[]>; selected: string | null; onSelect: (path: string) => void;
+}) {
+  const items = useMemo(() => Object.entries(findings), [findings]);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const [viewW, setViewW] = useState(0);
+  const [scrollLeft, setScrollLeft] = useState(0);
+
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const measure = () => setViewW(el.clientWidth);
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  const GAP = 8, CELL_W = 158, STEP = CELL_W + GAP, CELL_H = 28;
+  const totalW = Math.max(0, items.length * STEP - GAP);
+  const first = Math.max(0, Math.floor(scrollLeft / STEP) - 3);
+  const last = Math.min(items.length, first + Math.ceil((viewW || 640) / STEP) + 6);
+
+  const vis: ReactNode[] = [];
+  for (let i = first; i < last; i++) {
+    const [path, fs] = items[i];
+    vis.push(
+      <button
+        key={path}
+        type="button"
+        className={"aw-chip" + (selected === path ? " on" : "")}
+        style={{ position: "absolute", left: i * STEP, top: 0, width: CELL_W, height: CELL_H }}
+        title={`${path} — ${fs.length} finding${fs.length === 1 ? "" : "s"}`}
+        onClick={() => onSelect(path)}
+      >
+        {path.split("/").pop()} · {fs.length}
+      </button>,
+    );
+  }
+
+  return (
+    <div
+      className="aw-review-chips-v"
+      ref={scrollRef}
+      onScroll={(e) => setScrollLeft(e.currentTarget.scrollLeft)}
+      role="listbox"
+      aria-label="Reviewed files"
+    >
+      <div className="aw-review-chips-inner" style={{ width: totalW, height: CELL_H }}>{vis}</div>
+    </div>
+  );
+}
+
 /** Flattened issue row used by the findings detail modal. */
 type ReviewIssue = FileFinding & { path: string };
 
@@ -191,13 +249,127 @@ function ReviewFindingsModal({ open, onClose, severity, findings, onOpenFile }: 
   );
 }
 
-/** Right-side chat with the on-device model, grounded on the active project. */
-function ProjectChatPanel({ projectId, projectName }: { projectId: string; projectName: string }) {
+/** Cycles short status words while the model is working, with animated dots,
+ *  so the wait reads as active reasoning rather than a frozen panel. */
+const THINKING_PHASES = ["Understanding", "Thinking", "Planning", "Analyzing", "Writing"];
+function ChatThinking() {
+  const [i, setI] = useState(0);
+  useEffect(() => {
+    const t = window.setInterval(() => setI((p) => (p + 1) % THINKING_PHASES.length), 1500);
+    return () => window.clearInterval(t);
+  }, []);
+  return (
+    <div className="aw-chat-msg aw-chat-assistant aw-chat-thinking" aria-live="polite">
+      <span className="aw-chat-think-label">{THINKING_PHASES[i]}</span>
+      <span className="aw-chat-think-dots" aria-hidden="true"><i/><i/><i/></span>
+    </div>
+  );
+}
+
+/** Inline **bold** and `code` for a single line of model output. */
+function inlineRich(s: string): ReactNode {
+  const parts: ReactNode[] = [];
+  const re = /(\*\*([^*]+)\*\*|`([^`]+)`)/g;
+  let last = 0, k = 0, m: RegExpExecArray | null;
+  while ((m = re.exec(s))) {
+    if (m.index > last) parts.push(s.slice(last, m.index));
+    if (m[2] != null) parts.push(<strong key={k++}>{m[2]}</strong>);
+    else parts.push(<code key={k++}>{m[3]}</code>);
+    last = m.index + m[0].length;
+  }
+  if (last < s.length) parts.push(s.slice(last));
+  return parts;
+}
+
+/** Minimal, dependency-free Markdown → React for assistant replies: headings,
+ *  bullet lists, inline code and bold. Enough to make model output readable;
+ *  anything unknown falls back to plain paragraphs. */
+function renderRich(text: string): ReactNode {
+  const out: ReactNode[] = [];
+  let list: string[] = [];
+  const flush = () => {
+    if (list.length) {
+      const items = list;
+      out.push(<ul key={"ul" + out.length} className="aw-md-ul">{items.map((li, k) => <li key={k}>{inlineRich(li)}</li>)}</ul>);
+      list = [];
+    }
+  };
+  text.split(/\r?\n/).forEach((raw, idx) => {
+    const line = raw.replace(/\s+$/, "");
+    const h = /^(#{1,4})\s+(.*)$/.exec(line);
+    const bullet = /^\s*[-*]\s+(.*)$/.exec(line);
+    if (h) { flush(); out.push(<p key={idx} className="aw-md-h">{inlineRich(h[2])}</p>); }
+    else if (bullet) { list.push(bullet[1]); }
+    else if (line.trim() === "") { flush(); }
+    else { flush(); out.push(<p key={idx} className="aw-md-p">{inlineRich(line)}</p>); }
+  });
+  flush();
+  return out;
+}
+
+/** Reveals an assistant reply with a smooth typewriter effect, then settles into
+ *  formatted Markdown. Honors reduced-motion by showing the full text at once. */
+function TypedReply({ text, onTick }: { text: string; onTick: () => void }) {
+  const reduce = useRef(typeof window !== "undefined" && !!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches).current;
+  const [n, setN] = useState(reduce ? text.length : 0);
+  useEffect(() => {
+    if (reduce) { setN(text.length); return; }
+    setN(0);
+    let raf = 0, shown = 0, last = performance.now();
+    const step = (now: number) => {
+      const dt = now - last; last = now;
+      shown = Math.min(text.length, shown + Math.max(1, Math.round(dt / 6)));
+      setN(shown); onTick();
+      if (shown < text.length) raf = requestAnimationFrame(step);
+    };
+    raf = requestAnimationFrame(step);
+    return () => cancelAnimationFrame(raf);
+  }, [text, reduce, onTick]);
+  return n >= text.length
+    ? <div className="aw-md">{renderRich(text)}</div>
+    : <span className="aw-chat-typed">{text.slice(0, n)}<span className="aw-chat-caret" aria-hidden="true"/></span>;
+}
+
+/** Condense the current on-device scan / AI-review results into a compact,
+ *  bounded summary the chat model can read, so it can answer "what is the scan
+ *  result?" from real findings instead of asking for more context. */
+function buildScanContext(stats: ReviewStats | null, findings: Record<string, FileFinding[]>): string | undefined {
+  const all = Object.entries(findings).flatMap(([path, list]) => list.map((f) => ({ ...f, path })));
+  if (!stats && all.length === 0) return undefined;
+  const lines: string[] = [];
+  if (stats) {
+    lines.push(`Files reviewed: ${stats.reviewed}/${stats.total} · Lines scanned: ${stats.lines.toLocaleString()}`);
+    lines.push(`Issues: ${stats.issues} total — Critical ${stats.critical}, High ${stats.high}, Medium ${stats.medium}, Low ${stats.low} · Clean files: ${stats.clean}`);
+  } else {
+    lines.push(`Issues found: ${all.length}`);
+  }
+  if (all.length === 0) { lines.push("No issues were found in the reviewed files."); return lines.join("\n"); }
+  const order: Record<string, number> = { critical: 0, high: 1, medium: 2, low: 3, info: 4 };
+  all.sort((a, b) => (order[a.severity.toLowerCase()] ?? 9) - (order[b.severity.toLowerCase()] ?? 9) || a.path.localeCompare(b.path) || a.line_start - b.line_start);
+  lines.push("", "Findings:");
+  for (const f of all.slice(0, 60)) {
+    const desc = (f.description || "").replace(/\s+/g, " ").slice(0, 200);
+    lines.push(`- [${f.severity}] ${f.title} — ${f.path}:${f.line_start}${f.category ? ` (${f.category})` : ""}${desc ? `: ${desc}` : ""}`);
+  }
+  if (all.length > 60) lines.push(`…and ${all.length - 60} more findings.`);
+  return lines.join("\n");
+}
+
+/** Right-side chat with the on-device model, grounded on the active project and
+ *  its latest scan / AI-review findings. */
+function ProjectChatPanel({ projectId, projectName, reviewStats, reviewFindings }: {
+  projectId: string; projectName: string;
+  reviewStats: ReviewStats | null; reviewFindings: Record<string, FileFinding[]>;
+}) {
   const [connected, setConnected] = useState(false);
   const [messages, setMessages] = useState<{ role: "user" | "assistant"; content: string }[]>([]);
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
+  // Index of the one assistant message that should play the typewriter reveal
+  // (only the freshest reply animates; earlier ones render settled).
+  const [animateIdx, setAnimateIdx] = useState<number | null>(null);
   const endRef = useRef<HTMLDivElement | null>(null);
+  const scrollEnd = useCallback(() => endRef.current?.scrollIntoView({ block: "end" }), []);
   useEffect(() => {
     let cancelled = false;
     const poll = () => void workspaceApi.agentRuntimeStatus().then((s) => { if (!cancelled) setConnected(s.connected); }).catch(() => {});
@@ -205,8 +377,8 @@ function ProjectChatPanel({ projectId, projectName }: { projectId: string; proje
     const t = window.setInterval(poll, 5000);
     return () => { cancelled = true; window.clearInterval(t); };
   }, []);
-  useEffect(() => { setMessages([]); }, [projectId]);
-  useEffect(() => { endRef.current?.scrollIntoView({ block: "end" }); }, [messages, busy]);
+  useEffect(() => { setMessages([]); setAnimateIdx(null); }, [projectId]);
+  useEffect(() => { scrollEnd(); }, [messages, busy, scrollEnd]);
   async function send() {
     const text = input.trim();
     if (!text || busy) return;
@@ -215,10 +387,10 @@ function ProjectChatPanel({ projectId, projectName }: { projectId: string; proje
     setInput("");
     setBusy(true);
     try {
-      const reply = await workspaceApi.agentChat(projectId, next);
-      setMessages((cur) => [...cur, { role: "assistant", content: reply || "(no reply)" }]);
+      const reply = await workspaceApi.agentChat(projectId, next, buildScanContext(reviewStats, reviewFindings));
+      setMessages((cur) => { setAnimateIdx(cur.length); return [...cur, { role: "assistant", content: reply || "(no reply)" }]; });
     } catch (e) {
-      setMessages((cur) => [...cur, { role: "assistant", content: "⚠ " + String(e) }]);
+      setMessages((cur) => { setAnimateIdx(null); return [...cur, { role: "assistant", content: "⚠ " + String(e) }]; });
     } finally { setBusy(false); }
   }
   return (
@@ -233,8 +405,16 @@ function ProjectChatPanel({ projectId, projectName }: { projectId: string; proje
             ? "Ask about this project — its code, security, structure or tests. Runs on your connected on-device model."
             : "Connect a model in Account → Setup Agent to chat about this project."}</p>
         )}
-        {messages.map((m, i) => <div key={i} className={"aw-chat-msg aw-chat-" + m.role}>{m.content}</div>)}
-        {busy && <div className="aw-chat-msg aw-chat-assistant aw-chat-typing">thinking…</div>}
+        {messages.map((m, i) => (
+          <div key={i} className={"aw-chat-msg aw-chat-" + m.role}>
+            {m.role === "assistant"
+              ? (i === animateIdx
+                  ? <TypedReply text={m.content} onTick={scrollEnd} />
+                  : <div className="aw-md">{renderRich(m.content)}</div>)
+              : m.content}
+          </div>
+        ))}
+        {busy && <ChatThinking />}
         <div ref={endRef} />
       </div>
       <div className="aw-chat-input">
@@ -515,8 +695,18 @@ export function AssessmentWorkspace() {
       }
       pushAgent(`Model online at 127.0.0.1:${st.port}. Collecting project source files…`, "running");
       if (agentCancel.current) { pushAgent("AI review cancelled.", "ok"); return; }
-      const files = await workspaceApi.listFiles(id, null, 25);
-      const targets = files.map((f) => ({ relative_path: f.relative_path }));
+      // Review EVERY indexed source file (no 25/500 cap): page through the whole
+      // project with the keyset cursor. Collecting paths is cheap; the real work
+      // is the per-file model inference in the loop below, which the operator can
+      // cancel at any time. A high sanity ceiling guards against a runaway index.
+      const targets: { relative_path: string }[] = [];
+      let cursor: import("../types").FilePageCursor | null = null;
+      do {
+        if (agentCancel.current) break;
+        const page = await workspaceApi.listIndexedFilePage(id, null, cursor, 500);
+        for (const f of page.files) targets.push({ relative_path: f.relative_path });
+        cursor = page.next_cursor;
+      } while (cursor && targets.length < 20000);
       if (!targets.length) {
         pushAgent("No source files indexed for this project yet — import or re-open the project, then scan again.", "ok");
         return;
@@ -530,6 +720,9 @@ export function AssessmentWorkspace() {
         if (agentCancel.current) { pushAgent("AI review cancelled.", "ok"); break; }
         const f = targets[i];
         const path = f.relative_path;
+        // Announce the file BEFORE the (slow) model inference so the terminal
+        // shows steady progress instead of appearing frozen on the first file.
+        pushAgent(`▸ [${i + 1}/${targets.length}] ${path} — reviewing with the model…`, "running", path);
         try {
           // Read the source and the agent's findings together.
           const [src, review] = await Promise.all([
@@ -542,7 +735,7 @@ export function AssessmentWorkspace() {
           const byLine = new Map<number, (typeof review.findings)[number]>();
           for (const fd of review.findings) if (!byLine.has(fd.line)) byLine.set(fd.line, fd);
 
-          pushAgent(`▸ [${i + 1}/${targets.length}] ${path} — scanning ${review.line_count.toLocaleString()} line(s)…`, "running", path);
+          pushAgent(`   ${path} — ${review.line_count.toLocaleString()} line(s), ${review.findings.length} finding(s)`, review.findings.length ? "running" : "ok", path);
 
           // Stream EVERY line into the terminal, numbered, so the scan is visible
           // page-by-page, line-by-line (1,2,3,4…). A line with a finding is marked
@@ -684,7 +877,14 @@ export function AssessmentWorkspace() {
             </div>
           </div>
         )}
-        <button type="button" className="aw-btn aw-btn-primary" disabled={importing} onClick={() => void importProject()}>{importing ? "Selecting folder…" : "+ Import project folder"}</button>
+        <div className="aw-import-card">
+          <span className="aw-import-icon"><Icon name="folder" size={24}/></span>
+          <div className="aw-import-text">
+            <strong>Import a repository folder</strong>
+            <small>Pick a local project folder to index and review. Nothing leaves your machine.</small>
+          </div>
+          <button type="button" className="aw-btn aw-btn-primary" disabled={importing} onClick={() => void importProject()}><Icon name="plus"/>{importing ? "Selecting folder…" : "Import project folder"}</button>
+        </div>
       </div>
     );
   }
@@ -766,7 +966,7 @@ export function AssessmentWorkspace() {
         </section>
         {source === "local" && panelOpen && projectId && (
           <aside className="aw-right-col" aria-label="Project AI agent">
-            <ProjectChatPanel projectId={projectId} projectName={project?.display_name ?? "project"}/>
+            <ProjectChatPanel projectId={projectId} projectName={project?.display_name ?? "project"} reviewStats={reviewStats} reviewFindings={reviewFindings}/>
             {detail && (
               <ContextPanel detail={detail} summary={summary} items={items} target={project?.display_name ?? ""}
                 approvals={pendingApprovals} onDecide={(id, digest, ok) => void control(() => workflowApi.decide(id, ok, digest, null))}
@@ -781,19 +981,25 @@ export function AssessmentWorkspace() {
       </div>
 
       {source === "local" && projectId && Object.keys(reviewFindings).length > 0 && (
-        <section className="aw-review-files" aria-label="Line-by-line AI review" ref={reviewSectionRef}>
-          <div className="aw-review-chips">
-            <span className="aw-review-label">Line-by-line review</span>
-            {Object.entries(reviewFindings).map(([path, fs]) => (
-              <button key={path} type="button" className={"aw-chip" + (selectedReviewPath === path ? " on" : "")} title={`${path} — ${fs.length} finding${fs.length === 1 ? "" : "s"}`} onClick={() => setSelectedReviewPath(path)}>
-                {path.split("/").pop()} · {fs.length}
-              </button>
-            ))}
-          </div>
-          {selectedReviewPath && (
-            <AnnotatedFileViewer projectId={projectId} relativePath={selectedReviewPath} findings={reviewFindings[selectedReviewPath] ?? []}/>
-          )}
-        </section>
+        <>
+          <section className="aw-review-tabs" aria-label="Reviewed files" ref={reviewSectionRef}>
+            <div className="aw-review-head">
+              <span className="aw-review-label">Line-by-line review</span>
+              <span className="aw-review-sub">{Object.keys(reviewFindings).length} file{Object.keys(reviewFindings).length === 1 ? "" : "s"} · scroll ←→ to browse</span>
+            </div>
+            <ReviewChips findings={reviewFindings} selected={selectedReviewPath} onSelect={setSelectedReviewPath}/>
+          </section>
+          <section className="aw-review-viewer" aria-label="Annotated source">
+            {selectedReviewPath ? (
+              <AnnotatedFileViewer projectId={projectId} relativePath={selectedReviewPath} findings={reviewFindings[selectedReviewPath] ?? []}/>
+            ) : (
+              <div className="aw-review-empty">
+                <Icon name="code" size={18}/>
+                <span>Select a file tab above to open its annotated source with inline findings.</span>
+              </div>
+            )}
+          </section>
+        </>
       )}
 
       {source === "local" && (

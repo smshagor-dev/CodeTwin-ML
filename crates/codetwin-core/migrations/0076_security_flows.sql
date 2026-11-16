@@ -14,7 +14,7 @@
 -- is recorded with sanitized = 1 and the sanitizer evidence, and is NOT a
 -- confirmed vulnerability. Rows are keyed to the index run (source snapshot).
 
-CREATE TABLE security_flows (
+CREATE TABLE IF NOT EXISTS security_flows (
     id                    TEXT PRIMARY KEY,
     project_id            TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
     run_id                TEXT NOT NULL REFERENCES analysis_runs(id) ON DELETE CASCADE,
@@ -46,12 +46,12 @@ CREATE TABLE security_flows (
     created_at            TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
-CREATE INDEX idx_security_flows_run ON security_flows (project_id, run_id);
-CREATE INDEX idx_security_flows_rung ON security_flows (project_id, run_id, confidence_rung);
+CREATE INDEX IF NOT EXISTS idx_security_flows_run ON security_flows (project_id, run_id);
+CREATE INDEX IF NOT EXISTS idx_security_flows_rung ON security_flows (project_id, run_id, confidence_rung);
 
 -- Per-run execution record for the security-flow analyzer, so its outcome is
 -- never silently assumed completed (mirrors ffi_analysis_runs).
-CREATE TABLE security_flow_runs (
+CREATE TABLE IF NOT EXISTS security_flow_runs (
     run_id           TEXT PRIMARY KEY REFERENCES analysis_runs(id) ON DELETE CASCADE,
     project_id       TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
     state            TEXT NOT NULL
@@ -65,4 +65,4 @@ CREATE TABLE security_flow_runs (
     created_at       TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
-CREATE INDEX idx_security_flow_runs_project ON security_flow_runs (project_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_security_flow_runs_project ON security_flow_runs (project_id, created_at DESC);

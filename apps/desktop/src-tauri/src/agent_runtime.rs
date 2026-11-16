@@ -22,7 +22,7 @@ use serde::Serialize;
 use tauri::Manager;
 
 use crate::data_dir::DataDirExt;
-use crate::{with_database, AppState};
+use crate::AppState;
 
 /// Pinned llama.cpp Windows CPU build, verified locally to load the OpenMind
 /// GGUFs and serve `/v1/chat/completions`.
@@ -279,10 +279,65 @@ fn valid_model_file(file: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
 }
 
+/// Choose which downloaded model to bring up automatically on startup: the
+/// most recently connected one when its file is still present, otherwise the
+/// first downloaded GGUF in deterministic order. `None` when nothing is
+/// downloaded yet.
+fn preferred_model_file(app: &tauri::AppHandle) -> Option<String> {
+    let models_dir = data_dir(app).ok()?.join("models");
+    // Prefer the last-connected model (stored as a full path) if it still exists.
+    if let Some(last) = crate::platform_commands::last_local_model_path(app) {
+        if let Some(name) = std::path::Path::new(&last)
+            .file_name()
+            .and_then(|n| n.to_str())
+        {
+            if valid_model_file(name) && models_dir.join(name).exists() {
+                return Some(name.to_owned());
+            }
+        }
+    }
+    // Otherwise the first valid, downloaded GGUF (sorted for determinism).
+    let mut files: Vec<String> = std::fs::read_dir(&models_dir)
+        .ok()?
+        .filter_map(Result::ok)
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|n| valid_model_file(n))
+        .collect();
+    files.sort();
+    files.into_iter().next()
+}
+
+/// Bring the on-device agent up automatically at app launch so the operator
+/// never has to click Connect. No-op when the server is already healthy or no
+/// model has been downloaded yet. The (blocking) connect runs on a background
+/// thread so startup is never delayed; failures are logged, not fatal.
+pub fn auto_connect_on_startup(app: tauri::AppHandle) {
+    std::thread::spawn(move || {
+        if healthy() {
+            return;
+        }
+        let Some(file) = preferred_model_file(&app) else {
+            return;
+        };
+        if let Err(error) = connect_blocking(file, app) {
+            eprintln!("codetwin: agent auto-connect skipped: {error}");
+        }
+    });
+}
+
 /// Launch (or reuse) the local server on `file` and save it as the enabled
-/// loopback `local` provider. Blocks until the model is loaded and healthy.
+/// loopback `local` provider. Blocks until the model is loaded and healthy, so
+/// it must run off the main thread.
 #[tauri::command]
-pub fn agent_connect(file: String, app: tauri::AppHandle) -> Result<AgentStatus, String> {
+pub async fn agent_connect(file: String, app: tauri::AppHandle) -> Result<AgentStatus, String> {
+    tauri::async_runtime::spawn_blocking(move || connect_blocking(file, app))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// Blocking implementation of [`agent_connect`], also used by the startup
+/// auto-connect (which already runs on its own thread).
+fn connect_blocking(file: String, app: tauri::AppHandle) -> Result<AgentStatus, String> {
     if !valid_model_file(&file) {
         return Err("invalid model file name".into());
     }
@@ -416,7 +471,9 @@ pub fn agent_disconnect(app: tauri::AppHandle) -> Result<(), String> {
 /// Send a short prompt to the connected model and return its reply — a live
 /// proof that the agent is actually answering.
 #[tauri::command]
-pub fn agent_probe(prompt: String, app: tauri::AppHandle) -> Result<String, String> {
+pub async fn agent_probe(prompt: String, app: tauri::AppHandle) -> Result<String, String> {
+    // Off the main thread so the probe never freezes the UI.
+    tauri::async_runtime::spawn_blocking(move || {
     let provider =
         crate::workflow_commands::local_provider(&app)?.ok_or("agent is not connected")?;
     let prompt = prompt.chars().take(2000).collect::<String>();
@@ -435,6 +492,9 @@ pub fn agent_probe(prompt: String, app: tauri::AppHandle) -> Result<String, Stri
     let (result, _audit) = provider.client.chat(&request, None, &cancel);
     let response = result.map_err(|e| e.to_string())?;
     Ok(response.content.unwrap_or_default())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// One model-found issue in a reviewed file.
@@ -460,17 +520,24 @@ pub struct AgentReview {
 /// lenient pipe-delimited form (strict JSON breaks small models). Returns the
 /// parsed findings.
 #[tauri::command]
-pub fn agent_review_file(
+pub async fn agent_review_file(
     project_id: String,
     relative_path: String,
     state: tauri::State<'_, AppState>,
     app: tauri::AppHandle,
 ) -> Result<AgentReview, String> {
+    // Run the blocking model inference on the blocking thread pool so the main
+    // (UI) thread never freezes while a file is being reviewed. A fresh database
+    // handle is opened inside the worker because the shared State (and its
+    // connection) cannot cross the thread boundary.
+    let database_path = state.database_path.clone();
+    tauri::async_runtime::spawn_blocking(move || {
     let provider =
         crate::workflow_commands::local_provider(&app)?.ok_or("agent is not connected")?;
 
     // Read the source within the project root (path-escape guarded).
-    let source = with_database(&state, |database| {
+    let database = codetwin_core::Database::open(&database_path).map_err(|e| e.to_string())?;
+    let source = (|| -> Result<String, String> {
         let root: String = database
             .connection()
             .query_row(
@@ -491,7 +558,7 @@ pub fn agent_review_file(
         }
         let bytes = std::fs::read(&resolved).map_err(|e| e.to_string())?;
         Ok(String::from_utf8_lossy(&bytes).into_owned())
-    })?;
+    })()?;
 
     let lines: Vec<&str> = source.lines().collect();
     let line_count = lines.len() as i64;
@@ -582,6 +649,9 @@ pub fn agent_review_file(
         findings,
         line_count,
     })
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// One turn in the project chat.
@@ -596,16 +666,22 @@ pub struct ChatTurn {
 /// operator's questions. Fully offline — nothing about the project leaves the
 /// machine.
 #[tauri::command]
-pub fn agent_chat(
+pub async fn agent_chat(
     project_id: String,
     messages: Vec<ChatTurn>,
+    context: Option<String>,
     state: tauri::State<'_, AppState>,
     app: tauri::AppHandle,
 ) -> Result<String, String> {
+    // Blocking inference runs off the main thread so the chat never freezes the
+    // UI; a fresh database handle is opened inside the worker.
+    let database_path = state.database_path.clone();
+    tauri::async_runtime::spawn_blocking(move || {
     let provider =
         crate::workflow_commands::local_provider(&app)?.ok_or("agent is not connected")?;
 
-    let (name, files) = with_database(&state, |database| {
+    let database = codetwin_core::Database::open(&database_path).map_err(|e| e.to_string())?;
+    let (name, files) = (|| -> Result<(String, Vec<String>), String> {
         let name: String = database
             .connection()
             .query_row(
@@ -614,22 +690,40 @@ pub fn agent_chat(
                 |row| row.get(0),
             )
             .map_err(|e| format!("unknown project: {e}"))?;
-        let files = codetwin_core::ProjectQueryService::new(database)
+        let files = codetwin_core::ProjectQueryService::new(&database)
             .list_files(&project_id, None, 60)
             .map_err(|e| e.to_string())?
             .into_iter()
             .map(|f| f.relative_path)
             .collect::<Vec<_>>();
         Ok((name, files))
-    })?;
+    })()?;
 
     let mut system = format!(
         "You are an on-device AI assistant for the software project \"{name}\". \
          Answer the user's questions about this project — its code, structure, security and tests — \
          concisely and accurately. If something cannot be determined from what you know, say so \
-         rather than inventing details. A sample of the project's files:\n{}",
+         rather than inventing details. \
+         Always reply in the same language the user writes in (for example English or Bengali/বাংলা); \
+         if the user mixes languages, reply in their main language. Use clear, simple wording and \
+         short paragraphs or bullet points so the answer is easy to understand. \
+         A sample of the project's files:\n{}",
         files.join("\n"),
     );
+
+    // Ground the chat in the current on-device scan / AI-review results so the
+    // agent can actually answer "what is the scan result?" instead of asking for
+    // more context. The caller passes a compact, already-bounded summary.
+    if let Some(ctx) = context.as_deref().map(str::trim).filter(|c| !c.is_empty()) {
+        let ctx: String = ctx.chars().take(12_000).collect();
+        system.push_str(
+            "\n\nThe latest on-device scan / AI security review of THIS project produced the \
+             results below. Treat them as authoritative when the user asks about the scan, the \
+             findings, the report, severities, or a specific file. Summarize and explain them in \
+             the user's language; do not say you lack information when it is present here:\n",
+        );
+        system.push_str(&ctx);
+    }
 
     // Ground the answer in the operator's downloaded security datasets, retrieved
     // by keywords from the most recent user message.
@@ -680,6 +774,9 @@ pub fn agent_chat(
     let (result, _audit) = provider.client.chat(&request, None, &cancel);
     let response = result.map_err(|e| e.to_string())?;
     Ok(response.content.unwrap_or_default())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 /// Parse the model's pipe-delimited FINDINGS section leniently.

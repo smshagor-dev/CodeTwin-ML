@@ -115,3 +115,20 @@
 .soc-toast { background: var(--ws-surface); border: 1px solid var(--ws-border-strong); border-left: 4px solid var(--ws-danger); border-radius: 8px; padding: 10px 12px; box-shadow: var(--ws-shadow); font-size: 12.5px; }
 .soc-toast p { margin: 4px 0 8px; }
 .soc-toast div { display: flex; gap: 6px; }
+
+/* ---- Malware triage panel ---- */
+.mal-panel { display: flex; flex-direction: column; gap: 14px; }
+.mal-report-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
+.mal-report-head h3 { margin: 0 0 2px; }
+.mal-mono { font-family: ui-monospace, "Cascadia Code", Consolas, monospace; font-size: 12px; word-break: break-all; }
+.mal-incident { background: var(--ws-surface); border: 1px solid var(--ws-border-strong); border-left: 4px solid var(--ws-danger); border-radius: 8px; padding: 8px 12px; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.mal-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 10px; margin: 12px 0; }
+.mal-stat { background: var(--ws-surface); border: 1px solid var(--ws-border); border-radius: 8px; padding: 10px 12px; display: flex; flex-direction: column; gap: 2px; }
+.mal-stat span { font-size: 11px; text-transform: uppercase; letter-spacing: .04em; color: var(--ws-text-muted); }
+.mal-stat strong { font-size: 18px; }
+.mal-stat small { color: var(--ws-text-muted); font-size: 11px; }
+.mal-block { margin-top: 14px; }
+.mal-block h4 { margin: 0 0 6px; font-size: 13px; }
+.mal-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.mal-list li { padding: 6px 8px; background: var(--ws-surface); border: 1px solid var(--ws-border); border-radius: 6px; font-size: 12.5px; }
+.mal-list code { font-size: 11px; }

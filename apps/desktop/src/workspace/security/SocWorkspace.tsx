@@ -1,6 +1,8 @@
 import { listen } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 
+import { MalwarePanel } from "./MalwareAnalysisPanel";
+
 import {
   AlertEvidence,
   AlertTable,
@@ -55,10 +57,10 @@ import {
 } from "./socApi";
 import "./soc.css";
 
-type View = "overview" | "endpoints" | "events" | "detections" | "incidents" | "fim" | "posture" | "analyst" | "response" | "monitoring";
+type View = "overview" | "endpoints" | "events" | "detections" | "incidents" | "malware" | "fim" | "posture" | "analyst" | "response" | "monitoring";
 const VIEWS: [View, string][] = [
   ["overview", "Overview"], ["endpoints", "Endpoints & Assets"], ["events", "Live Events"], ["detections", "Detections"],
-  ["incidents", "Incidents"], ["fim", "File Integrity"], ["posture", "Vulnerabilities & Posture"], ["analyst", "AI Analyst"],
+  ["incidents", "Incidents"], ["malware", "Malware Triage"], ["fim", "File Integrity"], ["posture", "Vulnerabilities & Posture"], ["analyst", "AI Analyst"],
   ["response", "Response & Approvals"], ["monitoring", "Reports & Monitoring"],
 ];
 
@@ -166,6 +168,7 @@ export function SocWorkspace() {
       {view === "events" && <EventsView/>}
       {view === "detections" && <DetectionsView openIncident={openIncident}/>}
       {view === "incidents" && <IncidentsView focus={focusIncident} onFocus={setFocusIncident}/>}
+      {view === "malware" && <MalwarePanel openIncident={openIncident}/>}
       {view === "fim" && <FimView overview={overview}/>}
       {view === "posture" && <PostureView overview={overview}/>}
       {view === "analyst" && <AnalystView openIncident={openIncident}/>}
