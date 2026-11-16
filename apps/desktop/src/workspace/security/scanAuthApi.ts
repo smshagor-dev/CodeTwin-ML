@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { save } from "@tauri-apps/plugin-dialog";
 
 /**
  * Proof-of-control authorization for active web scanning via a `.well-known`
@@ -46,5 +47,18 @@ export const scanAuthApi = {
   },
   isAuthorized(host: string): Promise<boolean> {
     return invoke("is_host_authorized", { host });
+  },
+  /** Open a save dialog for the verification file; returns the chosen path or null. */
+  async pickSavePath(defaultName: string): Promise<string | null> {
+    const path = await save({
+      defaultPath: defaultName,
+      title: "Save the verification file to upload to your server",
+      filters: [{ name: "Text", extensions: ["txt"] }],
+    });
+    return typeof path === "string" ? path : null;
+  },
+  /** Write the verification file for `id` to `destPath`; returns bytes written. */
+  saveFile(id: string, destPath: string): Promise<number> {
+    return invoke("save_verification_file", { id, destPath });
   },
 };

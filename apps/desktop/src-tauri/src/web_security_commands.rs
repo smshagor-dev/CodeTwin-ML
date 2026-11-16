@@ -12,6 +12,7 @@ use codetwin_core::{
     WebEndpointRecord, WebEvidenceInput, WebEvidenceRecord, WebFindingFilter, WebFindingInput,
     WebFindingRecord, WebScanCreate, WebScanCoverageRecord, WebScanRecord, WebSourceEndpointLinkRecord,
 };
+use rusqlite::OptionalExtension;
 use serde::Deserialize;
 use web_security_testing::{
     apply_approved_execution_policy, run_authorized_scan_with_seeds, source_endpoint_seed,
@@ -66,12 +67,56 @@ pub(crate) fn source_endpoint_seeds_for_project(
     Ok(seeds)
 }
 
+/// Bare lowercase `host[:port]` for the `.well-known` authorization check.
+fn authorization_host(target_url: &str) -> Option<String> {
+    let s = target_url.trim();
+    let s = s
+        .strip_prefix("https://")
+        .or_else(|| s.strip_prefix("http://"))
+        .unwrap_or(s);
+    let authority = s.split('/').next().unwrap_or("").trim();
+    if authority.is_empty()
+        || !authority
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == ':')
+    {
+        return None;
+    }
+    Some(authority.to_lowercase())
+}
+
 #[tauri::command]
 pub fn start_web_security_scan(
     request: WebScanStartRequest,
     state: tauri::State<'_, AppState>,
 ) -> Result<WebScanRecord, String> {
     ScopePolicy::new(request.config.scope.clone()).map_err(|error| error.to_string())?;
+
+    // Authorization gate: active testing (attack payloads) is only permitted
+    // against a host whose ownership was proven via the .well-known flow
+    // (scan_authorizations.status = 'verified'). Passive-only scans are exempt.
+    if request.config.scope.active_testing {
+        let host = authorization_host(&request.config.scope.target_url)
+            .ok_or_else(|| "Invalid target URL for the authorization check.".to_string())?;
+        let authorized = with_database(&state, |database| {
+            let found: Option<i64> = database
+                .connection()
+                .query_row(
+                    "SELECT 1 FROM scan_authorizations WHERE host=?1 AND status='verified'",
+                    rusqlite::params![host],
+                    |r| r.get(0),
+                )
+                .optional()
+                .map_err(|error| error.to_string())?;
+            Ok(found.is_some())
+        })?;
+        if !authorized {
+            return Err(format!(
+                "Active scanning of '{host}' is not authorized. Prove ownership first in \
+                 Scan Authorization: publish /.well-known/codetwin-site-verification.txt and verify."
+            ));
+        }
+    }
     if request.object_access_policy.is_some()
         && (request.secondary_auth.is_none()
             || !request.config.scope.active_testing

@@ -2267,6 +2267,7 @@ fn main() {
             malware_commands::get_malware_analysis,
             scan_authorization_commands::create_scan_authorization,
             scan_authorization_commands::verify_scan_authorization,
+            scan_authorization_commands::save_verification_file,
             scan_authorization_commands::list_scan_authorizations,
             scan_authorization_commands::is_host_authorized,
             soc_commands::soc_overview,

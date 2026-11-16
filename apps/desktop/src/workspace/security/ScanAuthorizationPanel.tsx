@@ -52,6 +52,17 @@ export function ScanAuthorizationPanel() {
     } catch (e) { setError(String(e)); } finally { setBusy(false); }
   }, [challenge, load]);
 
+  const download = useCallback(async () => {
+    if (!challenge) return;
+    setError(null); setMsg(null);
+    try {
+      const path = await scanAuthApi.pickSavePath(challenge.file_name);
+      if (!path) return;
+      const bytes = await scanAuthApi.saveFile(challenge.id, path);
+      setMsg(`Saved ${bytes} bytes to ${path}. Upload it to ${challenge.well_known_url}, then verify.`);
+    } catch (e) { setError(String(e)); }
+  }, [challenge]);
+
   return (
     <div className="mal-panel">
       <section className="soc-section">
@@ -89,6 +100,9 @@ export function ScanAuthorizationPanel() {
             <p className="mal-mono"><b>URL:</b> {challenge.well_known_url}</p>
             <p className="mal-mono"><b>File:</b> {challenge.file_name} (Content-Type text/plain)</p>
             <pre className="mal-list" style={{ padding: 10, whiteSpace: "pre-wrap", wordBreak: "break-all" }}>{challenge.file_content}</pre>
+            <div className="soc-actions" style={{ marginTop: 8 }}>
+              <button className="ws-button" disabled={busy} onClick={() => void download()}>Download .txt file</button>
+            </div>
           </div>
           <div className="mal-block">
             <h4>2. Verify</h4>

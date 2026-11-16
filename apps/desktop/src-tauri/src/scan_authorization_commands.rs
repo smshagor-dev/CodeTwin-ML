@@ -236,6 +236,32 @@ pub async fn list_scan_authorizations(app: tauri::AppHandle) -> Out<Vec<ScanAuth
     .map_err(|e| e.to_string())?
 }
 
+/// Write the verification file for `id` to `dest_path` on disk, so the operator
+/// can upload it to their server. Returns the number of bytes written.
+#[tauri::command]
+pub async fn save_verification_file(
+    app: tauri::AppHandle,
+    id: String,
+    dest_path: String,
+) -> Out<u64> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let database = open_db(&app)?;
+        let token: String = database
+            .connection()
+            .query_row(
+                "SELECT token FROM scan_authorizations WHERE id=?1",
+                params![id],
+                |r| r.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        let content = token_content(&token);
+        std::fs::write(&dest_path, content.as_bytes()).map_err(|e| e.to_string())?;
+        Ok(content.len() as u64)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 /// The gate: is `host` currently verified for active scanning?
 #[tauri::command]
 pub async fn is_host_authorized(app: tauri::AppHandle, host: String) -> Out<bool> {
