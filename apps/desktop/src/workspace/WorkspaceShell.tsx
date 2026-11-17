@@ -430,7 +430,9 @@ export function WorkspaceShell({ route }: { route: WorkspaceRoute }) {
           </details>
         </nav>
         <div className="ws-sidebar-profile">
-          <span className="ws-avatar">{initials}</span>
+          {preferences.avatar
+            ? <img className="ws-avatar" src={preferences.avatar} alt="" style={{ objectFit: "cover" }}/>
+            : <span className="ws-avatar">{initials}</span>}
           <span><strong>{preferences.display_name}</strong><small>Local workspace</small></span>
           <Icon name="chevron" size={16}/>
         </div>
@@ -461,7 +463,9 @@ export function WorkspaceShell({ route }: { route: WorkspaceRoute }) {
             </details>
             <button className="ws-icon-button" aria-label="Toggle light or dark theme" onClick={() => void toggleTheme()}><Icon name={preferences.theme === "dark" ? "sun" : "moon"}/></button>
             <details className="ws-top-menu ws-user-menu">
-              <summary><span className="ws-avatar ws-avatar-small">{initials}</span><span>{preferences.display_name}</span><Icon name="chevron" size={15}/></summary>
+              <summary>{preferences.avatar
+                ? <img className="ws-avatar ws-avatar-small" src={preferences.avatar} alt="" style={{ objectFit: "cover" }}/>
+                : <span className="ws-avatar ws-avatar-small">{initials}</span>}<span>{preferences.display_name}</span><Icon name="chevron" size={15}/></summary>
               <div className="ws-popover">
                 <button onClick={() => navigate("settings")}><Icon name="settings" size={17}/>Settings</button>
                 <button onClick={() => navigate("support")}><Icon name="support" size={17}/>Support</button>

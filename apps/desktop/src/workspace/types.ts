@@ -72,6 +72,8 @@ export type AppPreferences = {
   theme: "system" | "light" | "dark";
   auto_run_security_on_import: boolean;
   auto_discover_tests_on_import: boolean;
+  /** Optional user avatar as a small image data URL. */
+  avatar?: string;
 };
 
 export type SystemStatusEntry = {

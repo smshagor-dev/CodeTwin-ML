@@ -103,6 +103,9 @@ pub struct AppPreferences {
     pub theme: String,
     pub auto_run_security_on_import: bool,
     pub auto_discover_tests_on_import: bool,
+    /// Optional user avatar as a small image `data:` URL (empty when unset).
+    #[serde(default)]
+    pub avatar: String,
 }
 
 impl Default for AppPreferences {
@@ -112,6 +115,7 @@ impl Default for AppPreferences {
             theme: "system".to_string(),
             auto_run_security_on_import: false,
             auto_discover_tests_on_import: false,
+            avatar: String::new(),
         }
     }
 }
@@ -472,11 +476,27 @@ impl<'a> WorkspaceService<'a> {
                 "display name must be 80 characters or fewer".to_string(),
             ));
         }
+        let avatar = preferences.avatar.trim().to_string();
+        if !avatar.is_empty() {
+            if !avatar.starts_with("data:image/") {
+                return Err(WorkspaceError::InvalidPreference(
+                    "avatar must be an image data URL".to_string(),
+                ));
+            }
+            // Avatars are expected to be resized to a small thumbnail client-side;
+            // cap the stored size so a stray large upload cannot bloat settings.
+            if avatar.len() > 3_000_000 {
+                return Err(WorkspaceError::InvalidPreference(
+                    "avatar image is too large (resize to a small thumbnail)".to_string(),
+                ));
+            }
+        }
         let sanitized = AppPreferences {
             display_name,
             theme,
             auto_run_security_on_import: preferences.auto_run_security_on_import,
             auto_discover_tests_on_import: preferences.auto_discover_tests_on_import,
+            avatar,
         };
         let value_json = serde_json::to_string(&sanitized)?;
         self.database.connection().execute(
@@ -757,6 +777,7 @@ mod tests {
                 theme: "DARK".to_string(),
                 auto_run_security_on_import: true,
                 auto_discover_tests_on_import: true,
+                avatar: String::new(),
             })
             .expect("save");
         assert_eq!(saved.display_name, "Developer");

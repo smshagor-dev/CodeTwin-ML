@@ -17,6 +17,31 @@ export function SettingsPage() {
     setDraft((current) => ({ ...current, ...next }));
   }
 
+  // Read an uploaded image, cover-crop it to a 256x256 thumbnail and store it as
+  // a small JPEG data URL so the avatar stays tiny in settings.
+  function handleAvatar(file: File | null | undefined) {
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const img = new Image();
+      img.onload = () => {
+        const size = 256;
+        const canvas = document.createElement("canvas");
+        canvas.width = size;
+        canvas.height = size;
+        const ctx = canvas.getContext("2d");
+        if (!ctx) return;
+        const scale = Math.max(size / img.width, size / img.height);
+        const w = img.width * scale;
+        const h = img.height * scale;
+        ctx.drawImage(img, (size - w) / 2, (size - h) / 2, w, h);
+        patch({ avatar: canvas.toDataURL("image/jpeg", 0.85) });
+      };
+      img.src = String(reader.result);
+    };
+    reader.readAsDataURL(file);
+  }
+
   async function save() {
     setSaving(true);
     try {
@@ -36,8 +61,24 @@ export function SettingsPage() {
       />
       <Panel title="Workspace preferences" className="ws-preferences-panel">
         <div className="ws-preference-row">
-          <div><h3>Profile</h3><p>Used only in this local workspace.</p></div>
-          <label className="ws-field"><span>Local display name</span><input value={draft.display_name} maxLength={80} onChange={(event) => patch({ display_name: event.target.value })}/></label>
+          <div><h3>Profile</h3><p>Used only in this local workspace. Your photo appears in the sidebar and header.</p></div>
+          <div className="ws-form-stack">
+            <label className="ws-field"><span>Local display name</span><input value={draft.display_name} maxLength={80} onChange={(event) => patch({ display_name: event.target.value })}/></label>
+            <div className="ws-field">
+              <span>Profile image</span>
+              <div style={{ display: "flex", alignItems: "center", gap: "12px" }}>
+                {draft.avatar
+                  ? <img src={draft.avatar} alt="" style={{ width: "48px", height: "48px", borderRadius: "50%", objectFit: "cover" }}/>
+                  : <span className="ws-avatar" style={{ width: "48px", height: "48px" }}>{(draft.display_name || "U").trim().charAt(0).toUpperCase()}</span>}
+                <label className="ws-button ws-button-secondary" style={{ cursor: "pointer" }}>
+                  <Icon name="file"/>{draft.avatar ? "Change image" : "Upload image"}
+                  <input type="file" accept="image/*" style={{ display: "none" }} onChange={(event) => handleAvatar(event.target.files?.[0])}/>
+                </label>
+                {draft.avatar ? <button type="button" className="ws-text-button" onClick={() => patch({ avatar: "" })}>Remove</button> : null}
+              </div>
+              <small className="ws-form-help">Resized to a small thumbnail. Click “Save Settings” to apply.</small>
+            </div>
+          </div>
         </div>
         <div className="ws-preference-row">
           <div><h3>Appearance</h3><p>Restored when you reopen CodeTwin.</p></div>
