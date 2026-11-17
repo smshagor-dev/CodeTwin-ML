@@ -7,25 +7,25 @@ import {
 } from "./guidedSecurityModel";
 
 describe("guided security developer mode", () => {
-  it("uses a bounded deep profile", () => {
+  it("uses a full, unbounded deep profile", () => {
     const config = guidedConfigFor("https://staging.example.test", "staging", "deep");
-    expect(config.scope.max_requests).toBe(800);
-    expect(config.scope.max_crawl_depth).toBe(4);
-    expect(config.scope.concurrency).toBe(3);
+    // Deep is a full check: budgets are raised to cover the whole target.
+    expect(config.scope.max_requests).toBe(1_000_000);
+    expect(config.scope.max_crawl_depth).toBe(64);
+    expect(config.scope.concurrency).toBe(32);
+    // Safety posture stays pinned regardless of depth.
     expect(config.scope.allow_non_idempotent_methods).toBe(false);
     expect(config.scope.enable_timing_probes).toBe(false);
   });
 
-  it("keeps authorized production conservative", () => {
+  it("runs a full, unbounded check against authorized production but keeps the safety posture", () => {
     const config = guidedConfigFor("https://example.test", "authorized_production", "deep");
     config.scope.authorization_confirmed = true;
-    expect(config.scope.max_crawl_depth).toBeLessThanOrEqual(2);
-    expect(config.scope.max_requests).toBeLessThanOrEqual(350);
-    expect(config.scope.concurrency).toBeLessThanOrEqual(2);
-    expect(config.scope.timeout_ms).toBeLessThanOrEqual(5_000);
-    expect(config.scope.response_limit_bytes).toBeLessThanOrEqual(512_000);
-    expect(config.scope.redirect_limit).toBeLessThanOrEqual(3);
-    expect(config.scope.retry_limit).toBe(0);
+    // Size/budget limits are intentionally unbounded for an authorized full check.
+    expect(config.scope.max_crawl_depth).toBeGreaterThan(2);
+    expect(config.scope.max_requests).toBeGreaterThan(350);
+    expect(config.scope.concurrency).toBeGreaterThan(2);
+    // Safety posture stays pinned regardless of depth.
     expect(config.scope.allow_private_networks).toBe(false);
     expect(config.scope.allow_non_idempotent_methods).toBe(false);
     expect(config.scope.enable_timing_probes).toBe(false);
@@ -37,6 +37,10 @@ describe("guided security developer mode", () => {
       "/admin/destructive",
     ]));
 
+    // A full-size check is allowed (no numeric cap rejects it).
+    expect(validateGuidedConfig(config, "authorized_production")).toBeNull();
+
+    // But the safety posture is still enforced.
     config.scope.allow_non_idempotent_methods = true;
     expect(validateGuidedConfig(config, "authorized_production")).toMatch(/state-changing/i);
   });

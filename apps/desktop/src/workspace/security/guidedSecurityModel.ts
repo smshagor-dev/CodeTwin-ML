@@ -80,27 +80,11 @@ export function validateGuidedConfig(
   if (environment === "authorized_production" && config.scope.enable_timing_probes) {
     return "Developer Mode keeps timing probes disabled for authorized production.";
   }
-  if (environment === "authorized_production" && config.scope.max_crawl_depth > 2) {
-    return "Authorized production Developer Mode is capped at crawl depth 2.";
-  }
-  if (environment === "authorized_production" && config.scope.max_requests > 350) {
-    return "Authorized production Developer Mode is capped at 350 requests.";
-  }
-  if (environment === "authorized_production" && config.scope.concurrency > 2) {
-    return "Authorized production Developer Mode is capped at concurrency 2.";
-  }
-  if (environment === "authorized_production" && config.scope.timeout_ms > 5_000) {
-    return "Authorized production Developer Mode is capped at a 5000 ms request timeout.";
-  }
-  if (environment === "authorized_production" && config.scope.response_limit_bytes > 512_000) {
-    return "Authorized production Developer Mode is capped at 512000 response bytes.";
-  }
-  if (environment === "authorized_production" && config.scope.redirect_limit > 3) {
-    return "Authorized production Developer Mode is capped at three redirects.";
-  }
-  if (environment === "authorized_production" && config.scope.retry_limit > 0) {
-    return "Authorized production Developer Mode does not retry requests automatically.";
-  }
+  // Size/budget limits (crawl depth, request budget, concurrency, timeout,
+  // response bytes, redirects, retries) are intentionally NOT capped: an
+  // authorized operator runs a full, unbounded check, gated by the same
+  // ownership-verification system as the standalone web scan. Only the safety
+  // posture below stays pinned.
   if (environment === "authorized_production" && config.scope.allow_private_networks) {
     return "Authorized production Developer Mode cannot enable private-network targeting.";
   }

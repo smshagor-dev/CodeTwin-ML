@@ -254,6 +254,16 @@ pub fn prepare_guided_security_with_seeds(
     mapping_config.scope.active_testing = false;
     mapping_config.scope.allow_non_idempotent_methods = false;
     mapping_config.scope.enable_timing_probes = false;
+    // Mapping is a BOUNDED planning pass: it samples the attack surface to build
+    // the plan, it is NOT the exhaustive scan. The crawler is a serial BFS
+    // (~1 request at a time at the global rate limit), so an unbounded mapping
+    // makes "Preparing…" appear to hang for minutes. Cap it tightly: depth 2 and
+    // a small request budget reach the key injectable surface (nav pages, forms,
+    // query-parameter endpoints) within ~30-45s, and the approved scan afterwards
+    // still runs the full, uncapped check across every discovered endpoint and
+    // streams live.
+    mapping_config.scope.max_crawl_depth = mapping_config.scope.max_crawl_depth.min(2);
+    mapping_config.scope.max_requests = mapping_config.scope.max_requests.min(30);
     let outcome = run_authorized_scan_with_seeds(
         &mapping_config,
         primary_auth,

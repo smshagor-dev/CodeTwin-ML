@@ -661,10 +661,133 @@ pub struct ChatTurn {
     content: String,
 }
 
+/// Assemble a compact, authoritative project summary from the local database so
+/// the chat is fully grounded in THIS project (metadata, web targets, scan
+/// results, and the operator's organization profile). Every section is
+/// best-effort: a missing table or column simply omits that line.
+fn build_project_summary(
+    database: &codetwin_core::Database,
+    project_id: &str,
+    name: &str,
+    file_sample_count: usize,
+) -> String {
+    let conn = database.connection();
+    let mut out = String::new();
+    out.push_str(&format!("Project name: {name}\n"));
+
+    if let Ok((root, git, created, indexed)) = conn.query_row(
+        "SELECT root_path, COALESCE(git_remote,''), COALESCE(created_at,''), \
+         COALESCE(last_indexed_at,'') FROM projects WHERE id=?1",
+        [project_id],
+        |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+            ))
+        },
+    ) {
+        out.push_str(&format!("Location: {root}\n"));
+        if !git.is_empty() {
+            out.push_str(&format!("Git remote: {git}\n"));
+        }
+        if !created.is_empty() {
+            out.push_str(&format!("Created: {created}\n"));
+        }
+        out.push_str(&format!(
+            "Last indexed: {}\n",
+            if indexed.is_empty() { "never" } else { &indexed }
+        ));
+    }
+    out.push_str(&format!(
+        "Indexed source files: {file_sample_count}+ (a sample is listed below)\n"
+    ));
+
+    let mut websites: Vec<String> = Vec::new();
+    if let Ok(mut stmt) =
+        conn.prepare("SELECT url FROM websites WHERE project_id=?1 ORDER BY rowid DESC LIMIT 20")
+    {
+        if let Ok(rows) = stmt.query_map([project_id], |r| r.get::<_, String>(0)) {
+            for r in rows.flatten() {
+                websites.push(r);
+            }
+        }
+    }
+    if !websites.is_empty() {
+        out.push_str(&format!(
+            "Web targets ({}): {}\n",
+            websites.len(),
+            websites.join(", ")
+        ));
+    }
+
+    if let Ok((scans, findings)) = conn.query_row(
+        "SELECT COUNT(*), COALESCE(SUM(findings_count),0) FROM web_security_scans WHERE project_id=?1",
+        [project_id],
+        |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
+    ) {
+        if scans > 0 {
+            out.push_str(&format!(
+                "Web security scans run: {scans}; total findings recorded: {findings}\n"
+            ));
+        }
+    }
+    if let Ok(mut stmt) = conn.prepare(
+        "SELECT f.severity, COUNT(*) FROM web_security_findings f \
+         JOIN web_security_scans s ON s.id=f.scan_id WHERE s.project_id=?1 \
+         GROUP BY f.severity ORDER BY COUNT(*) DESC",
+    ) {
+        if let Ok(rows) =
+            stmt.query_map([project_id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))
+        {
+            let sev: Vec<String> = rows.flatten().map(|(s, c)| format!("{s}={c}")).collect();
+            if !sev.is_empty() {
+                out.push_str(&format!("Findings by severity: {}\n", sev.join(", ")));
+            }
+        }
+    }
+
+    if let Ok(json) = conn.query_row(
+        "SELECT value_json FROM settings WHERE scope='organization' AND key='profile'",
+        [],
+        |r| r.get::<_, String>(0),
+    ) {
+        if let Ok(value) = serde_json::from_str::<serde_json::Value>(&json) {
+            let field = |k: &str| {
+                value
+                    .get(k)
+                    .and_then(|x| x.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_string()
+            };
+            let org_name = field("name");
+            if !org_name.is_empty() {
+                out.push_str(&format!("Organization: {org_name}\n"));
+                for (label, key) in [
+                    ("Address", "address"),
+                    ("Email", "email"),
+                    ("Phone", "phone"),
+                    ("Website", "website"),
+                    ("Notes", "notes"),
+                ] {
+                    let val = field(key);
+                    if !val.is_empty() {
+                        out.push_str(&format!("  {label}: {val}\n"));
+                    }
+                }
+            }
+        }
+    }
+
+    out
+}
+
 /// Project-scoped chat with the connected on-device model. Grounds the model on
-/// the project name and a bounded sample of its file paths, then answers the
-/// operator's questions. Fully offline — nothing about the project leaves the
-/// machine.
+/// an authoritative project summary and a bounded sample of its file paths, then
+/// answers the operator's questions. Fully offline — nothing about the project
+/// leaves the machine.
 #[tauri::command]
 pub async fn agent_chat(
     project_id: String,
@@ -681,7 +804,7 @@ pub async fn agent_chat(
         crate::workflow_commands::local_provider(&app)?.ok_or("agent is not connected")?;
 
     let database = codetwin_core::Database::open(&database_path).map_err(|e| e.to_string())?;
-    let (name, files) = (|| -> Result<(String, Vec<String>), String> {
+    let (name, files, project_summary) = (|| -> Result<(String, Vec<String>, String), String> {
         let name: String = database
             .connection()
             .query_row(
@@ -696,18 +819,22 @@ pub async fn agent_chat(
             .into_iter()
             .map(|f| f.relative_path)
             .collect::<Vec<_>>();
-        Ok((name, files))
+        let summary = build_project_summary(&database, &project_id, &name, files.len());
+        Ok((name, files, summary))
     })()?;
 
     let mut system = format!(
-        "You are an on-device AI assistant for the software project \"{name}\". \
-         Answer the user's questions about this project — its code, structure, security and tests — \
-         concisely and accurately. If something cannot be determined from what you know, say so \
-         rather than inventing details. \
+        "You are an on-device AI assistant dedicated to the software project \"{name}\". \
+         Everything you say must be about THIS project and grounded in the project summary and \
+         context below — do not answer as a generic assistant and do not discuss unrelated topics. \
+         Answer questions about this project — its code, structure, security, scans, tests and \
+         organization — concisely and accurately. If something cannot be determined from what you \
+         know here, say so rather than inventing details. \
          Always reply in the same language the user writes in (for example English or Bengali/বাংলা); \
          if the user mixes languages, reply in their main language. Use clear, simple wording and \
-         short paragraphs or bullet points so the answer is easy to understand. \
-         A sample of the project's files:\n{}",
+         short paragraphs or bullet points so the answer is easy to understand.\
+         \n\n=== PROJECT SUMMARY (authoritative) ===\n{project_summary}\
+         \n\nA sample of the project's files:\n{}",
         files.join("\n"),
     );
 

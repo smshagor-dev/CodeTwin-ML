@@ -11,6 +11,7 @@ export const workspaceRoutes = [
   "deployments",
   "integrations",
   "settings",
+  "organization",
   "documentation",
   "support",
   "setup-agent",

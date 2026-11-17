@@ -518,35 +518,12 @@ fn validate_environment_policy(environment: &str, config: &ScanConfig) -> Result
     if config.scope.enable_timing_probes {
         return Err("authorized production Developer Mode cannot enable timing probes".to_string());
     }
-    if config.scope.max_crawl_depth > 2 {
-        return Err("authorized production Developer Mode is capped at crawl depth 2".to_string());
-    }
-    if config.scope.max_requests > 350 {
-        return Err("authorized production Developer Mode is capped at 350 requests".to_string());
-    }
-    if config.scope.concurrency > 2 {
-        return Err("authorized production Developer Mode is capped at concurrency 2".to_string());
-    }
-    if config.scope.timeout_ms > 5_000 {
-        return Err(
-            "authorized production Developer Mode is capped at a 5000 ms timeout".to_string(),
-        );
-    }
-    if config.scope.response_limit_bytes > 512_000 {
-        return Err(
-            "authorized production Developer Mode is capped at 512000 response bytes".to_string(),
-        );
-    }
-    if config.scope.redirect_limit > 3 {
-        return Err(
-            "authorized production Developer Mode is capped at three redirects".to_string(),
-        );
-    }
-    if config.scope.retry_limit > 0 {
-        return Err(
-            "authorized production Developer Mode cannot retry requests automatically".to_string(),
-        );
-    }
+    // Size/budget limits (crawl depth, request budget, concurrency, timeout,
+    // response bytes, redirects, retries) are intentionally NOT capped here: an
+    // authorized operator runs a full, unbounded check. Authorization is gated
+    // by the same ownership-verification system as the standalone web scan
+    // (scan_authorizations.status = 'verified'), not by numeric ceilings. Only
+    // the safety posture below stays pinned.
     if config.scope.allow_private_networks {
         return Err(
             "authorized production Developer Mode cannot enable private-network targeting"

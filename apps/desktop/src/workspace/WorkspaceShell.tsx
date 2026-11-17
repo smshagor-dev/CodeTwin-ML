@@ -17,6 +17,7 @@ import { SecurityPage } from "./pages/SecurityPage";
 import { TestingPage } from "./pages/TestingPage";
 import { IntegrationsPage } from "./pages/IntegrationsPage";
 import { SettingsPage } from "./pages/SettingsPage";
+import { OrganizationPage } from "./pages/OrganizationPage";
 import { AgentsPage, DeploymentsPage, DocumentationPage, SupportPage } from "./pages/InfoPages";
 import { SetupAgentPage } from "./pages/SetupAgentPage";
 import { WorkflowsPage } from "./pages/WorkflowsPage";
@@ -40,7 +41,7 @@ const primaryNav: NavItem[] = [
 const secondaryNav: NavItem[] = [
   { route: "setup-agent", label: "Setup Agent", icon: "agents" },
   { route: "workflows", label: "Usage", icon: "activity", tab: "capabilities" },
-  { route: "settings", label: "Organization", icon: "user", disabled: "Single local operator — organizations are not implemented" },
+  { route: "organization", label: "Organization", icon: "user" },
   { route: "settings", label: "Settings", icon: "settings" },
   { route: "documentation", label: "Help Center", icon: "support" },
 ];
@@ -136,6 +137,7 @@ export function workspaceRoutePage(route: WorkspaceRoute) {
     case "deployments": return <DeploymentsPage/>;
     case "integrations": return <IntegrationsPage/>;
     case "settings": return <SettingsPage/>;
+    case "organization": return <OrganizationPage/>;
     case "documentation": return <DocumentationPage/>;
     case "support": return <SupportPage/>;
     case "setup-agent": return <SetupAgentPage/>;

@@ -114,27 +114,45 @@ pub async fn create_scan_authorization(
 ) -> Out<ScanAuthChallenge> {
     tauri::async_runtime::spawn_blocking(move || {
         let host = parse_host(&target).ok_or_else(|| "invalid target host".to_string())?;
-        let created = now_ms();
-        let seed = format!(
-            "{host}|{created}|{}|{}",
-            std::process::id(),
-            new_id("n", &host)
-        );
-        let token = sha256_hex(seed.as_bytes());
-        let id = new_id("auth", &host);
 
         let database = open_db(&app)?;
         let conn = database.connection();
-        // One live authorization per host: replacing it resets to pending.
-        conn.execute(
-            "INSERT INTO scan_authorizations (id, host, token, method, status, created_ms, verified_ms, detail)
-             VALUES (?1, ?2, ?3, 'well_known_file', 'pending', ?4, NULL, NULL)
-             ON CONFLICT(host) DO UPDATE SET
-                id=excluded.id, token=excluded.token, status='pending',
-                created_ms=excluded.created_ms, verified_ms=NULL, detail=NULL",
-            params![id, host, token, created],
-        )
-        .map_err(|e| e.to_string())?;
+
+        // A host's verification token is STABLE: once minted it never changes,
+        // so a verification file the operator already published stays valid
+        // forever (and each host keeps its own distinct token). Reuse the
+        // existing id/token/status if this host was seen before; only mint a new
+        // token the first time. Regenerating per dialog-open was the bug that
+        // invalidated already-published files.
+        let existing: Option<(String, String, String)> = conn
+            .query_row(
+                "SELECT id, token, status FROM scan_authorizations WHERE host=?1",
+                params![host],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+
+        let (id, token, status) = match existing {
+            Some(row) => row,
+            None => {
+                let created = now_ms();
+                let seed = format!(
+                    "{host}|{created}|{}|{}",
+                    std::process::id(),
+                    new_id("n", &host)
+                );
+                let token = sha256_hex(seed.as_bytes());
+                let id = new_id("auth", &host);
+                conn.execute(
+                    "INSERT INTO scan_authorizations (id, host, token, method, status, created_ms, verified_ms, detail)
+                     VALUES (?1, ?2, ?3, 'well_known_file', 'pending', ?4, NULL, NULL)",
+                    params![id, host, token, created],
+                )
+                .map_err(|e| e.to_string())?;
+                (id, token, "pending".to_string())
+            }
+        };
 
         let well_known_url = format!("https://{host}{VERIFY_PATH}");
         let file_content = token_content(&token);
@@ -150,7 +168,7 @@ pub async fn create_scan_authorization(
             well_known_url,
             file_name: FILE_NAME.to_string(),
             file_content,
-            status: "pending".to_string(),
+            status,
             instructions,
         })
     })

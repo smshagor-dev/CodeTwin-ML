@@ -226,6 +226,29 @@ pub fn start_web_security_scan(
     Ok(scan)
 }
 
+/// The complete set of NON-DESTRUCTIVE detection categories understood by
+/// `apply_approved_execution_policy`. Used to force a full check on a verified
+/// authorized-production target. This list intentionally contains no destructive
+/// or state-changing capability (no data deletion/mutation, no DoS, no server
+/// takeover) — those are never performed, regardless of verification.
+fn all_detection_categories() -> std::collections::BTreeSet<String> {
+    [
+        "sql_injection",
+        "xss",
+        "csrf",
+        "open_redirect",
+        "path_traversal",
+        "ssrf",
+        "template_injection",
+        "api_validation",
+        "access_control",
+        "http_policy",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect()
+}
+
 fn run_scan_background(
     database_path: PathBuf,
     scan_id: &str,
@@ -242,9 +265,25 @@ fn run_scan_background(
     let preparation_result =
         (|| -> Result<Vec<web_security_testing::SourceEndpointSeed>, String> {
             if let Some(session_id) = guided_session_id.as_deref() {
-                let selected_categories = guided
-                    .selected_plan_categories(session_id)
-                    .map_err(|error| error.to_string())?;
+                // A VERIFIED authorized-production target gets a full check: every
+                // non-destructive detection category runs across the whole crawl,
+                // not just the categories the bounded planning map happened to
+                // surface. Other environments keep the operator's selective plan.
+                // (Destructive/state-changing methods stay disabled regardless —
+                // enforced by the environment policy; `state_changing_selected`
+                // remains driven by the plan, which never selects them here.)
+                let is_verified_production = guided
+                    .get_session(session_id)
+                    .map_err(|error| error.to_string())?
+                    .map(|session| session.environment == "authorized_production")
+                    .unwrap_or(false);
+                let selected_categories = if is_verified_production {
+                    all_detection_categories()
+                } else {
+                    guided
+                        .selected_plan_categories(session_id)
+                        .map_err(|error| error.to_string())?
+                };
                 let state_changing_selected = guided
                     .has_selected_state_changing(session_id)
                     .map_err(|error| error.to_string())?;

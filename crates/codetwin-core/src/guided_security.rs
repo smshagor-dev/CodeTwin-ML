@@ -286,8 +286,16 @@ impl<'a> GuidedSecurityStore<'a> {
         input: PreparationCompletion<'_>,
     ) -> Result<GuidedSecuritySessionRecord, GuidedSecurityError> {
         let preflight_value = serde_json::from_str::<serde_json::Value>(input.preflight_json)?;
-        let application_map_value =
+        let mut application_map_value =
             serde_json::from_str::<serde_json::Value>(input.application_map_json)?;
+        // The application map legitimately records TARGET-derived parameter names
+        // as the keys of each route's `parameter_locations` map (e.g. a login
+        // form's "password" field, a "token" query parameter). Those are observed
+        // data, not persisted credentials, so neutralize those keys only in the
+        // copy used for the secret-material scan — otherwise ordinary field names
+        // trip the check. The persisted JSON is unchanged, and the rest of the map
+        // (and all other sections) is still validated.
+        neutralize_parameter_location_keys(&mut application_map_value);
         let plan_value = serde_json::from_str::<serde_json::Value>(input.plan_json)?;
         reject_sensitive_json(&preflight_value, "guided preflight")?;
         reject_sensitive_json(&application_map_value, "guided application map")?;
@@ -1786,6 +1794,41 @@ fn reject_sensitive_json(
         )));
     }
     Ok(())
+}
+
+/// Replace every `parameter_locations` object's keys with a key-less array of its
+/// location values. The application map keys that map by the TARGET's observed
+/// parameter names (which may legitimately be "password", "token", "secret",
+/// etc.), and those names are data — not persisted credentials. Collapsing them
+/// to an array before the secret-material scan prevents false positives on
+/// ordinary field names while still validating the rest of the structure. This
+/// operates on a throwaway copy only; the persisted map keeps its original keys.
+fn neutralize_parameter_location_keys(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::Object(map) => {
+            let collapsed = match map.get("parameter_locations") {
+                Some(serde_json::Value::Object(locations)) => {
+                    Some(locations.values().cloned().collect::<Vec<_>>())
+                }
+                _ => None,
+            };
+            if let Some(locations) = collapsed {
+                map.insert(
+                    "parameter_locations".to_string(),
+                    serde_json::Value::Array(locations),
+                );
+            }
+            for child in map.values_mut() {
+                neutralize_parameter_location_keys(child);
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for item in items.iter_mut() {
+                neutralize_parameter_location_keys(item);
+            }
+        }
+        _ => {}
+    }
 }
 
 fn validate_session_input(input: &GuidedSessionCreate) -> Result<(), GuidedSecurityError> {
