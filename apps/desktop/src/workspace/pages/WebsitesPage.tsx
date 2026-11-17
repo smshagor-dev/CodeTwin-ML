@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 
 import { Icon } from "../Icon";
+import { scanAuthApi, type ScanAuthChallenge, type ScanAuthStatus } from "../security/scanAuthApi";
 import type { WebsiteRecord } from "../types";
 import { ConfirmDialog, EmptyState, PageHeader, Panel, StatusBadge, formatDate, shortPath } from "../ui";
 import { useWorkspace } from "../WorkspaceContext";
@@ -129,6 +130,7 @@ export function WebsitesPage() {
                   <button className="ws-button ws-button-secondary" onClick={() => void navigator.clipboard.writeText(selected.url).then(() => setToast({ tone: "success", message: "URL copied." })).catch((error) => setToast({ tone: "error", message: "Could not copy URL: " + String(error) }))}>Copy URL</button>
                   <button className="ws-button ws-button-danger-ghost" onClick={() => setRemoveTarget(selected)}><Icon name="trash"/>Remove</button>
                 </div>
+                <WebsiteAuthorization key={selected.id} url={selected.url}/>
               </>
             )}
           </Panel>
@@ -143,6 +145,76 @@ export function WebsitesPage() {
         onClose={() => setRemoveTarget(null)}
         onConfirm={() => void confirmRemove()}
       />
+    </div>
+  );
+}
+
+/** Per-website .well-known proof-of-control authorization (download + verify). */
+function WebsiteAuthorization({ url }: { url: string }) {
+  const [challenge, setChallenge] = useState<ScanAuthChallenge | null>(null);
+  const [status, setStatus] = useState<ScanAuthStatus | "idle">("idle");
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    scanAuthApi.isAuthorized(url).then((ok) => { if (active && ok) setStatus("verified"); }).catch(() => {});
+    return () => { active = false; };
+  }, [url]);
+
+  const create = useCallback(async () => {
+    setBusy(true); setMsg(null);
+    try {
+      const c = await scanAuthApi.create(url);
+      setChallenge(c);
+      setStatus(c.status);
+    } catch (e) { setMsg(String(e)); } finally { setBusy(false); }
+  }, [url]);
+
+  const download = useCallback(async () => {
+    if (!challenge) return;
+    setMsg(null);
+    try {
+      const path = await scanAuthApi.pickSavePath(challenge.file_name);
+      if (!path) return;
+      const bytes = await scanAuthApi.saveFile(challenge.id, path);
+      setMsg(`Saved ${bytes} bytes. Upload it to ${challenge.well_known_url}, then Verify.`);
+    } catch (e) { setMsg(String(e)); }
+  }, [challenge]);
+
+  const verify = useCallback(async () => {
+    if (!challenge) return;
+    setBusy(true); setMsg(null);
+    try {
+      const r = await scanAuthApi.verify(challenge.id);
+      setStatus(r.status);
+      setMsg(`${r.host}: ${r.status} — ${r.detail}`);
+    } catch (e) { setMsg(String(e)); } finally { setBusy(false); }
+  }, [challenge]);
+
+  const tone = status === "verified" ? "active" : status === "failed" ? "offline" : "configured";
+  return (
+    <div style={{ marginTop: 14, paddingTop: 14, borderTop: "1px solid var(--ws-border)" }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10 }}>
+        <strong>Authorize for active scanning</strong>
+        <span className={"ws-status ws-status-" + tone}>{status === "idle" ? "not set up" : status}</span>
+      </div>
+      <p className="ws-form-help">Prove you control this site by publishing a <code>.well-known</code> file, then verify. Required before active scanning.</p>
+      {!challenge ? (
+        <button className="ws-button ws-button-secondary" disabled={busy} onClick={() => void create()}>
+          {busy ? "Preparing…" : (status === "verified" ? "Re-authorize" : "Set up authorization")}
+        </button>
+      ) : (
+        <>
+          <pre style={{ padding: 10, background: "var(--ws-surface)", border: "1px solid var(--ws-border)", borderRadius: 6, fontSize: 12, whiteSpace: "pre-wrap", wordBreak: "break-all", margin: "8px 0" }}>{challenge.file_content}</pre>
+          <p className="ws-form-help" style={{ wordBreak: "break-all" }}>URL: {challenge.well_known_url}</p>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 6 }}>
+            <button className="ws-button" onClick={() => void download()}>Download .txt file</button>
+            <button className="ws-button ws-button-secondary" disabled={busy} onClick={() => void verify()}>{busy ? "Verifying…" : "Verify"}</button>
+          </div>
+        </>
+      )}
+      {msg && <p className="ws-form-help" role="status">{msg}</p>}
     </div>
   );
 }

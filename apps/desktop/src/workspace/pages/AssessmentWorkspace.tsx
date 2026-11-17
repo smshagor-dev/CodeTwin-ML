@@ -1074,6 +1074,14 @@ export function AssessmentWorkspace() {
               <button className="ws-button ws-button-secondary" disabled={webAuthBusy} onClick={() => void verifyWebAuth()}>{webAuthBusy ? "Verifying…" : "Verify"}</button>
               <span className={"ws-status ws-status-" + (webAuthStatus === "verified" ? "active" : webAuthStatus === "failed" ? "offline" : "configured")}>{webAuthStatus}</span>
             </div>
+            {webAuthStatus === "failed" && (
+              <p className="ws-form-help" style={{ marginTop: 8 }}>
+                Verification failed here.{" "}
+                <button className="ws-text-button" onClick={() => { setAuthTarget(null); navigate("websites"); }}>
+                  Authorize on the website page →
+                </button>
+              </p>
+            )}
           </> : <p className="ws-form-help" role="status">Preparing verification challenge…</p>}
           {webAuthMsg && <p className="ws-form-help" role="status">{webAuthMsg}</p>}
         </div>
