@@ -126,17 +126,17 @@ export function validateWebScanConfig(config: WebScanConfig): string | null {
   if (!config.scope.allowed_hostnames.length) {
     return "At least one allowed hostname is required.";
   }
-  if (config.scope.max_crawl_depth < 0 || config.scope.max_crawl_depth > 8) {
-    return "Maximum crawl depth must be between 0 and 8.";
+  if (config.scope.max_crawl_depth < 0 || config.scope.max_crawl_depth > 64) {
+    return "Maximum crawl depth must be between 0 and 64.";
   }
-  if (config.scope.max_requests < 1 || config.scope.max_requests > 2_000) {
-    return "Maximum requests must be between 1 and 2000.";
+  if (config.scope.max_requests < 1 || config.scope.max_requests > 1_000_000) {
+    return "Maximum requests must be between 1 and 1000000.";
   }
-  if (config.scope.concurrency < 1 || config.scope.concurrency > 8) {
-    return "Concurrency must be between 1 and 8.";
+  if (config.scope.concurrency < 1 || config.scope.concurrency > 64) {
+    return "Concurrency must be between 1 and 64.";
   }
-  if (config.scope.timeout_ms < 500 || config.scope.timeout_ms > 30_000) {
-    return "Timeout must be between 500 and 30000 ms.";
+  if (config.scope.timeout_ms < 500 || config.scope.timeout_ms > 600_000) {
+    return "Timeout must be between 500 and 600000 ms.";
   }
   if (config.scope.response_limit_bytes < 16_384 || config.scope.response_limit_bytes > 2_097_152) {
     return "Response limit must be between 16384 and 2097152 bytes.";

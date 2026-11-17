@@ -32,11 +32,14 @@ impl ScopePolicy {
         if !config.authorization_confirmed {
             return Err(ScopeError::AuthorizationRequired);
         }
-        config.max_crawl_depth = config.max_crawl_depth.min(8);
-        config.max_requests = config.max_requests.clamp(1, 2_000);
-        config.concurrency = config.concurrency.clamp(1, 8);
-        config.timeout_ms = config.timeout_ms.clamp(500, 30_000);
-        config.response_limit_bytes = config.response_limit_bytes.clamp(16_384, 2_097_152);
+        // Full-check budgets: the operator proves ownership via .well-known
+        // verification, so crawl/request/concurrency ceilings are raised far
+        // beyond the previous throttle (depth 8 / 2k requests / 8 concurrent).
+        config.max_crawl_depth = config.max_crawl_depth.min(64);
+        config.max_requests = config.max_requests.clamp(1, 1_000_000);
+        config.concurrency = config.concurrency.clamp(1, 64);
+        config.timeout_ms = config.timeout_ms.clamp(500, 600_000);
+        config.response_limit_bytes = config.response_limit_bytes.clamp(16_384, 52_428_800);
         config.redirect_limit = config.redirect_limit.min(8);
         config.retry_limit = config.retry_limit.min(2);
         // Timing/delay probes are intentionally disabled by the strict active-payload policy.

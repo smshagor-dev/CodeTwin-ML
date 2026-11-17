@@ -37,31 +37,30 @@ export function guidedConfigFor(
   config.scope.allow_non_idempotent_methods = false;
   config.scope.enable_timing_probes = false;
 
+  // Full-check presets: crawl/request budgets are raised so a scan covers the
+  // whole authorized target automatically. "deep" is effectively unbounded.
   if (depth === "quick") {
-    config.scope.max_crawl_depth = 1;
-    config.scope.max_requests = 120;
-    config.scope.concurrency = 2;
-    config.scope.timeout_ms = 4_000;
+    config.scope.max_crawl_depth = 8;
+    config.scope.max_requests = 5_000;
+    config.scope.concurrency = 8;
+    config.scope.timeout_ms = 15_000;
   } else if (depth === "standard") {
-    config.scope.max_crawl_depth = 2;
-    config.scope.max_requests = 350;
-    config.scope.concurrency = 2;
-    config.scope.timeout_ms = 5_000;
+    config.scope.max_crawl_depth = 32;
+    config.scope.max_requests = 100_000;
+    config.scope.concurrency = 16;
+    config.scope.timeout_ms = 30_000;
   } else if (depth === "deep") {
-    config.scope.max_crawl_depth = 4;
-    config.scope.max_requests = 800;
-    config.scope.concurrency = 3;
-    config.scope.timeout_ms = 7_000;
+    config.scope.max_crawl_depth = 64;
+    config.scope.max_requests = 1_000_000;
+    config.scope.concurrency = 32;
+    config.scope.timeout_ms = 60_000;
   }
 
   if (environment === "authorized_production") {
-    config.scope.max_crawl_depth = Math.min(config.scope.max_crawl_depth, 2);
-    config.scope.max_requests = Math.min(config.scope.max_requests, 350);
-    config.scope.concurrency = Math.min(config.scope.concurrency, 2);
-    config.scope.timeout_ms = Math.min(config.scope.timeout_ms, 5_000);
-    config.scope.response_limit_bytes = Math.min(config.scope.response_limit_bytes, 512_000);
-    config.scope.redirect_limit = Math.min(config.scope.redirect_limit, 3);
-    config.scope.retry_limit = 0;
+    // Size/budget limits are intentionally NOT clamped — an authorized operator
+    // runs a full check (gated behind .well-known ownership verification). Only
+    // the safety posture is pinned: no private networks, no state-changing or
+    // timing probes.
     config.scope.allow_private_networks = false;
     config.scope.allow_non_idempotent_methods = false;
     config.scope.enable_timing_probes = false;

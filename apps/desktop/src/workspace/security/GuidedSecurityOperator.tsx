@@ -251,17 +251,12 @@ export function GuidedSecurityOperator() {
     setEnvironment(value);
     if (depth !== "custom") resetForTarget(target, value, depth);
     else if (value === "authorized_production") {
+      // Full check: size/budget limits are not clamped for authorized production
+      // (ownership is proven via .well-known verification). Only safety pinned.
       setConfig((current) => ({
         ...current,
         scope: {
           ...current.scope,
-          max_crawl_depth: Math.min(current.scope.max_crawl_depth, 2),
-          max_requests: Math.min(current.scope.max_requests, 350),
-          concurrency: Math.min(current.scope.concurrency, 2),
-          timeout_ms: Math.min(current.scope.timeout_ms, 5_000),
-          response_limit_bytes: Math.min(current.scope.response_limit_bytes, 512_000),
-          redirect_limit: Math.min(current.scope.redirect_limit, 3),
-          retry_limit: 0,
           allow_private_networks: false,
           allow_non_idempotent_methods: false,
           enable_timing_probes: false,
@@ -508,10 +503,10 @@ export function GuidedSecurityOperator() {
           <details className="ws-guided-advanced" open={advancedOpen} onToggle={(event) => setAdvancedOpen(event.currentTarget.open)}>
             <summary>Advanced configuration</summary>
             <div className="ws-guided-limits">
-              <label className="ws-field"><span>Max requests</span><input type="number" min={1} max={2000} value={config.scope.max_requests} onChange={(event) => patchScope({ max_requests: Number(event.target.value) })}/></label>
-              <label className="ws-field"><span>Crawl depth</span><input type="number" min={0} max={8} value={config.scope.max_crawl_depth} onChange={(event) => patchScope({ max_crawl_depth: Number(event.target.value) })}/></label>
-              <label className="ws-field"><span>Concurrency</span><input type="number" min={1} max={8} value={config.scope.concurrency} onChange={(event) => patchScope({ concurrency: Number(event.target.value) })}/></label>
-              <label className="ws-field"><span>Timeout ms</span><input type="number" min={500} max={30000} value={config.scope.timeout_ms} onChange={(event) => patchScope({ timeout_ms: Number(event.target.value) })}/></label>
+              <label className="ws-field"><span>Max requests</span><input type="number" min={1} max={1000000} value={config.scope.max_requests} onChange={(event) => patchScope({ max_requests: Number(event.target.value) })}/></label>
+              <label className="ws-field"><span>Crawl depth</span><input type="number" min={0} max={64} value={config.scope.max_crawl_depth} onChange={(event) => patchScope({ max_crawl_depth: Number(event.target.value) })}/></label>
+              <label className="ws-field"><span>Concurrency</span><input type="number" min={1} max={64} value={config.scope.concurrency} onChange={(event) => patchScope({ concurrency: Number(event.target.value) })}/></label>
+              <label className="ws-field"><span>Timeout ms</span><input type="number" min={500} max={600000} value={config.scope.timeout_ms} onChange={(event) => patchScope({ timeout_ms: Number(event.target.value) })}/></label>
             </div>
             <div className="ws-guided-grid">
               <label className="ws-field"><span>Allowed paths</span><textarea rows={3} value={config.scope.allowed_paths.join("\n")} onChange={(event) => patchScope({ allowed_paths: lines(event.target.value) })}/></label>
