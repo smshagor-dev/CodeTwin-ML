@@ -206,10 +206,9 @@ function WebsiteAuthorization({ url }: { url: string }) {
         </button>
       ) : (
         <>
-          <pre style={{ padding: 10, background: "var(--ws-surface)", border: "1px solid var(--ws-border)", borderRadius: 6, fontSize: 12, whiteSpace: "pre-wrap", wordBreak: "break-all", margin: "8px 0" }}>{challenge.file_content}</pre>
-          <p className="ws-form-help" style={{ wordBreak: "break-all" }}>URL: {challenge.well_known_url}</p>
+          <p className="ws-form-help" style={{ wordBreak: "break-all" }}>Publish at: {challenge.well_known_url}</p>
           <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 6 }}>
-            <button className="ws-button" onClick={() => void download()}>Download .txt file</button>
+            <button className="ws-button ws-button-primary" onClick={() => void download()}>Download HTML file</button>
             <button className="ws-button ws-button-secondary" disabled={busy} onClick={() => void verify()}>{busy ? "Verifying…" : "Verify"}</button>
           </div>
         </>

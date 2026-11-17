@@ -98,10 +98,9 @@ export function ScanAuthorizationPanel() {
           <div className="mal-block">
             <h4>1. Publish this file</h4>
             <p className="mal-mono"><b>URL:</b> {challenge.well_known_url}</p>
-            <p className="mal-mono"><b>File:</b> {challenge.file_name} (Content-Type text/plain)</p>
-            <pre className="mal-list" style={{ padding: 10, whiteSpace: "pre-wrap", wordBreak: "break-all" }}>{challenge.file_content}</pre>
+            <p className="mal-mono"><b>File:</b> {challenge.file_name} (Content-Type text/html) — shows a centered "You are verified with CodeTwin" page with a hidden token.</p>
             <div className="soc-actions" style={{ marginTop: 8 }}>
-              <button className="ws-button" disabled={busy} onClick={() => void download()}>Download .txt file</button>
+              <button className="ws-button ws-button-primary" disabled={busy} onClick={() => void download()}>Download HTML file</button>
             </div>
           </div>
           <div className="mal-block">

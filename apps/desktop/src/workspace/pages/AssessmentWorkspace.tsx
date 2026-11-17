@@ -1067,10 +1067,9 @@ export function AssessmentWorkspace() {
           <strong>Prove ownership{webAuthChallenge ? ` of ${webAuthChallenge.host}` : ""}</strong>
           <p className="ws-form-help">Download the verification page and publish it at your site root (<code>{webAuthChallenge?.file_name ?? "codetwin-verification.html"}</code>), then Verify. You cannot authorize &amp; scan until this passes.</p>
           {webAuthChallenge ? <>
-            <pre style={{ padding: 10, background: "var(--ws-surface)", border: "1px solid var(--ws-border)", borderRadius: 6, fontSize: 12, whiteSpace: "pre-wrap", wordBreak: "break-all", margin: "8px 0" }}>{webAuthChallenge.file_content}</pre>
-            <p className="ws-form-help" style={{ wordBreak: "break-all" }}>URL: {webAuthChallenge.well_known_url}</p>
+            <p className="ws-form-help" style={{ wordBreak: "break-all" }}>Publish at: {webAuthChallenge.well_known_url}</p>
             <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap", marginTop: 6 }}>
-              <button className="ws-button" onClick={() => void downloadWebAuthFile()}>Download .txt file</button>
+              <button className="ws-button ws-button-primary" onClick={() => void downloadWebAuthFile()}>Download HTML file</button>
               <button className="ws-button ws-button-secondary" disabled={webAuthBusy} onClick={() => void verifyWebAuth()}>{webAuthBusy ? "Verifying…" : "Verify"}</button>
               <span className={"ws-status ws-status-" + (webAuthStatus === "verified" ? "active" : webAuthStatus === "failed" ? "offline" : "configured")}>{webAuthStatus}</span>
             </div>
