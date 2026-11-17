@@ -1065,7 +1065,7 @@ export function AssessmentWorkspace() {
         <p className="ws-form-help">This confirmation is recorded and remembered for this target. CodeTwin runs a bounded, authorized-production assessment — no destructive or state-changing actions.</p>
         <div style={{ marginTop: 12, paddingTop: 12, borderTop: "1px solid var(--ws-border)" }}>
           <strong>Prove ownership{webAuthChallenge ? ` of ${webAuthChallenge.host}` : ""}</strong>
-          <p className="ws-form-help">Publish the verification file at your site's <code>/.well-known/</code>, then Verify. You cannot authorize &amp; scan until this passes.</p>
+          <p className="ws-form-help">Download the verification page and publish it at your site root (<code>{webAuthChallenge?.file_name ?? "codetwin-verification.html"}</code>), then Verify. You cannot authorize &amp; scan until this passes.</p>
           {webAuthChallenge ? <>
             <pre style={{ padding: 10, background: "var(--ws-surface)", border: "1px solid var(--ws-border)", borderRadius: 6, fontSize: 12, whiteSpace: "pre-wrap", wordBreak: "break-all", margin: "8px 0" }}>{webAuthChallenge.file_content}</pre>
             <p className="ws-form-help" style={{ wordBreak: "break-all" }}>URL: {webAuthChallenge.well_known_url}</p>

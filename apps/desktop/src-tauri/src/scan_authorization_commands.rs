@@ -25,8 +25,8 @@ use tauri::Manager;
 
 type Out<T> = Result<T, String>;
 
-const WELL_KNOWN_PATH: &str = "/.well-known/codetwin-site-verification.txt";
-const FILE_NAME: &str = "codetwin-site-verification.txt";
+const VERIFY_PATH: &str = "/codetwin-verification.html";
+const FILE_NAME: &str = "codetwin-verification.html";
 
 fn open_db(app: &tauri::AppHandle) -> Out<Database> {
     let dir = app.path().codetwin_data_dir().map_err(|e| e.to_string())?;
@@ -54,8 +54,43 @@ fn parse_host(input: &str) -> Option<String> {
     Some(authority.to_lowercase())
 }
 
+/// The designed verification page. A visible, centered "You are verified with
+/// CodeTwin" card, plus the token carried as HIDDEN text (a comment and a
+/// `display:none` span) that the verifier matches against.
 fn token_content(token: &str) -> String {
-    format!("codetwin-site-verification={token}\n")
+    format!(
+        "<!doctype html>\n\
+<html lang=\"en\">\n\
+<head>\n\
+<meta charset=\"utf-8\">\n\
+<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n\
+<meta name=\"codetwin-site-verification\" content=\"{token}\">\n\
+<title>CodeTwin Verification</title>\n\
+<style>\n\
+  html,body{{height:100%;margin:0}}\n\
+  body{{display:flex;align-items:center;justify-content:center;\n\
+    font-family:system-ui,-apple-system,'Segoe UI',Roboto,sans-serif;\n\
+    background:#0b0f17;color:#e6edf3;text-align:center}}\n\
+  .card{{padding:40px 48px;border:1px solid #1f2a3a;border-radius:16px;\n\
+    background:#111826;box-shadow:0 10px 40px rgba(0,0,0,.4);max-width:420px}}\n\
+  .badge{{width:56px;height:56px;border-radius:50%;background:#15b981;\n\
+    display:flex;align-items:center;justify-content:center;margin:0 auto 16px;\n\
+    font-size:30px;color:#04120b;font-weight:700}}\n\
+  h1{{font-size:22px;margin:0 0 8px}}\n\
+  p{{margin:0;color:#8b98a9;font-size:13px;line-height:1.5}}\n\
+</style>\n\
+</head>\n\
+<body>\n\
+  <main class=\"card\">\n\
+    <div class=\"badge\">&#10003;</div>\n\
+    <h1>You are verified with CodeTwin</h1>\n\
+    <p>This site's ownership has been proven for authorized security testing.</p>\n\
+  </main>\n\
+  <!-- codetwin-site-verification={token} -->\n\
+  <span style=\"display:none\" data-codetwin-verification=\"{token}\">codetwin-site-verification={token}</span>\n\
+</body>\n\
+</html>\n"
+    )
 }
 
 /// The challenge the operator must satisfy.
@@ -101,12 +136,12 @@ pub async fn create_scan_authorization(
         )
         .map_err(|e| e.to_string())?;
 
-        let well_known_url = format!("https://{host}{WELL_KNOWN_PATH}");
+        let well_known_url = format!("https://{host}{VERIFY_PATH}");
         let file_content = token_content(&token);
         let instructions = format!(
-            "Publish a file named `{FILE_NAME}` containing the line below at \
-             {well_known_url} (it must return HTTP 200 as plain text), then verify. \
-             Only do this for a host you control."
+            "Download `{FILE_NAME}` and publish it at your site root so it is reachable at \
+             {well_known_url} (HTTP 200). It shows a centered \"You are verified with CodeTwin\" \
+             page and carries a hidden token. Then verify. Only do this for a host you control."
         );
         Ok(ScanAuthChallenge {
             id,
@@ -148,7 +183,7 @@ pub async fn verify_scan_authorization(app: tauri::AppHandle, id: String) -> Out
             .map_err(|e| e.to_string())?;
         let (host, token) = row.ok_or_else(|| "authorization not found".to_string())?;
 
-        let url = format!("https://{host}{WELL_KNOWN_PATH}");
+        let url = format!("https://{host}{VERIFY_PATH}");
         let client = reqwest::blocking::Client::builder()
             .timeout(Duration::from_secs(20))
             .user_agent("CodeTwin-SiteVerification/1.0")

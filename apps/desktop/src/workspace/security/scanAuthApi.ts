@@ -52,8 +52,8 @@ export const scanAuthApi = {
   async pickSavePath(defaultName: string): Promise<string | null> {
     const path = await save({
       defaultPath: defaultName,
-      title: "Save the verification file to upload to your server",
-      filters: [{ name: "Text", extensions: ["txt"] }],
+      title: "Save the verification page to upload to your server",
+      filters: [{ name: "HTML", extensions: ["html"] }],
     });
     return typeof path === "string" ? path : null;
   },

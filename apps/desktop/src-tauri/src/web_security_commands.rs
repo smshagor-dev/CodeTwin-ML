@@ -113,7 +113,7 @@ pub fn start_web_security_scan(
         if !authorized {
             return Err(format!(
                 "Active scanning of '{host}' is not authorized. Prove ownership first in \
-                 Scan Authorization: publish /.well-known/codetwin-site-verification.txt and verify."
+                 Scan Authorization: publish codetwin-verification.html at your site root and verify."
             ));
         }
     }

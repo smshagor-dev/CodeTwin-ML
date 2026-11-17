@@ -199,7 +199,7 @@ function WebsiteAuthorization({ url }: { url: string }) {
         <strong>Authorize for active scanning</strong>
         <span className={"ws-status ws-status-" + tone}>{status === "idle" ? "not set up" : status}</span>
       </div>
-      <p className="ws-form-help">Prove you control this site by publishing a <code>.well-known</code> file, then verify. Required before active scanning.</p>
+      <p className="ws-form-help">Prove you control this site: download the verification page and publish it at your site root, then verify. Required before active scanning.</p>
       {!challenge ? (
         <button className="ws-button ws-button-secondary" disabled={busy} onClick={() => void create()}>
           {busy ? "Preparing…" : (status === "verified" ? "Re-authorize" : "Set up authorization")}
