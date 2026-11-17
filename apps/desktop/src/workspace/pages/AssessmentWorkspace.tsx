@@ -7,6 +7,7 @@ import { Icon, type IconName } from "../Icon";
 import { PerformanceControls } from "../PerformanceControls";
 import { navigate } from "../routes";
 import { GUIDED_AUTHORIZATION_STATEMENT } from "../security/guidedSecurityModel";
+import { scanAuthApi, type ScanAuthChallenge, type ScanAuthStatus } from "../security/scanAuthApi";
 import type { GuidedSecuritySessionRecord, WebsiteRecord } from "../types";
 import { Modal } from "../ui";
 import { useWorkspace } from "../WorkspaceContext";
@@ -469,6 +470,10 @@ export function AssessmentWorkspace() {
   // Web authorization popup — asked once per target, then remembered.
   const [authTarget, setAuthTarget] = useState<WebsiteRecord | null>(null);
   const [authConfirmed, setAuthConfirmed] = useState(false);
+  const [webAuthChallenge, setWebAuthChallenge] = useState<ScanAuthChallenge | null>(null);
+  const [webAuthStatus, setWebAuthStatus] = useState<ScanAuthStatus | "idle">("idle");
+  const [webAuthBusy, setWebAuthBusy] = useState(false);
+  const [webAuthMsg, setWebAuthMsg] = useState<string | null>(null);
   // Severity/issue drill-down modal opened from the review stats cards.
   const [issueModal, setIssueModal] = useState<ReviewSeverityFilter | null>(null);
   const reviewSectionRef = useRef<HTMLDivElement | null>(null);
@@ -832,10 +837,39 @@ export function AssessmentWorkspace() {
     if (isWebAuthorized(target.id)) { void runWebScan(target); return; }
     setAuthConfirmed(false);
     setAuthTarget(target);
+    // Open a .well-known proof-of-control challenge for this host so the operator
+    // can download the verification file and prove ownership before scanning.
+    setWebAuthChallenge(null);
+    setWebAuthStatus("idle");
+    setWebAuthMsg(null);
+    void scanAuthApi.create(target.normalized_url)
+      .then((c) => { setWebAuthChallenge(c); setWebAuthStatus(c.status); })
+      .catch((e) => setWebAuthMsg(String(e)));
+  }
+
+  async function downloadWebAuthFile() {
+    if (!webAuthChallenge) return;
+    setWebAuthMsg(null);
+    try {
+      const path = await scanAuthApi.pickSavePath(webAuthChallenge.file_name);
+      if (!path) return;
+      const bytes = await scanAuthApi.saveFile(webAuthChallenge.id, path);
+      setWebAuthMsg(`Saved ${bytes} bytes. Upload it to ${webAuthChallenge.well_known_url}, then Verify.`);
+    } catch (e) { setWebAuthMsg(String(e)); }
+  }
+
+  async function verifyWebAuth() {
+    if (!webAuthChallenge) return;
+    setWebAuthBusy(true); setWebAuthMsg(null);
+    try {
+      const r = await scanAuthApi.verify(webAuthChallenge.id);
+      setWebAuthStatus(r.status);
+      setWebAuthMsg(`${r.host}: ${r.status} — ${r.detail}`);
+    } catch (e) { setWebAuthMsg(String(e)); } finally { setWebAuthBusy(false); }
   }
 
   function confirmWebAuth() {
-    if (!authTarget || !authConfirmed) return;
+    if (!authTarget || !authConfirmed || webAuthStatus !== "verified") return;
     rememberWebAuth(authTarget.id);
     const target = authTarget;
     setAuthTarget(null);
@@ -1019,7 +1053,7 @@ export function AssessmentWorkspace() {
         description={authTarget ? `Before CodeTwin tests ${authTarget.display_name} (${authTarget.normalized_url}), confirm you are allowed to.` : ""}
         footer={<>
           <button className="ws-button ws-button-secondary" onClick={() => setAuthTarget(null)}>Cancel</button>
-          <button className="ws-button ws-button-primary" onClick={confirmWebAuth} disabled={!authConfirmed}>
+          <button className="ws-button ws-button-primary" onClick={confirmWebAuth} disabled={!authConfirmed || webAuthStatus !== "verified"}>
             <Icon name="security"/>Authorize &amp; scan
           </button>
         </>}
@@ -1029,6 +1063,20 @@ export function AssessmentWorkspace() {
           <span>{GUIDED_AUTHORIZATION_STATEMENT}</span>
         </label>
         <p className="ws-form-help">This confirmation is recorded and remembered for this target. CodeTwin runs a bounded, authorized-production assessment — no destructive or state-changing actions.</p>
+        <div style={{ marginTop: 12, paddingTop: 12, borderTop: "1px solid var(--ws-border)" }}>
+          <strong>Prove ownership{webAuthChallenge ? ` of ${webAuthChallenge.host}` : ""}</strong>
+          <p className="ws-form-help">Publish the verification file at your site's <code>/.well-known/</code>, then Verify. You cannot authorize &amp; scan until this passes.</p>
+          {webAuthChallenge ? <>
+            <pre style={{ padding: 10, background: "var(--ws-surface)", border: "1px solid var(--ws-border)", borderRadius: 6, fontSize: 12, whiteSpace: "pre-wrap", wordBreak: "break-all", margin: "8px 0" }}>{webAuthChallenge.file_content}</pre>
+            <p className="ws-form-help" style={{ wordBreak: "break-all" }}>URL: {webAuthChallenge.well_known_url}</p>
+            <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap", marginTop: 6 }}>
+              <button className="ws-button" onClick={() => void downloadWebAuthFile()}>Download .txt file</button>
+              <button className="ws-button ws-button-secondary" disabled={webAuthBusy} onClick={() => void verifyWebAuth()}>{webAuthBusy ? "Verifying…" : "Verify"}</button>
+              <span className={"ws-status ws-status-" + (webAuthStatus === "verified" ? "active" : webAuthStatus === "failed" ? "offline" : "configured")}>{webAuthStatus}</span>
+            </div>
+          </> : <p className="ws-form-help" role="status">Preparing verification challenge…</p>}
+          {webAuthMsg && <p className="ws-form-help" role="status">{webAuthMsg}</p>}
+        </div>
       </Modal>
     </div>
   );
