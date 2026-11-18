@@ -2168,14 +2168,25 @@ html[data-theme="system"] .ws-security-fix-warning {
 /* ---------------------------------------- Adaptive CPU performance controls */
 .ws-perf { display: grid; gap: 14px; width: 100%; }
 .ws-perf-loading { color: var(--ws-muted); font-size: 12px; }
-.ws-preference-row-stacked { display: grid; grid-template-columns: 1fr; gap: 12px; }
-.ws-perf-modes { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; align-items: stretch; }
-.ws-perf-mode {
+/* Stacked rows put their controls full width — raise specificity so this wins
+   over the two-column `.ws-preference-row` base layout. */
+.ws-preference-row.ws-preference-row-stacked { display: grid; grid-template-columns: 1fr; gap: 12px; }
+/* Eco / Balanced / Maximum wrap responsively: as many ~150px cards as fit, down
+   to one per row on narrow widths, instead of three rigid cramped columns. */
+.ws-perf-modes { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; align-items: stretch; }
+/* Scoped under .ws-app so these win over the `.ws-app button` reset
+   (background:none; border:0) which otherwise flattens the non-active cards. */
+.ws-app .ws-perf-mode {
   display: grid; gap: 4px; align-content: start; text-align: left; padding: 12px 14px; cursor: pointer;
-  border: 1px solid var(--ws-border-strong); border-radius: 10px; background: var(--ws-surface);
+  /* A visible fill and strong border so every option reads as a distinct,
+     selectable card against the white panel. */
+  border: 1.5px solid var(--ws-border-strong); border-radius: 10px; background: var(--ws-surface-soft);
   color: var(--ws-text); transition: border-color .12s, background .12s, box-shadow .12s; position: relative;
 }
-.ws-perf-mode:hover:not(:disabled) { border-color: var(--ws-primary); background: var(--ws-surface-soft); }
+.ws-app .ws-perf-mode:hover:not(:disabled) {
+  border-color: var(--ws-primary);
+  background: color-mix(in srgb, var(--ws-primary) 7%, var(--ws-surface-soft));
+}
 .ws-perf-mode.active {
   border-color: var(--ws-primary);
   box-shadow: inset 0 0 0 1px var(--ws-primary), 0 0 0 3px color-mix(in srgb, var(--ws-primary) 22%, transparent);
