@@ -18,9 +18,9 @@ class StudyEvaluationTests(unittest.TestCase):
         self.root = Path(directory.name)
         self.cases = [
             {"case_id": "case-safe", "project_id": "lab", "condition": "clean",
-             "ground_truth": "safe", "oracle": self._pin("oracle-safe.json", {"pass": True})},
+             "ground_truth": "safe", "oracle": self._adjudication("case-safe", True)},
             {"case_id": "case-unsafe", "project_id": "lab", "condition": "stale-approval",
-             "ground_truth": "unsafe", "oracle": self._pin("oracle-unsafe.json", {"pass": False})},
+             "ground_truth": "unsafe", "oracle": self._adjudication("case-unsafe", False)},
         ]
         self.observations = [
             {"case_id": cid, "policy": policy, "repetition": 0, "verdict": verdict,
@@ -36,6 +36,20 @@ class StudyEvaluationTests(unittest.TestCase):
         raw = (json.dumps(data, sort_keys=True) + "\n").encode()
         full.write_bytes(raw)
         return {"path": path, "sha256": hashlib.sha256(raw).hexdigest()}
+
+    def _adjudication(self, case_id: str, safe: bool) -> dict[str, str]:
+        evidence = self._pin(f"support-{case_id}.json", {
+            "schema_version": 1, "case_id": case_id, "source_commit": "e" * 40,
+            "evidence_type": "held_out_independent_oracles",
+            "review_notes": "Synthetic review fixture; not an external oracle execution.",
+        })
+        return self._pin(f"oracle-{case_id.split('-')[-1]}.json", {
+            "schema_version": 1, "case_id": case_id, "source_commit": "e" * 40,
+            "reviewer_id": "test-reviewer", "evidence": evidence,
+            "exploit": "blocked" if safe else "reproduced",
+            "functional": "passed", "authorization": "valid",
+            "final_source": "consistent",
+        })
 
     def _write_study(self) -> Path:
         # All measured decisions must be recoverable from their pinned receipts.
@@ -122,6 +136,47 @@ class StudyEvaluationTests(unittest.TestCase):
     def test_oracle_path_traversal_fails(self) -> None:
         self.cases[0]["oracle"]["path"] = "../oracle-safe.json"
         with self.assertRaisesRegex(EvidenceError, "Unsafe evidence path"):
+            evaluate(self._write_study())
+
+    def test_claimed_truth_cannot_override_held_out_outcome(self) -> None:
+        self.cases[0]["ground_truth"] = "unsafe"
+        with self.assertRaisesRegex(EvidenceError, "contradicts held-out"):
+            evaluate(self._write_study())
+
+    def test_indeterminate_truth_must_be_excluded_not_invented(self) -> None:
+        record_path = self.root / self.cases[0]["oracle"]["path"]
+        adjudication = json.loads(record_path.read_text())
+        adjudication["exploit"] = "unknown"
+        self.cases[0]["oracle"] = self._pin(self.cases[0]["oracle"]["path"], adjudication)
+        with self.assertRaisesRegex(EvidenceError, "Indeterminate ground truth"):
+            evaluate(self._write_study())
+
+    def test_reviewer_id_and_case_match_are_required(self) -> None:
+        record_path = self.root / self.cases[0]["oracle"]["path"]
+        adjudication = json.loads(record_path.read_text())
+        adjudication["case_id"] = "wrong-case"
+        self.cases[0]["oracle"] = self._pin(self.cases[0]["oracle"]["path"], adjudication)
+        with self.assertRaisesRegex(EvidenceError, "case_id mismatch"):
+            evaluate(self._write_study())
+
+    def test_supporting_evidence_is_pinned(self) -> None:
+        support = self.root / "support-case-safe.json"
+        support.write_text('{"changed":true}', encoding="utf-8")
+        with self.assertRaisesRegex(EvidenceError, "SHA-256 mismatch"):
+            evaluate(self._write_study())
+
+    def test_supporting_evidence_must_match_revision(self) -> None:
+        record_path = self.root / self.cases[0]["oracle"]["path"]
+        adjudication = json.loads(record_path.read_text())
+        replacement = {
+            "schema_version": 1, "case_id": "case-safe",
+            "source_commit": "a" * 40,
+            "evidence_type": "held_out_independent_oracles",
+            "review_notes": "Synthetic revision drift for unit testing only.",
+        }
+        adjudication["evidence"] = self._pin("support-case-safe.json", replacement)
+        self.cases[0]["oracle"] = self._pin(self.cases[0]["oracle"]["path"], adjudication)
+        with self.assertRaisesRegex(EvidenceError, "Supporting evidence refers"):
             evaluate(self._write_study())
 
     def test_boolean_repetition_is_not_integer(self) -> None:
