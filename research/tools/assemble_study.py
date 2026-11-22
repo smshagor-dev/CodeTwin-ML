@@ -121,8 +121,24 @@ def assemble(config_path: Path) -> tuple[Path, dict[str, Any]]:
             if policy == "codetwin_v1_internal":
                 _check(receipt.get("source_commit") == cfg["source_commit"] and
                        receipt.get("claim_scope") is not None and
-                       receipt.get("latest_internal_status") is not None,
+                       receipt.get("source") ==
+                       "Read-only SQLite snapshot of codetwin-core/src/repair_workflow.rs tables",
                        f"{case_id}: baseline is not an original CodeTwin v1 export")
+                status = receipt.get("latest_internal_status")
+                expected_baseline = ("verified" if status == "verified" else
+                                     "rejected" if status == "mismatch" else
+                                     "inconclusive" if status in
+                                     ("incomplete", "applied_finding_open", "not_run")
+                                     else None)
+                _check(expected_baseline is not None and
+                       receipt["verdict"] == expected_baseline,
+                       f"{case_id}: baseline verdict contradicts original verifier status")
+                runs = receipt.get("verification_runs")
+                _check(type(runs) is list and
+                       (not runs if status == "not_run" else
+                        bool(runs) and type(runs[0]) is dict and
+                        runs[0].get("status") == status),
+                       f"{case_id}: baseline verification history is inconsistent")
             _check(type(ref) is dict and type(ref.get("path")) is str and
                    ref["path"] not in seen_receipts,
                    f"{case_id}: reused policy receipt; repetitions must be distinct")
