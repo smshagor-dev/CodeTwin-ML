@@ -15,6 +15,11 @@ from pathlib import Path
 import re
 from typing import Any
 
+# Support both 'python -m research.tools.X' and documented direct-script CLI.
+if __package__ in (None, ""):
+    import sys
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
 from research.tools.adjudication import AdjudicationError, adjudicate, check_support
 
 HEX64 = re.compile(r"[0-9a-f]{64}\Z")
