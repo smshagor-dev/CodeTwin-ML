@@ -28,6 +28,14 @@ python research/tools/oracle_runner.py --spec /path/to/approved-spec.json --outp
 
 The runner returns \`verification.json\` and \`execution.json\`; these are not self-authenticating trust anchors. **Zero actual Docker oracles, production CodeTwin repair integrations, or real vulnerability datasets have been executed in this milestone.** The newly added runner-specific test suite passed 25/25 tests locally without Docker, but GitHub Actions still cannot allocate runners (issue #47). A reviewed and pinned oracle image and independent ground truth remain prerequisites to publishable original-research evidence.
 
+## Phase 4: read-only actual CodeTwin v1.0.0 baseline
+
+The experimental evidence package now includes \`research/tools/export_baseline.py\`, a read-only SQLite exporter mapped to the real \`VerifiedRepairService\` persisted tables in \`crates/codetwin-core/src/repair_workflow.rs\`. It captures the unchanged v1.0.0 file-hash/finding-state verdict, validates run/item consistency, and pseudonymizes case, project, run, and path identifiers using a separately held HMAC key.
+
+This allows future **paired** studies to distinguish what CodeTwin's existing verification claims from independently established exploit/regression correctness. Internal \`verified\` is **not** evidence that a vulnerability was fixed. See [the controlled baseline protocol](protocol/baseline-export.md) for authorized offline SQLite backup, CLI syntax, privacy limitations and study pairing.
+
+In the current local workspace, the exporter passed **22/22** SQLite fixture tests (and 47/47 available oracle-runner + exporter tests in total). No production database, real vulnerable-project experiment, full repository CI or external Docker oracle was executed as part of this step. The project's hosted CI runner issue remains open.
+
 ## Baseline provenance
 
 - Freeze an exact 40-character source commit. The research branch started from e1af74c3b7c41b50e9873024e463c2658eb229d9; this does not prove any local production binary uses that commit.
