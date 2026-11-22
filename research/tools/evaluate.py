@@ -1,0 +1,217 @@
+#!/usr/bin/env python3
+"""Evaluate independent repair-verification observations against pinned ground truth.
+
+This is research infrastructure, not CodeTwin's verification engine. It does not
+infer truth from a CodeTwin verdict or consider a signature proof of correctness.
+"""
+
+from __future__ import annotations
+
+import argparse
+from collections import Counter
+import hashlib
+import json
+from pathlib import Path
+import re
+from typing import Any
+
+HEX64 = re.compile(r"[0-9a-f]{64}\Z")
+HEX40 = re.compile(r"[0-9a-f]{40}\Z")
+VERDICTS = frozenset({"verified", "rejected", "inconclusive"})
+TRUTH = frozenset({"safe", "unsafe"})
+
+
+class EvidenceError(ValueError):
+    """Malformed, incomplete, unpaired or non-reproducible experiment input."""
+
+
+def _no_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    data: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in data:
+            raise EvidenceError(f"Duplicate JSON key: {key}")
+        data[key] = value
+    return data
+
+
+def _parse_json(raw: bytes, label: str) -> Any:
+    try:
+        return json.loads(
+            raw.decode("utf-8"), object_pairs_hook=_no_duplicate_keys,
+            parse_constant=lambda constant: (_ for _ in ()).throw(
+                EvidenceError(f"Non-finite JSON number in {label}: {constant}")
+            ),
+        )
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise EvidenceError(f"Invalid JSON in {label}: {exc}") from exc
+
+
+def _require(condition: bool, message: str) -> None:
+    if not condition:
+        raise EvidenceError(message)
+
+
+def _is_id(value: Any) -> bool:
+    return isinstance(value, str) and bool(re.fullmatch(r"[a-zA-Z0-9_.:-]{1,100}", value))
+
+
+def _inside(root: Path, relative: str) -> Path:
+    _require(isinstance(relative, str) and bool(relative), "Missing evidence path")
+    rel = Path(relative)
+    _require(not rel.is_absolute() and ".." not in rel.parts, "Unsafe evidence path")
+    path = (root / rel).resolve()
+    _require(path.is_relative_to(root.resolve()) and path.is_file(),
+             f"Evidence path missing or outside study root: {relative}")
+    return path
+
+
+def _read_pinned(root: Path, reference: Any) -> Any:
+    _require(isinstance(reference, dict) and set(reference) == {"path", "sha256"},
+             "Evidence reference must contain only path and sha256")
+    expected = reference["sha256"]
+    _require(isinstance(expected, str) and HEX64.fullmatch(expected) is not None,
+             "Invalid SHA-256 pin")
+    path = _inside(root, reference["path"])
+    raw = path.read_bytes()
+    actual = hashlib.sha256(raw).hexdigest()
+    _require(actual == expected, f"SHA-256 mismatch: {reference['path']}")
+    return _parse_json(raw, reference["path"])
+
+
+def _validated_study(manifest_path: Path) -> tuple[dict[str, Any], list[Any], list[Any]]:
+    manifest_path = manifest_path.resolve()
+    manifest = _parse_json(manifest_path.read_bytes(), str(manifest_path))
+    _require(isinstance(manifest, dict), "Manifest must be an object")
+    required = {"schema_version", "study_id", "source_commit", "dataset_id", "repetitions",
+                "policies", "ground_truth", "observations"}
+    _require(set(manifest) == required and manifest["schema_version"] == 1,
+             "Unsupported or incomplete research manifest")
+    _require(_is_id(manifest["study_id"]) and _is_id(manifest["dataset_id"]),
+             "Invalid study or dataset ID")
+    sha = manifest["source_commit"]
+    _require(isinstance(sha, str) and HEX40.fullmatch(sha) is not None,
+             "source_commit must be an exact 40-character Git SHA")
+    repetitions = manifest["repetitions"]
+    _require(type(repetitions) is int and 1 <= repetitions <= 100,
+             "repetitions must be 1..100")
+    policies = manifest["policies"]
+    _require(isinstance(policies, list) and len(policies) >= 2
+             and all(_is_id(p) for p in policies) and len(set(policies)) == len(policies),
+             "At least two unique comparison policies required")
+    root = manifest_path.parent
+    truth = _read_pinned(root, manifest["ground_truth"])
+    observations = _read_pinned(root, manifest["observations"])
+    _require(isinstance(truth, list) and len(truth) > 0, "Empty ground truth")
+    _require(isinstance(observations, list), "Observations must be an array")
+    return manifest, truth, observations
+
+
+def evaluate(manifest_path: Path) -> dict[str, Any]:
+    """Reject unpaired or unsupported data instead of inflating success metrics."""
+    manifest, cases, records = _validated_study(manifest_path)
+    root = manifest_path.resolve().parent
+    ground_truth: dict[str, dict[str, Any]] = {}
+    for case in cases:
+        _require(isinstance(case, dict)
+                 and set(case) == {"case_id", "project_id", "condition", "ground_truth", "oracle"},
+                 "Invalid case schema")
+        case_id = case["case_id"]
+        _require(_is_id(case_id) and case_id not in ground_truth, "Duplicate/invalid case ID")
+        _require(_is_id(case["project_id"]) and _is_id(case["condition"]),
+                 "Case project and condition must be identified")
+        _require(isinstance(case["ground_truth"], str) and case["ground_truth"] in TRUTH,
+                 "Ground truth must be safe/unsafe")
+        # Oracle evidence is separate from CodeTwin's own decision receipts.
+        _read_pinned(root, case["oracle"])
+        ground_truth[case_id] = case
+
+    seen: set[tuple[str, str, int]] = set()
+    counts = {policy: Counter() for policy in manifest["policies"]}
+    by_condition: dict[str, dict[str, Counter[str]]] = {
+        policy: {} for policy in manifest["policies"]
+    }
+    for obs in records:
+        _require(isinstance(obs, dict) and set(obs) == {
+            "case_id", "policy", "repetition", "verdict", "elapsed_ms", "receipt"
+        }, "Invalid observation schema")
+        case_id, policy, repetition = obs["case_id"], obs["policy"], obs["repetition"]
+        _require(_is_id(case_id) and _is_id(policy) and case_id in ground_truth and policy in counts,
+                 "Observation has unknown case or policy")
+        _require(type(repetition) is int and 0 <= repetition < manifest["repetitions"],
+                 "Invalid repetition index")
+        key = (case_id, policy, repetition)
+        _require(key not in seen, "Duplicate observation")
+        seen.add(key)
+        verdict = obs["verdict"]
+        _require(isinstance(verdict, str) and verdict in VERDICTS, "Invalid decision verdict")
+        elapsed = obs["elapsed_ms"]
+        _require(type(elapsed) in (int, float) and 0 <= elapsed < 1e9,
+                 "Invalid elapsed_ms")
+        _read_pinned(root, obs["receipt"])
+        truth = ground_truth[case_id]["ground_truth"]
+        condition = ground_truth[case_id]["condition"]
+        for counter in (counts[policy], by_condition[policy].setdefault(condition, Counter())):
+            counter["total"] += 1
+            counter["safe" if truth == "safe" else "unsafe"] += 1
+            counter[verdict] += 1
+            if verdict == "verified" and truth == "unsafe":
+                counter["false_verified"] += 1
+            if verdict == "rejected" and truth == "safe":
+                counter["false_rejected"] += 1
+            if verdict == "inconclusive":
+                counter["abstained"] += 1
+
+    expected = len(ground_truth) * len(counts) * manifest["repetitions"]
+    _require(len(seen) == expected,
+             f"Missing paired observations: got {len(seen)}, expected {expected}")
+
+    def rates(c: Counter[str]) -> dict[str, Any]:
+        def rate(numerator: str, denominator: str) -> float | None:
+            return c[numerator] / c[denominator] if c[denominator] else None
+        return {
+            "total": c["total"], "ground_truth_safe": c["safe"],
+            "ground_truth_unsafe": c["unsafe"],
+            "verified": c["verified"], "rejected": c["rejected"],
+            "inconclusive": c["inconclusive"],
+            "false_verified": c["false_verified"],
+            "false_rejected": c["false_rejected"],
+            "false_verified_rate_on_unsafe": rate("false_verified", "unsafe"),
+            "false_rejected_rate_on_safe": rate("false_rejected", "safe"),
+            "abstention_rate": rate("abstained", "total"),
+        }
+
+    return {
+        "schema_version": 1,
+        "study_id": manifest["study_id"],
+        "source_commit": manifest["source_commit"],
+        "dataset_id": manifest["dataset_id"],
+        "cases": len(ground_truth),
+        "repetitions": manifest["repetitions"],
+        "observation_count": len(records),
+        "results": {p: {"overall": rates(counts[p]),
+                         "by_condition": {k: rates(c) for k, c in sorted(by_condition[p].items())}}
+                    for p in manifest["policies"]},
+        "interpretation": "Descriptive, paired counts only; no statistical significance or causal novelty claim.",
+    }
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--manifest", type=Path, required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    args = parser.parse_args()
+    try:
+        report = evaluate(args.manifest)
+        target = args.output.resolve()
+        if target.exists():
+            raise EvidenceError("Output file already exists (results are immutable)")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    except (EvidenceError, OSError) as exc:
+        parser.exit(2, f"Evidence validation failed: {exc}\n")
+    print(f"Validated {report['observation_count']} paired observations -> {target}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
