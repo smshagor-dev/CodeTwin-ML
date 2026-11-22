@@ -5,6 +5,17 @@ Status: instrumentation and protocol in progress. NO measured research conclusio
 
 CodeTwin-ML v1.0.0 is the experimental platform, not the original research contribution on its own. The proposed research question is whether evidence-dependency checks, freshness-bound authorization and independent exploit/functional oracles can reduce unsafe, falsely verified repairs relative to an unchanged baseline.
 
+## Phase 5: paired evidence assembly and statistical analysis
+
+A new strictly evidence-backed study pipeline is implemented:
+
+- `research/tools/adjudication.py` derives binary ground truth from separately reviewed exploit, regression, authorization and final-source outcomes, refusing indeterminate-only labels.
+- `research/tools/assemble_study.py` checks complete case × policy × repetition pairing, validates original CodeTwin baseline receipts and evidence-gated receipts, rejects stale/tampered source references, and creates immutable audit manifests.
+- `research/tools/evaluate.py` now **requires held-out adjudication records** rather than accepting arbitrary JSON under each case's oracle path. Older unstructured oracle fixtures are deliberately incompatible.
+- `research/tools/analyze_paired.py` reports the paired difference in false-verified errors, project-cluster percentile bootstrap intervals (where eligible), safe acceptance and abstentions.
+
+See [Phase 5 study format and commands](protocol/paired-evaluation.md). The test suite contains additional synthetic regression tests; **no new GitHub CI or real dataset run is claimed**. Baseline and experimental policies have not yet been executed on the same independently audited real repair cases.
+
 ## Phase 2: Evidence-dependent verification prototype
 
 The offline experimental decision engine is now implemented in `research/tools/assurance.py` with 26 strictly synthetic mutation/fail-closed unit tests in `research/tests/test_assurance.py`.
@@ -17,7 +28,7 @@ The pinned paired evaluator now requires observation case IDs, policy names and 
 
 ## Phase 3: independent, offline oracle execution
 
-The standalone experimental runner \`research/tools/oracle_runner.py\` now supports a **digest-pinned oracle image**, two separately defined exploit/functional oracle commands, offline Docker restrictions, immutable source-tree snapshots, bounded test execution, and per-oracle receipts/log digests. Read [the execution protocol](protocol/oracle-execution.md) before using it.
+The standalone experimental runner `research/tools/oracle_runner.py` now supports a **digest-pinned oracle image**, two separately defined exploit/functional oracle commands, offline Docker restrictions, immutable source-tree snapshots, bounded test execution, and per-oracle receipts/log digests. Read [the execution protocol](protocol/oracle-execution.md) before using it.
 
 Run its local synthetic unit checks using the existing research test command, then only in a disposable host VM with a separately audited container image:
 
@@ -26,13 +37,13 @@ python -m unittest discover -s research/tests -v
 python research/tools/oracle_runner.py --spec /path/to/approved-spec.json --output-dir research/outputs/oracles
 ~~~
 
-The runner returns \`verification.json\` and \`execution.json\`; these are not self-authenticating trust anchors. **Zero actual Docker oracles, production CodeTwin repair integrations, or real vulnerability datasets have been executed in this milestone.** The newly added runner-specific test suite passed 25/25 tests locally without Docker, but GitHub Actions still cannot allocate runners (issue #47). A reviewed and pinned oracle image and independent ground truth remain prerequisites to publishable original-research evidence.
+The runner returns `verification.json` and `execution.json`; these are not self-authenticating trust anchors. **Zero actual Docker oracles, production CodeTwin repair integrations, or real vulnerability datasets have been executed in this milestone.** The newly added runner-specific test suite passed 25/25 tests locally without Docker, but GitHub Actions still cannot allocate runners (issue #47). A reviewed and pinned oracle image and independent ground truth remain prerequisites to publishable original-research evidence.
 
 ## Phase 4: read-only actual CodeTwin v1.0.0 baseline
 
-The experimental evidence package now includes \`research/tools/export_baseline.py\`, a read-only SQLite exporter mapped to the real \`VerifiedRepairService\` persisted tables in \`crates/codetwin-core/src/repair_workflow.rs\`. It captures the unchanged v1.0.0 file-hash/finding-state verdict, validates run/item consistency, and pseudonymizes case, project, run, and path identifiers using a separately held HMAC key.
+The experimental evidence package now includes `research/tools/export_baseline.py`, a read-only SQLite exporter mapped to the real `VerifiedRepairService` persisted tables in `crates/codetwin-core/src/repair_workflow.rs`. It captures the unchanged v1.0.0 file-hash/finding-state verdict, validates run/item consistency, and pseudonymizes case, project, run, and path identifiers using a separately held HMAC key.
 
-This allows future **paired** studies to distinguish what CodeTwin's existing verification claims from independently established exploit/regression correctness. Internal \`verified\` is **not** evidence that a vulnerability was fixed. See [the controlled baseline protocol](protocol/baseline-export.md) for authorized offline SQLite backup, CLI syntax, privacy limitations and study pairing.
+This allows future **paired** studies to distinguish what CodeTwin's existing verification claims from independently established exploit/regression correctness. Internal `verified` is **not** evidence that a vulnerability was fixed. See [the controlled baseline protocol](protocol/baseline-export.md) for authorized offline SQLite backup, CLI syntax, privacy limitations and study pairing.
 
 In the current local workspace, the exporter passed **22/22** SQLite fixture tests (and 47/47 available oracle-runner + exporter tests in total). No production database, real vulnerable-project experiment, full repository CI or external Docker oracle was executed as part of this step. The project's hosted CI runner issue remains open.
 
@@ -53,38 +64,17 @@ The script executes the existing Rust security_readiness_benchmark using seven s
 
 ## Compare independently adjudicated repair attempts
 
-    python research/tools/evaluate.py --manifest /path/to/study/manifest.json --output research/outputs/evaluation.json
-    python -m unittest discover -s research/tests -v
+The evaluator now requires structured held-out adjudication, an independently pinned supporting evidence record, and policy receipts. Use the new assembler and statistics tools rather than hand-editing claims or manually assigning unsafe/safe labels:
 
-Required manifest.json schema:
-
-~~~json
-{
-  "schema_version": 1,
-  "study_id": "pilot-001",
-  "source_commit": "e1af74c3b7c41b50e9873024e463c2658eb229d9",
-  "dataset_id": "approved-private-lab-v1",
-  "repetitions": 3,
-  "policies": ["test-only", "codetwin-v1"],
-  "ground_truth": {"path": "truth.json", "sha256": "<SHA256>"},
-  "observations": {"path": "observations.json", "sha256": "<SHA256>"}
-}
+~~~bash
+python -m unittest discover -s research/tests -v
+python -m research.tools.assemble_study --config /private/pilot-001/pair-config.json
+python -m research.tools.analyze_paired --manifest /private/pilot-001/pilot-001-manifest.json --output /private/pilot-001/paired-analysis.json
 ~~~
 
-truth.json must be a nonempty array of objects with:
-- case_id, project_id and condition: sanitized string identifiers;
-- ground_truth: "safe" or "unsafe";
-- oracle: {"path":"oracles/case1.json","sha256":"<SHA256>"} pointing to INDEPENDENT test evidence.
+See [the strict pairing and evidence protocol](protocol/paired-evaluation.md) for a complete input example, statistics interpretation, privacy and trust caveats.
 
-observations.json must contain exactly one record per case x policy x repetition with:
-- case_id, policy, repetition (0-based);
-- verdict: "verified", "rejected" or "inconclusive";
-- elapsed_ms (nonnegative number);
-- receipt: {"path":"receipts/case1-policy-0.json","sha256":"<SHA256>"} pointing to saved policy output.
-
-The evaluator rejects duplicates, missing pairs, path escapes and SHA mismatches. It reports false-verified on oracle-unsafe cases, false-rejected on safe cases, and abstentions separately. The output contains descriptive aggregates only, NOT inferential statistics. A SHA proves input identity, not oracle truth, independence or scientific novelty.
-
-Generated raw files, confidential oracles, proprietary code and all potentially sensitive production receipts must not be published without review. By default, research/outputs and research/evidence/raw and research/evidence/private are ignored. Share only sanitized, properly licensed artifacts.
+Generated raw files, confidential oracles, proprietary code and sensitive production receipts must not be published without explicit review. research/outputs, research/evidence/raw and research/evidence/private remain ignored by Git. A pinned SHA protects bytes against unnoticed changes, but does not prove independence, correct oracle behavior or scientific novelty.
 
 ## Remaining research work
 
@@ -95,4 +85,4 @@ Generated raw files, confidential oracles, proprietary code and all potentially 
 5. Run adversarial mutations, ablations, paired baseline comparisons and project-cluster statistical analysis.
 6. Release permitted experiment artifacts and write the original research article from measured findings (including negative results).
 
-No independent dataset experiments, MRRA implementation, statistical confidence intervals or validated publication-quality results are claimed in this milestone. See protocol/study-plan.md for the experimental plan.
+No real licensed vulnerability dataset experiments, independently audited same-patch comparisons, publication-grade statistical conclusions or validated paper-ready outcomes are claimed in this milestone. The evidence-gated engine exists only as a research prototype. See protocol/study-plan.md for the experimental plan.
