@@ -23,6 +23,7 @@ class CalibrateTests(unittest.TestCase):
             "schema_version": 1, "case_id": "synthetic-1",
             "benchmark_id": "synthetic-only", "benchmark_revision": "a" * 40,
             "oracle_image": self.img, "commands": self.commands,
+            "timeout_seconds": 120,
             "revisions": {
                 "vulnerable": self.build("vulnerable", "1" * 64, "failed", "passed"),
                 "fixed": self.build("fixed", "2" * 64, "passed", "passed"),
@@ -120,7 +121,17 @@ class CalibrateTests(unittest.TestCase):
     def test_oracle_image_drift_rejected(self):
         self.edit("fixed", "execution.json", lambda x: x.update(
             oracle_image="example/other@sha256:" + "f" * 64))
-        with self.assertRaisesRegex(CalibrationError, "image or oracle commands"):
+        with self.assertRaisesRegex(CalibrationError, "image, oracle commands"):
+            self.run_case()
+
+    def test_resource_timeout_drift_rejected(self):
+        self.edit("fixed", "execution.json", lambda x: x.update(timeout_seconds=15))
+        with self.assertRaisesRegex(CalibrationError, "budget drifted"):
+            self.run_case()
+
+    def test_oracle_path_traversal_command_rejected(self):
+        self.manifest["commands"]["exploit"] = ["/oracle/../../bin/sh"]
+        with self.assertRaisesRegex(CalibrationError, "unsafe independent oracle"):
             self.run_case()
 
     def test_exit_code_conflict_rejected(self):
