@@ -14,6 +14,11 @@ from pathlib import Path
 import random
 from typing import Any
 
+# Support both 'python -m research.tools.X' and documented direct-script CLI.
+if __package__ in (None, ""):
+    import sys
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
 from research.tools.evaluate import (
     EvidenceError, _read_pinned, _validated_study, evaluate,
 )
