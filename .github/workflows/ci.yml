@@ -127,6 +127,8 @@ jobs:
       - run: python -m unittest discover -s services/ml/tests -v
       - run: python -m unittest discover -s services/security/tests -v
       - run: python -m unittest discover -s scripts/tests -p 'test_*.py' -v
+      - name: Research evidence harness unit tests
+        run: python -m unittest discover -s research/tests -v
       - run: python -m compileall -q services/ml/codetwin_ml services/security/codetwin_security
 
   frontend:
