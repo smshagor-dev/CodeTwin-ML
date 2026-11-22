@@ -15,6 +15,19 @@ The engine checks separately anchored approval records, exact source/patch bindi
 
 The pinned paired evaluator now requires observation case IDs, policy names and verdict labels to match the corresponding immutable policy receipt, preventing an observation table from silently contradicting the original receipt.
 
+## Phase 3: independent, offline oracle execution
+
+The standalone experimental runner \`research/tools/oracle_runner.py\` now supports a **digest-pinned oracle image**, two separately defined exploit/functional oracle commands, offline Docker restrictions, immutable source-tree snapshots, bounded test execution, and per-oracle receipts/log digests. Read [the execution protocol](protocol/oracle-execution.md) before using it.
+
+Run its local synthetic unit checks using the existing research test command, then only in a disposable host VM with a separately audited container image:
+
+~~~bash
+python -m unittest discover -s research/tests -v
+python research/tools/oracle_runner.py --spec /path/to/approved-spec.json --output-dir research/outputs/oracles
+~~~
+
+The runner returns \`verification.json\` and \`execution.json\`; these are not self-authenticating trust anchors. **Zero actual Docker oracles, production CodeTwin repair integrations, or real vulnerability datasets have been executed in this milestone.** The newly added runner-specific test suite passed 24/24 tests locally without Docker, but GitHub Actions still cannot allocate runners (issue #47). A reviewed and pinned oracle image and independent ground truth remain prerequisites to publishable original-research evidence.
+
 ## Baseline provenance
 
 - Freeze an exact 40-character source commit. The research branch started from e1af74c3b7c41b50e9873024e463c2658eb229d9; this does not prove any local production binary uses that commit.
