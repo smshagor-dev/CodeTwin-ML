@@ -5,6 +5,18 @@ Status: instrumentation and protocol in progress. NO measured research conclusio
 
 CodeTwin-ML v1.0.0 is the experimental platform, not the original research contribution on its own. The proposed research question is whether evidence-dependency checks, freshness-bound authorization and independent exploit/functional oracles can reduce unsafe, falsely verified repairs relative to an unchanged baseline.
 
+## Phase 6: paired vulnerable/fixed oracle calibration
+
+The calibration pipeline now includes:
+
+- research/tools/run_calibration.py to run the SAME pinned exploit/functional oracle image, executable arguments and resource budget against independently frozen vulnerable and fixed source trees;
+- research/tools/calibrate_oracles.py to validate every SHA-pinned raw execution/verification receipt and log, ensure source revisions are different and require exploit reproduction to fail before the fix but pass after it, with functional tests passing on both;
+- 23 locally executed synthetic unit/integration tests for manifest integrity, oracle result semantics, image drift, budget drift, execution mismatch and output tampering.
+
+[Phase 6: benchmark onboarding and local execution commands](protocol/benchmark-calibration.md). The initial candidate is Vul4Py, subject to license review and executable case audit; Vul4J is another candidate with PoV/SpotBugs eligibility distinctions.
+
+**No actual vulnerable third-party benchmark, OCI image or real independent exploit oracle was executed in this milestone**: the current tool runtime has no Docker executable. The local calibration passes are synthetic harness tests, not real-world vulnerability evidence. GitHub Actions job allocation remains blocked by issue #47. Before original research article result claims, execute licensed audited cases on isolated hardware, externally anchor raw evidence, then run the unchanged CodeTwin v1 baseline against the exact same patch candidates and collect real paired statistics.
+
 ## Phase 5: paired evidence assembly and statistical analysis
 
 A new strictly evidence-backed study pipeline is implemented:
