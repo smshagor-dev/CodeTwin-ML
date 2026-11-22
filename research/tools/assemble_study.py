@@ -20,6 +20,7 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from research.tools.adjudication import adjudicate, check_support
+from research.tools.assurance import assess, AssuranceError
 from research.tools.evaluate import (
     EvidenceError, _is_id, _parse_json, _read_pinned, evaluate,
 )
@@ -65,11 +66,9 @@ def assemble(config_path: Path) -> tuple[Path, dict[str, Any]]:
     _check(type(cfg["repetitions"]) is int and 1 <= cfg["repetitions"] <= 20,
            "Paired repetitions must be 1..20")
     policies = cfg["policies"]
-    _check(type(policies) is list and 2 <= len(policies) <= 8 and
-           all(_is_id(p) for p in policies) and len(set(policies)) == len(policies),
-           "Study needs 2..8 distinct policies")
-    _check("codetwin_v1_internal" in policies and "evidence_gated" in policies,
-           "Unchanged CodeTwin baseline and experimental policy both required")
+    _check(type(policies) is list and len(policies) == 2 and
+           set(policies) == {"codetwin_v1_internal", "evidence_gated"},
+           "Only unchanged CodeTwin v1 and evidence-gated prototype are supported until other adapters are audited")
     cases = cfg["cases"]
     _check(type(cases) is list and 1 <= len(cases) <= 200,
            "Study requires 1..200 matched cases")
@@ -104,9 +103,12 @@ def assemble(config_path: Path) -> tuple[Path, dict[str, Any]]:
                f"{case_id}: incomplete paired policy x repetition matrix")
         seen_pairs: set[tuple[str, int]] = set()
         for row in rows:
-            _check(type(row) is dict and set(row) == {
-                "policy", "repetition", "elapsed_ms", "receipt"
-            }, f"{case_id}: invalid observation schema")
+            _check(type(row) is dict and
+                   set(row) == ({"policy", "repetition", "elapsed_ms", "receipt",
+                                 "record", "anchors"}
+                                if row.get("policy") == "evidence_gated"
+                                else {"policy", "repetition", "elapsed_ms", "receipt"}),
+                   f"{case_id}: invalid observation schema")
             policy, repetition = row["policy"], row["repetition"]
             _check(type(policy) is str and policy in policies and
                    type(repetition) is int and 0 <= repetition < cfg["repetitions"],
@@ -145,6 +147,19 @@ def assemble(config_path: Path) -> tuple[Path, dict[str, Any]]:
                         bool(runs) and type(runs[0]) is dict and
                         runs[0].get("status") == status),
                        f"{case_id}: baseline verification history is inconsistent")
+            else:
+                # Recompute the experimental decision from immutable, pinned inputs;
+                # do not accept a hand-edited label or self-described "pass".
+                record = _read_pinned(root, row["record"])
+                anchors = _read_pinned(root, row["anchors"])
+                try:
+                    rebuilt = assess(record, anchors).as_dict()
+                except (AssuranceError, TypeError, ValueError) as exc:
+                    raise EvidenceError(
+                        f"{case_id}: invalid evidence-gated decision inputs: {exc}"
+                    ) from exc
+                _check(receipt == rebuilt,
+                       f"{case_id}: evidence-gated receipt differs from replayed decision")
             _check(type(ref) is dict and type(ref.get("path")) is str and
                    ref["path"] not in seen_receipts,
                    f"{case_id}: reused policy receipt; repetitions must be distinct")
