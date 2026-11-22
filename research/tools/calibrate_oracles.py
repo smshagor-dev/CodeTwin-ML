@@ -19,6 +19,7 @@ from typing import Any
 SHA256 = re.compile(r"[0-9a-f]{64}\Z")
 CASE_ID = re.compile(r"[A-Za-z0-9_.:-]{1,100}\Z")
 IMAGE = re.compile(r"[a-z0-9][a-z0-9./:_-]*@sha256:[0-9a-f]{64}\Z")
+CONTAINER_EXEC = re.compile(r"/oracle/[A-Za-z0-9_.-]{1,100}\Z")
 FILES = ("execution.json", "verification.json", "exploit.log", "functional.log")
 PHASES = ("vulnerable", "fixed")
 MAX_FILE_BYTES = 2 * 1024 * 1024
@@ -66,6 +67,10 @@ def frozen_file(root: Path, reference: dict[str, str]) -> bytes:
     path = root.joinpath(*rel.split("/"))
     require(path.resolve().is_relative_to(root) and not path.is_symlink(),
             "Pinned path escapes study root or is a symlink")
+    ancestor = path
+    while ancestor != root:
+        require(not ancestor.is_symlink(), "Symlinked evidence path component")
+        ancestor = ancestor.parent
     try:
         info = path.stat()
         require(stat.S_ISREG(info.st_mode) and info.st_size <= MAX_FILE_BYTES,
@@ -78,7 +83,7 @@ def frozen_file(root: Path, reference: dict[str, str]) -> bytes:
 
 
 def _verified_revision(root: Path, case: str, image: str, commands: Any,
-                       phase: str, spec: dict[str, Any]) -> dict[str, Any]:
+                       timeout: int, phase: str, spec: dict[str, Any]) -> dict[str, Any]:
     require(type(spec) is dict and set(spec) == {"source_tree_sha256", "files"},
             f"{phase}: invalid revision evidence declaration")
     source = spec["source_tree_sha256"]
@@ -99,8 +104,10 @@ def _verified_revision(root: Path, case: str, image: str, commands: Any,
             verification.get("source_after_sha256") == source,
             f"{phase}: source tree revision mismatch")
     require(execution.get("oracle_image") == image and
-            execution.get("commands") == commands,
-            f"{phase}: image or oracle commands drifted between revisions")
+            execution.get("commands") == commands and
+            type(execution.get("timeout_seconds")) is int and
+            execution["timeout_seconds"] == timeout,
+            f"{phase}: image, oracle commands or resource budget drifted between revisions")
     runs = execution.get("executions")
     logs = execution.get("log_files")
     require(type(runs) is dict and set(runs) == {"exploit", "functional"} and
@@ -150,7 +157,7 @@ def calibrate(manifest_path: Path) -> dict[str, Any]:
     config = strict_json(manifest_path.read_bytes(), str(manifest_path))
     require(type(config) is dict and set(config) == {
         "schema_version", "case_id", "benchmark_id", "benchmark_revision",
-        "oracle_image", "commands", "revisions"
+        "oracle_image", "commands", "timeout_seconds", "revisions"
     } and type(config["schema_version"]) is int and config["schema_version"] == 1,
             "Invalid oracle calibration manifest")
     case, benchmark = config["case_id"], config["benchmark_id"]
@@ -164,13 +171,18 @@ def calibrate(manifest_path: Path) -> dict[str, Any]:
     require(type(image) is str and IMAGE.fullmatch(image) is not None,
             "Audited oracle image must be pinned by OCI digest")
     require(type(commands) is dict and set(commands) == {"exploit", "functional"} and
-            all(type(v) is list and v and type(v[0]) is str and
-                v[0].startswith("/oracle/") for v in commands.values()),
+            all(type(v) is list and 1 <= len(v) <= 24 and
+                type(v[0]) is str and CONTAINER_EXEC.fullmatch(v[0]) is not None and
+                all(type(arg) is str and 0 < len(arg) <= 250 and "\x00" not in arg
+                    for arg in v) for v in commands.values()),
             "Missing or unsafe independent oracle commands")
+    timeout = config["timeout_seconds"]
+    require(type(timeout) is int and 1 <= timeout <= 1800,
+            "Calibration timeout budget must match the bounded oracle runner")
     revisions = config["revisions"]
     require(type(revisions) is dict and set(revisions) == set(PHASES),
             "Vulnerable and fixed revisions are required")
-    results = {p: _verified_revision(root, case, image, commands, p, revisions[p])
+    results = {p: _verified_revision(root, case, image, commands, timeout, p, revisions[p])
                for p in PHASES}
     require(results["vulnerable"]["source_tree_sha256"] !=
             results["fixed"]["source_tree_sha256"],
