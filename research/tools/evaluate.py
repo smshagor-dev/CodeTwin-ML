@@ -15,6 +15,8 @@ from pathlib import Path
 import re
 from typing import Any
 
+from research.tools.adjudication import AdjudicationError, adjudicate, check_support
+
 HEX64 = re.compile(r"[0-9a-f]{64}\Z")
 HEX40 = re.compile(r"[0-9a-f]{40}\Z")
 VERDICTS = frozenset({"verified", "rejected", "inconclusive"})
@@ -121,8 +123,19 @@ def evaluate(manifest_path: Path) -> dict[str, Any]:
                  "Case project and condition must be identified")
         _require(isinstance(case["ground_truth"], str) and case["ground_truth"] in TRUTH,
                  "Ground truth must be safe/unsafe")
-        # Oracle evidence is separate from CodeTwin's own decision receipts.
-        _read_pinned(root, case["oracle"])
+        # Derive the outcome from a separately adjudicated, pinned artifact.
+        # In particular, do not accept an arbitrary self-declared binary label.
+        assessment = _read_pinned(root, case["oracle"])
+        try:
+            outcome = adjudicate(assessment, case_id=case_id,
+                                 source_commit=manifest["source_commit"])
+            supporting = _read_pinned(root, assessment["evidence"])
+            check_support(supporting, case_id=case_id,
+                          source_commit=manifest["source_commit"])
+        except AdjudicationError as exc:
+            raise EvidenceError(f"Case {case_id}: {exc}") from exc
+        _require(outcome == case["ground_truth"],
+                 f"Case {case_id}: ground_truth label contradicts held-out adjudication")
         ground_truth[case_id] = case
 
     seen: set[tuple[str, str, int]] = set()
