@@ -1,0 +1,190 @@
+#!/usr/bin/env python3
+"""Assemble a strict matched, blinded-to-prediction research study.
+
+Do not treat this tool as an oracle: independently held adjudication records
+and the code/patch pairing must be audited outside the systems being compared.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+from pathlib import Path
+from typing import Any
+
+from research.tools.adjudication import adjudicate, check_support
+from research.tools.evaluate import (
+    EvidenceError, _is_id, _parse_json, _read_pinned, evaluate,
+)
+
+SHA40 = __import__("re").compile(r"[0-9a-f]{40}\Z")
+VERDICTS = {"verified", "rejected", "inconclusive"}
+
+
+def _check(ok: bool, message: str) -> None:
+    if not ok:
+        raise EvidenceError(message)
+
+
+def _pin(path: Path, root: Path) -> dict[str, str]:
+    return {"path": path.relative_to(root).as_posix(),
+            "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
+
+
+def _canonical(value: Any) -> str:
+    return json.dumps(value, sort_keys=True, indent=2, ensure_ascii=True,
+                      allow_nan=False) + "\n"
+
+
+def assemble(config_path: Path) -> tuple[Path, dict[str, Any]]:
+    """Build paired study files next to an externally prepared evidence index.
+
+    No missing pair or unavailable adjudication is ever silently discarded.
+    All output files are created exactly once. Analysis is descriptive only.
+    """
+    config_path = config_path.resolve()
+    root = config_path.parent
+    cfg = _parse_json(config_path.read_bytes(), config_path.name)
+    _check(type(cfg) is dict and set(cfg) == {
+        "schema_version", "study_id", "dataset_id", "source_commit",
+        "repetitions", "policies", "cases"
+    } and type(cfg["schema_version"]) is int and cfg["schema_version"] == 1,
+           "Invalid paired study configuration")
+    study_id = cfg["study_id"]
+    _check(_is_id(study_id) and _is_id(cfg["dataset_id"]), "Invalid study/dataset ID")
+    _check(type(cfg["source_commit"]) is str and
+           SHA40.fullmatch(cfg["source_commit"]) is not None,
+           "Invalid CodeTwin source commit")
+    _check(type(cfg["repetitions"]) is int and 1 <= cfg["repetitions"] <= 20,
+           "Paired repetitions must be 1..20")
+    policies = cfg["policies"]
+    _check(type(policies) is list and 2 <= len(policies) <= 8 and
+           all(_is_id(p) for p in policies) and len(set(policies)) == len(policies),
+           "Study needs 2..8 distinct policies")
+    _check("codetwin_v1_internal" in policies and "evidence_gated" in policies,
+           "Unchanged CodeTwin baseline and experimental policy both required")
+    cases = cfg["cases"]
+    _check(type(cases) is list and 1 <= len(cases) <= 200,
+           "Study requires 1..200 matched cases")
+
+    cases_output: list[dict[str, Any]] = []
+    observations: list[dict[str, Any]] = []
+    seen_cases: set[str] = set()
+    seen_receipts: set[str] = set()
+    for case in cases:
+        _check(type(case) is dict and set(case) == {
+            "case_id", "project_id", "condition", "adjudication", "observations"
+        }, "Invalid paired case schema")
+        case_id = case["case_id"]
+        _check(_is_id(case_id) and case_id not in seen_cases and
+               _is_id(case["project_id"]) and _is_id(case["condition"]),
+               "Invalid/duplicate case, project, or condition")
+        seen_cases.add(case_id)
+
+        assessment = _read_pinned(root, case["adjudication"])
+        truth = adjudicate(assessment, case_id=case_id,
+                           source_commit=cfg["source_commit"])
+        support = _read_pinned(root, assessment["evidence"])
+        check_support(support, case_id=case_id,
+                      source_commit=cfg["source_commit"])
+        cases_output.append({
+            "case_id": case_id, "project_id": case["project_id"],
+            "condition": case["condition"], "ground_truth": truth,
+            "oracle": case["adjudication"],
+        })
+        rows = case["observations"]
+        _check(type(rows) is list and len(rows) == len(policies) * cfg["repetitions"],
+               f"{case_id}: incomplete paired policy x repetition matrix")
+        seen_pairs: set[tuple[str, int]] = set()
+        for row in rows:
+            _check(type(row) is dict and set(row) == {
+                "policy", "repetition", "elapsed_ms", "receipt"
+            }, f"{case_id}: invalid observation schema")
+            policy, repetition = row["policy"], row["repetition"]
+            _check(type(policy) is str and policy in policies and
+                   type(repetition) is int and 0 <= repetition < cfg["repetitions"],
+                   f"{case_id}: unknown policy or repetition")
+            _check((policy, repetition) not in seen_pairs,
+                   f"{case_id}: duplicated paired observation")
+            seen_pairs.add((policy, repetition))
+            elapsed = row["elapsed_ms"]
+            _check(type(elapsed) in (int, float) and 0 <= elapsed < 1e9,
+                   f"{case_id}: invalid elapsed milliseconds")
+            ref = row["receipt"]
+            receipt = _read_pinned(root, ref)
+            _check(type(receipt) is dict and
+                   receipt.get("case_id") == case_id and
+                   receipt.get("policy") == policy and
+                   receipt.get("verdict") in VERDICTS,
+                   f"{case_id}: receipt identity, policy or verdict mismatch")
+            if policy == "codetwin_v1_internal":
+                _check(receipt.get("source_commit") == cfg["source_commit"] and
+                       receipt.get("claim_scope") is not None and
+                       receipt.get("latest_internal_status") is not None,
+                       f"{case_id}: baseline is not an original CodeTwin v1 export")
+            _check(type(ref) is dict and type(ref.get("path")) is str and
+                   ref["path"] not in seen_receipts,
+                   f"{case_id}: reused policy receipt; repetitions must be distinct")
+            seen_receipts.add(ref["path"])
+            observations.append({
+                "case_id": case_id, "policy": policy, "repetition": repetition,
+                "verdict": receipt["verdict"], "elapsed_ms": elapsed, "receipt": ref,
+            })
+        _check(len(seen_pairs) == len(policies) * cfg["repetitions"],
+               f"{case_id}: missing policy/repetition pair")
+
+    outputs = [
+        root / f"{study_id}-ground-truth.json",
+        root / f"{study_id}-observations.json",
+        root / f"{study_id}-manifest.json",
+        root / f"{study_id}-analysis.json",
+    ]
+    _check(all(not path.exists() for path in outputs),
+           "Refusing to overwrite previously assembled study evidence")
+    manifest = {
+        "schema_version": 1, "study_id": study_id,
+        "dataset_id": cfg["dataset_id"],
+        "source_commit": cfg["source_commit"],
+        "repetitions": cfg["repetitions"],
+        "policies": policies,
+    }
+    owned: list[Path] = []
+    try:
+        for path, value in zip(outputs[:2], (cases_output, observations)):
+            with path.open("x", encoding="utf-8") as handle:
+                owned.append(path)
+                handle.write(_canonical(value))
+        manifest["ground_truth"] = _pin(outputs[0], root)
+        manifest["observations"] = _pin(outputs[1], root)
+        with outputs[2].open("x", encoding="utf-8") as handle:
+            owned.append(outputs[2])
+            handle.write(_canonical(manifest))
+        # Evaluation independently re-checks all source evidence and labels.
+        report = evaluate(outputs[2])
+        with outputs[3].open("x", encoding="utf-8") as handle:
+            owned.append(outputs[3])
+            handle.write(_canonical(report))
+    except Exception:
+        for path in owned:
+            path.unlink(missing_ok=True)
+        raise
+    return outputs[2], report
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--config", type=Path, required=True)
+    args = parser.parse_args()
+    try:
+        path, report = assemble(args.config)
+    except (EvidenceError, OSError, ValueError, TypeError) as exc:
+        parser.exit(2, f"Paired study assembly failed: {exc}\n")
+    print(f"{path}: {report['cases']} cases, "
+          f"{report['observation_count']} verified paired records "
+          "(not a claim of empirical superiority)")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
