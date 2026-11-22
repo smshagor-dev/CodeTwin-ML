@@ -86,8 +86,10 @@ def load_spec(path: Path) -> dict[str, Any]:
     _check(not any(c in workspace_text for c in ",\n\r\x00"),
            "Workspace contains unsafe Docker mount delimiter")
     workspace = Path(workspace_text).expanduser()
-    _check(workspace.is_absolute() and not workspace.is_symlink()
-           and workspace.is_dir(), "Workspace must be an existing absolute nonsymlink directory")
+    _check(workspace.is_absolute() and workspace.is_dir(),
+           "Workspace must be an existing absolute directory")
+    _check(not any(part.is_symlink() for part in (workspace, *workspace.parents)),
+           "Workspace or ancestor is a symlink")
     spec["workspace"] = str(workspace.resolve(strict=True))
     return spec
 
