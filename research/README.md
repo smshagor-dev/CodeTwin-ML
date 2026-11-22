@@ -5,6 +5,16 @@ Status: instrumentation and protocol in progress. NO measured research conclusio
 
 CodeTwin-ML v1.0.0 is the experimental platform, not the original research contribution on its own. The proposed research question is whether evidence-dependency checks, freshness-bound authorization and independent exploit/functional oracles can reduce unsafe, falsely verified repairs relative to an unchanged baseline.
 
+## Phase 2: Evidence-dependent verification prototype
+
+The offline experimental decision engine is now implemented in `research/tools/assurance.py` with 26 strictly synthetic mutation/fail-closed unit tests in `research/tests/test_assurance.py`.
+
+The engine checks separately anchored approval records, exact source/patch binding, changed-file scope, authorization freshness, two independent-oracle result fields, revision/ordering, and final-state observations. Outputs are `verified`, `rejected`, or `inconclusive`. It does not execute CodeTwin patches or authenticate trusted external signers, and it does **not** prove that a vulnerability is fixed. See [assurance contract](protocol/assurance-contract.md) for strict JSON schemas, CLI commands, trust assumptions and planned integration.
+
+**Research unit tests (after Phase 2):** 41/41 passed in a standalone local test workspace. GitHub-hosted CI is still blocked by runner issue #47. No real vulnerable-project benchmark or independently executed repair oracle is claimed. The naive `tests_only` reference in this prototype is NOT the actual untouched CodeTwin v1.0.0 baseline.
+
+The pinned paired evaluator now requires observation case IDs, policy names and verdict labels to match the corresponding immutable policy receipt, preventing an observation table from silently contradicting the original receipt.
+
 ## Baseline provenance
 
 - Freeze an exact 40-character source commit. The research branch started from e1af74c3b7c41b50e9873024e463c2658eb229d9; this does not prove any local production binary uses that commit.
