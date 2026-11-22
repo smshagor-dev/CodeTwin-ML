@@ -64,6 +64,8 @@ class PairedStudyTests(unittest.TestCase):
                 receipt.update({
                     "source_commit": COMMIT, "latest_internal_status": "verified",
                     "claim_scope": "CodeTwin existing file hash and finding verification",
+                    "source": "Read-only SQLite snapshot of codetwin-core/src/repair_workflow.rs tables",
+                    "verification_runs": [{"status": "verified"}],
                 })
             ref = self._pin(f"receipts/{case_id}-{policy}.json", receipt)
             observations.append({"policy": policy, "repetition": 0,
@@ -136,6 +138,24 @@ class PairedStudyTests(unittest.TestCase):
             "claim_scope": "baseline", "latest_internal_status": "verified",
         })
         with self.assertRaisesRegex(EvidenceError, "not an original CodeTwin"):
+            assemble(self._config())
+
+    def test_baseline_claim_cannot_contradict_its_run(self) -> None:
+        row = self.cases[0]["observations"][0]
+        receipt_path = row["receipt"]["path"]
+        receipt = json.loads((self.root / receipt_path).read_text())
+        receipt["verdict"] = "rejected"
+        row["receipt"] = self._pin(receipt_path, receipt)
+        with self.assertRaisesRegex(EvidenceError, "baseline verdict contradicts"):
+            assemble(self._config())
+
+    def test_baseline_claim_requires_persisted_history(self) -> None:
+        row = self.cases[0]["observations"][0]
+        receipt_path = row["receipt"]["path"]
+        receipt = json.loads((self.root / receipt_path).read_text())
+        receipt["verification_runs"] = []
+        row["receipt"] = self._pin(receipt_path, receipt)
+        with self.assertRaisesRegex(EvidenceError, "baseline verification history"):
             assemble(self._config())
 
     def test_duplicate_case_rejected(self) -> None:
