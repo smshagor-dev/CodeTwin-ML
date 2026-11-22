@@ -78,4 +78,4 @@ Data remain local by default under \`research/outputs/\` (ignored in Git); revie
 4. Execute authorized pilot cases and include failed/inconclusive cases. Register project/CWE inclusion and exclusions before observing outcomes.
 5. Only then perform paired comparisons, ablation and project-aware statistical analysis.
 
-**Current validation:** the new research tool has 24 locally passing tests covering synthetics, config checks, source mutation and bounded subprocess behavior. No actual Docker-container test was run in the development environment, and GitHub Actions are blocked by existing runner issue #47. No evidence of real-world repair accuracy has been collected in this milestone.
+**Current validation:** the new research tool has 25 locally passing tests covering synthetics, config checks, source mutation and bounded subprocess behavior. No actual Docker-container test was run in the development environment, and GitHub Actions are blocked by existing runner issue #47. No evidence of real-world repair accuracy has been collected in this milestone.
