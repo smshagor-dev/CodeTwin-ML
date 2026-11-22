@@ -55,7 +55,7 @@ def _rows(conn: sqlite3.Connection, sql: str, parameters: tuple[Any, ...]) -> li
     return list(conn.execute(sql, parameters))
 
 
-def _item_state(rows: list[sqlite3.Row], run: sqlite3.Row, allowed_changes: set[str],
+def _item_state(rows: list[sqlite3.Row], run: sqlite3.Row, allowed_changes: dict[str, str],
                 finding_linked: bool) -> list[dict[str, Any]]:
     _require(len(rows) == len(allowed_changes), "Verification item count does not match repair changes")
     found: set[str] = set()
@@ -70,6 +70,8 @@ def _item_state(rows: list[sqlite3.Row], run: sqlite3.Row, allowed_changes: set[
         _require(type(state) is str and state in ITEM_STATES, "Unrecognized verification item state")
         expected, observed = item["expected_hash"], item["observed_hash"]
         _require(type(expected) is str and bool(expected), "Missing expected change digest")
+        _require(expected == allowed_changes[change],
+                 "Verification expected hash differs from original proposed repair change")
         _require(
             (state == "matched" and observed == expected)
             or (state == "mismatch" and type(observed) is str and bool(observed) and observed != expected)
@@ -126,7 +128,7 @@ def export_receipt(db_file: Path, repair_id: str, key: bytes, source_commit: str
                 "FROM repair_changes WHERE repair_id=? ORDER BY id LIMIT ?",
                 (repair_id, MAX_CHANGES + 1))
             _require(len(changes) == total_changes, "Repair changes truncated")
-            ids = {c["id"] for c in changes}
+            ids = {c["id"]: c["proposed_content_hash"] for c in changes}
             _require(len(ids) == len(changes), "Duplicate repair change ID")
             _require(all(type(c["id"]) is str and bool(c["id"]) for c in changes),
                      "Invalid repair change identifier")
