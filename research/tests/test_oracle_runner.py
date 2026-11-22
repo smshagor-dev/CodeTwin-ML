@@ -84,6 +84,16 @@ class OracleRunnerTests(unittest.TestCase):
         with self.assertRaisesRegex(OracleError, "delimiter"):
             self.validated()
 
+    def test_workspace_symlink_ancestor_rejected(self):
+        alias = self.root / "alias"
+        try:
+            alias.symlink_to(self.workspace, target_is_directory=True)
+        except (OSError, NotImplementedError):
+            self.skipTest("Directory symlink unsupported")
+        self.spec["workspace"] = str(alias / "src")
+        with self.assertRaisesRegex(OracleError, "ancestor"):
+            self.validated()
+
     def test_actual_snapshot_digest_changes_with_bytes(self):
         original = tree_sha256(self.workspace.resolve())
         (self.workspace / "src" / "hello.py").write_text("print('evil')\n")
