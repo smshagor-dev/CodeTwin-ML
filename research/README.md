@@ -10,7 +10,7 @@ CodeTwin-ML v1.0.0 is the experimental platform, not the original research contr
 A new strictly evidence-backed study pipeline is implemented:
 
 - `research/tools/adjudication.py` derives binary ground truth from separately reviewed exploit, regression, authorization and final-source outcomes, refusing indeterminate-only labels.
-- `research/tools/assemble_study.py` checks complete case × policy × repetition pairing, validates original CodeTwin baseline receipts and evidence-gated receipts, rejects stale/tampered source references, and creates immutable audit manifests.
+- `research/tools/assemble_study.py` checks complete case × policy × repetition pairing, binds the original CodeTwin baseline verdict to its persisted verification history, recomputes the evidence-gated verdict from pinned records/anchors, rejects tampered references, and creates immutable audit manifests.
 - `research/tools/evaluate.py` now **requires held-out adjudication records** rather than accepting arbitrary JSON under each case's oracle path. Older unstructured oracle fixtures are deliberately incompatible.
 - `research/tools/analyze_paired.py` reports the paired difference in false-verified errors, project-cluster percentile bootstrap intervals (where eligible), safe acceptance and abstentions.
 
