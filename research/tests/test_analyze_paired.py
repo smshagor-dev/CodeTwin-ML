@@ -63,11 +63,7 @@ class PairedStatisticsTests(unittest.TestCase):
             self.fixture._case("unsafe-02", False, "project-three", "replay"))
         for c in self.fixture.cases:
             if c["case_id"].startswith("unsafe"):
-                new = c["observations"][1]
-                new["receipt"] = self.fixture._pin(new["receipt"]["path"], {
-                    "case_id": c["case_id"], "policy": "evidence_gated",
-                    "verdict": "verified",
-                })
+                self.fixture._set_gated_oracle(c, "passed")
         report = analyze(self._manifest(), bootstrap_draws=200)
         self.assertEqual(report["false_verified_on_unsafe"][
             "baseline_minus_candidate_risk_difference"], 0)
