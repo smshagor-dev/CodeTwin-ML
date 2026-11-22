@@ -38,6 +38,13 @@ class StudyEvaluationTests(unittest.TestCase):
         return {"path": path, "sha256": hashlib.sha256(raw).hexdigest()}
 
     def _write_study(self) -> Path:
+        # All measured decisions must be recoverable from their pinned receipts.
+        for obs in self.observations:
+            obs["receipt"] = self._pin(
+                obs["receipt"]["path"],
+                {"case_id": obs["case_id"], "policy": obs["policy"],
+                 "verdict": obs["verdict"]},
+            )
         manifest = {
             "schema_version": 1, "study_id": "synthetic-unit-test",
             "source_commit": "e" * 40, "dataset_id": "synthetic-only",
@@ -81,6 +88,17 @@ class StudyEvaluationTests(unittest.TestCase):
         self.observations.append(self.observations[0].copy())
         with self.assertRaisesRegex(EvidenceError, "Duplicate observation"):
             evaluate(self._write_study())
+
+    def test_changed_observation_label_cannot_override_pinned_receipt(self) -> None:
+        manifest_path = self._write_study()
+        observations = json.loads((self.root / "observations.json").read_text())
+        observations[0]["verdict"] = "rejected"  # receipt still states verified
+        observation_ref = self._pin("observations.json", observations)
+        manifest = json.loads(manifest_path.read_text())
+        manifest["observations"] = observation_ref
+        self._pin("manifest.json", manifest)
+        with self.assertRaisesRegex(EvidenceError, "conflicts with pinned policy receipt"):
+            evaluate(manifest_path)
 
     def test_unknown_policy_fails(self) -> None:
         self.observations[0]["policy"] = "unknown"
