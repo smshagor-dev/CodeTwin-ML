@@ -134,6 +134,12 @@ class BaselineExporterTests(unittest.TestCase):
         with self.assertRaisesRegex(BaselineError, "contradicts"):
             self.export()
 
+    def test_corrupt_expected_digest_must_match_proposed_patch(self) -> None:
+        self.mutate("UPDATE repair_verification_items SET expected_hash=?, observed_hash=?",
+                    ("c" * 64, "c" * 64))
+        with self.assertRaisesRegex(BaselineError, "original proposed"):
+            self.export()
+
     def test_missing_repair_change_fails_closed(self) -> None:
         self.mutate("DELETE FROM repair_changes")
         with self.assertRaisesRegex(BaselineError, "changes absent"):
