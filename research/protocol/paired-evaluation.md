@@ -75,6 +75,14 @@ All referenced input files live under the directory of \`pair-config.json\`. Eve
           "policy": "evidence_gated",
           "repetition": 0,
           "elapsed_ms": 0.0,
+          "record": {
+            "path": "policy-inputs/case-001-gate-record.json",
+            "sha256": "<actual SHA-256>"
+          },
+          "anchors": {
+            "path": "policy-inputs/case-001-external-anchors.json",
+            "sha256": "<actual SHA-256>"
+          },
           "receipt": {
             "path": "receipts/case-001-gated.json",
             "sha256": "<actual SHA-256>"
@@ -99,6 +107,10 @@ python -m research.tools.analyze_paired --manifest /private/pilot-001/pilot-001-
 ~~~
 
 A successful assembler creates four **new** files beside the input config: \`<study_id>-ground-truth.json\`, \`<study_id>-observations.json\`, \`<study_id>-manifest.json\`, \`<study_id>-analysis.json\`. It refuses to overwrite existing outputs; all outputs are descriptive / integrity-auditable *only if the underlying receipts are real and properly collected*. The project-cluster statistical tool saves a separate analysis file.
+
+Only the two implemented, auditable comparison adapters are accepted at this milestone: `codetwin_v1_internal` and `evidence_gated`. A `tests_only` counterfactual or future P2/P3 ablation must get its own verified adapter before inclusion.
+
+For the experimental policy, each observation references *separately SHA-pinned* `record` and `anchors` files. The assembler calls the real `assess(record, anchors)` function and requires the resulting entire decision receipt (including gate/reason lists) to match the saved JSON byte semantics. Merely supplying a `{"verdict":"verified"}` field cannot create a claimed research success. Anchor custody remains external, and the same patch/revision comparison still needs an independently audited pairing ledger.
 
 The baseline prediction must agree with CodeTwin's persisted latest verification status:
 - verified -> verified;
