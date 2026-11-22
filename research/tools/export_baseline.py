@@ -9,6 +9,7 @@ Use an offline SQLite backup, not a live production database.
 from __future__ import annotations
 
 import argparse
+from contextlib import closing
 import hashlib
 import hmac
 import json
@@ -54,7 +55,8 @@ def _rows(conn: sqlite3.Connection, sql: str, parameters: tuple[Any, ...]) -> li
     return list(conn.execute(sql, parameters))
 
 
-def _item_state(rows: list[sqlite3.Row], run: sqlite3.Row, allowed_changes: set[str]) -> list[dict[str, Any]]:
+def _item_state(rows: list[sqlite3.Row], run: sqlite3.Row, allowed_changes: set[str],
+                finding_linked: bool) -> list[dict[str, Any]]:
     _require(len(rows) == len(allowed_changes), "Verification item count does not match repair changes")
     found: set[str] = set()
     summary: list[dict[str, Any]] = []
@@ -85,7 +87,7 @@ def _item_state(rows: list[sqlite3.Row], run: sqlite3.Row, allowed_changes: set[
     _require(type(status) is str and status in VALID_STATUSES,
              "Unknown CodeTwin verification status")
     calculated = ("incomplete" if counts["missing"] else "mismatch" if counts["mismatch"]
-                  else "applied_finding_open" if run["finding_status"] not in (None, "resolved")
+                  else "applied_finding_open" if finding_linked and run["finding_status"] != "resolved"
                   else "verified")
     # A verified change without a linked finding is allowed by existing core workflow.
     # For a linked finding the source also requires finding_status == 'resolved'.
@@ -102,7 +104,7 @@ def export_receipt(db_file: Path, repair_id: str, key: bytes, source_commit: str
     # read-only URI. No immutable=1: SQLite must not silently ignore WAL content.
     uri = db_file.resolve().as_uri() + "?mode=ro"
     try:
-        with sqlite3.connect(uri, uri=True, timeout=3) as conn:
+        with closing(sqlite3.connect(uri, uri=True, timeout=3)) as conn:
             conn.row_factory = sqlite3.Row
             conn.execute("PRAGMA query_only=ON")
             conn.execute("BEGIN")
@@ -111,6 +113,11 @@ def export_receipt(db_file: Path, repair_id: str, key: bytes, source_commit: str
                 (repair_id,),
             ).fetchone()
             _require(plan is not None, "Repair plan not found")
+            _require(type(plan["project_id"]) is str and bool(plan["project_id"])
+                     and type(plan["id"]) is str and bool(plan["id"]), "Invalid repair plan identity")
+            _require(type(plan["status"]) is str and plan["status"] in
+                     {"draft", "approved", "applied", "verified", "rejected"},
+                     "Unexpected repair plan status")
             total_changes = _count(conn, "repair_changes", "repair_id", repair_id)
             _require(0 < total_changes <= MAX_CHANGES,
                      "Repair changes absent or exceed bounded export limit")
@@ -121,6 +128,8 @@ def export_receipt(db_file: Path, repair_id: str, key: bytes, source_commit: str
             _require(len(changes) == total_changes, "Repair changes truncated")
             ids = {c["id"] for c in changes}
             _require(len(ids) == len(changes), "Duplicate repair change ID")
+            _require(all(type(c["id"]) is str and bool(c["id"]) for c in changes),
+                     "Invalid repair change identifier")
             for change in changes:
                 _require(
                     type(change["relative_path"]) is str and bool(change["relative_path"])
@@ -146,7 +155,9 @@ def export_receipt(db_file: Path, repair_id: str, key: bytes, source_commit: str
                     "SELECT change_id, state, expected_hash, observed_hash "
                     "FROM repair_verification_items WHERE run_id=? ORDER BY change_id LIMIT ?",
                     (run["id"], MAX_CHANGES + 1))
-                item_summary = _item_state(items, run, ids)
+                _require(type(run["id"]) is str and bool(run["id"]),
+                         "Invalid verification run identifier")
+                item_summary = _item_state(items, run, ids, plan["finding_id"] is not None)
                 history.append({
                     "run_ref": _opaque(key, "run", run["id"]),
                     "status": run["status"], "finding_status": (
