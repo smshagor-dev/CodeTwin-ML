@@ -147,7 +147,12 @@ def evaluate(manifest_path: Path) -> dict[str, Any]:
         elapsed = obs["elapsed_ms"]
         _require(type(elapsed) in (int, float) and 0 <= elapsed < 1e9,
                  "Invalid elapsed_ms")
-        _read_pinned(root, obs["receipt"])
+        receipt = _read_pinned(root, obs["receipt"])
+        _require(isinstance(receipt, dict)
+                 and receipt.get("case_id") == case_id
+                 and receipt.get("policy") == policy
+                 and receipt.get("verdict") == verdict,
+                 "Observation conflicts with pinned policy receipt")
         truth = ground_truth[case_id]["ground_truth"]
         condition = ground_truth[case_id]["condition"]
         for counter in (counts[policy], by_condition[policy].setdefault(condition, Counter())):
