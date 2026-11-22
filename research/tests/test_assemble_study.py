@@ -11,6 +11,8 @@ import unittest
 
 from research.tools.assemble_study import assemble
 from research.tools.evaluate import EvidenceError
+from research.tools.assurance import assess, canonical_sha256
+from research.tests.test_assurance import scenario
 
 COMMIT = "e" * 40
 
@@ -60,6 +62,7 @@ class PairedStudyTests(unittest.TestCase):
             receipt = {
                 "case_id": case_id, "policy": policy, "verdict": verdict,
             }
+            row = {"policy": policy, "repetition": 0, "elapsed_ms": 1.25}
             if policy == "codetwin_v1_internal":
                 receipt.update({
                     "source_commit": COMMIT, "latest_internal_status": "verified",
@@ -67,12 +70,34 @@ class PairedStudyTests(unittest.TestCase):
                     "source": "Read-only SQLite snapshot of codetwin-core/src/repair_workflow.rs tables",
                     "verification_runs": [{"status": "verified"}],
                 })
-            ref = self._pin(f"receipts/{case_id}-{policy}.json", receipt)
-            observations.append({"policy": policy, "repetition": 0,
-                                 "elapsed_ms": 1.25, "receipt": ref})
+            else:
+                record, anchors = scenario()
+                record["case_id"] = case_id
+                anchors["case_id"] = case_id
+                if not safe:
+                    record["verification"]["exploit"]["result"] = "failed"
+                    anchors["oracle_sha256"] = canonical_sha256(record["verification"])
+                row["record"] = self._pin(f"records/{case_id}.json", record)
+                row["anchors"] = self._pin(f"anchors/{case_id}.json", anchors)
+                receipt = assess(record, anchors).as_dict()
+            row["receipt"] = self._pin(f"receipts/{case_id}-{policy}.json", receipt)
+            observations.append(row)
         return {"case_id": case_id, "project_id": project,
                 "condition": condition, "adjudication": assessment,
                 "observations": observations}
+
+    def _set_gated_oracle(self, case: dict, result: str) -> None:
+        row = next(r for r in case["observations"] if r["policy"] == "evidence_gated")
+        path = row["record"]["path"]
+        record = json.loads((self.root / path).read_text())
+        record["verification"]["exploit"]["result"] = result
+        row["record"] = self._pin(path, record)
+        anchor_path = row["anchors"]["path"]
+        anchors = json.loads((self.root / anchor_path).read_text())
+        anchors["oracle_sha256"] = canonical_sha256(record["verification"])
+        row["anchors"] = self._pin(anchor_path, anchors)
+        row["receipt"] = self._pin(row["receipt"]["path"],
+                                   assess(record, anchors).as_dict())
 
     def _config(self) -> Path:
         path = self.root / "pair-config.json"
@@ -92,10 +117,7 @@ class PairedStudyTests(unittest.TestCase):
         self.assertIn("Descriptive", report["interpretation"])
 
     def test_ground_truth_is_independent_of_policy_receipts(self) -> None:
-        self.cases[1]["observations"][1]["receipt"] = self._pin(
-            "receipts/unsafe-01-evidence_gated.json", {
-                "case_id": "unsafe-01", "policy": "evidence_gated", "verdict": "verified",
-            })
+        self._set_gated_oracle(self.cases[1], "passed")
         manifest, report = assemble(self._config())
         self.assertEqual(report["results"]["evidence_gated"]["overall"]["false_verified"], 1)
 
@@ -105,8 +127,27 @@ class PairedStudyTests(unittest.TestCase):
             assemble(self._config())
 
     def test_duplicate_policy_pair_is_rejected(self) -> None:
-        self.cases[0]["observations"][1]["policy"] = "codetwin_v1_internal"
+        trial = self.cases[0]["observations"][1]
+        trial["policy"] = "codetwin_v1_internal"
+        del trial["record"]
+        del trial["anchors"]
         with self.assertRaisesRegex(EvidenceError, "duplicated paired"):
+            assemble(self._config())
+
+    def test_pinned_but_forged_candidate_verdict_rejected(self) -> None:
+        row = self.cases[1]["observations"][1]
+        receipt_path = row["receipt"]["path"]
+        forged = json.loads((self.root / receipt_path).read_text())
+        forged["verdict"] = "verified"
+        row["receipt"] = self._pin(receipt_path, forged)
+        with self.assertRaisesRegex(EvidenceError, "differs from replayed decision"):
+            assemble(self._config())
+
+    def test_mutated_candidate_record_rejected_by_pin(self) -> None:
+        row = self.cases[0]["observations"][1]
+        record_path = self.root / row["record"]["path"]
+        record_path.write_text('{"corrupted":true}', encoding="utf-8")
+        with self.assertRaisesRegex(EvidenceError, "SHA-256 mismatch"):
             assemble(self._config())
 
     def test_wrong_case_receipt_is_rejected(self) -> None:
