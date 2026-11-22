@@ -10,15 +10,21 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import re
 from pathlib import Path
 from typing import Any
+
+# Support both 'python -m research.tools.X' and documented direct-script CLI.
+if __package__ in (None, ""):
+    import sys
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from research.tools.adjudication import adjudicate, check_support
 from research.tools.evaluate import (
     EvidenceError, _is_id, _parse_json, _read_pinned, evaluate,
 )
 
-SHA40 = __import__("re").compile(r"[0-9a-f]{40}\Z")
+SHA40 = re.compile(r"[0-9a-f]{40}\Z")
 VERDICTS = {"verified", "rejected", "inconclusive"}
 
 
