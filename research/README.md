@@ -26,7 +26,7 @@ python -m unittest discover -s research/tests -v
 python research/tools/oracle_runner.py --spec /path/to/approved-spec.json --output-dir research/outputs/oracles
 ~~~
 
-The runner returns \`verification.json\` and \`execution.json\`; these are not self-authenticating trust anchors. **Zero actual Docker oracles, production CodeTwin repair integrations, or real vulnerability datasets have been executed in this milestone.** The newly added runner-specific test suite passed 24/24 tests locally without Docker, but GitHub Actions still cannot allocate runners (issue #47). A reviewed and pinned oracle image and independent ground truth remain prerequisites to publishable original-research evidence.
+The runner returns \`verification.json\` and \`execution.json\`; these are not self-authenticating trust anchors. **Zero actual Docker oracles, production CodeTwin repair integrations, or real vulnerability datasets have been executed in this milestone.** The newly added runner-specific test suite passed 25/25 tests locally without Docker, but GitHub Actions still cannot allocate runners (issue #47). A reviewed and pinned oracle image and independent ground truth remain prerequisites to publishable original-research evidence.
 
 ## Baseline provenance
 
