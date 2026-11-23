@@ -135,6 +135,76 @@ class Vul4PyPreflightTests(unittest.TestCase):
         with self.assertRaisesRegex(AdmissionError, "unlisted"):
             self.run_preflight()
 
+    def test_valid_summary_provenance_is_recorded_as_unverified(self) -> None:
+        row = self.run_preflight()["selected_cases"][0]
+        evidence = row["scan_evidence_summary"]
+        self.assertEqual(evidence["exit_codes"], {"fv": 0, "ff": 0,
+                                                   "ev": 1, "ef": 0})
+        self.assertEqual(evidence["junit_counts"]["ev"]["failed"], 1)
+
+    def test_mislabelled_ok_with_failed_fixed_exploit_is_excluded(self) -> None:
+        self.persist()
+        lines = self.scan.read_text().splitlines()
+        cells = lines[1].split("\t")
+        cells[SCAN_FIELDS.index("ef_pfes")] = "0/1/0/0"
+        lines[1] = "\t".join(cells)
+        self.scan.write_text("\n".join(lines) + "\n")
+        self.assertIn({"case_id": self.catalog[0][0],
+                       "reason": "scan_oracle_summary_inconsistent"},
+                      self.run_preflight()["excluded_cases"])
+
+    def test_inconsistent_exit_codes_are_excluded(self) -> None:
+        self.persist()
+        lines = self.scan.read_text().splitlines()
+        cells = lines[1].split("\t")
+        cells[SCAN_FIELDS.index("exploit_fixed_rc")] = "1"
+        lines[1] = "\t".join(cells)
+        self.scan.write_text("\n".join(lines) + "\n")
+        self.assertIn({"case_id": self.catalog[0][0],
+                       "reason": "scan_oracle_summary_inconsistent"},
+                      self.run_preflight()["excluded_cases"])
+
+    def test_broken_pytest_infrastructure_is_not_oracle_evidence(self) -> None:
+        self.persist()
+        lines = self.scan.read_text().splitlines()
+        cells = lines[1].split("\t")
+        cells[SCAN_FIELDS.index("func_vuln_rc")] = "-2"
+        lines[1] = "\t".join(cells)
+        self.scan.write_text("\n".join(lines) + "\n")
+        self.assertIn({"case_id": self.catalog[0][0],
+                       "reason": "scan_oracle_execution_nonstandard"},
+                      self.run_preflight()["excluded_cases"])
+
+    def test_no_tests_executed_is_not_valid_functional_evidence(self) -> None:
+        self.persist()
+        lines = self.scan.read_text().splitlines()
+        cells = lines[1].split("\t")
+        cells[SCAN_FIELDS.index("fv_pfes")] = "0/0/0/10"
+        lines[1] = "\t".join(cells)
+        self.scan.write_text("\n".join(lines) + "\n")
+        self.assertIn({"case_id": self.catalog[0][0],
+                       "reason": "scan_oracle_no_executed_tests"},
+                      self.run_preflight()["excluded_cases"])
+
+    def test_missing_junit_summary_is_explicit_exclusion(self) -> None:
+        self.persist()
+        lines = self.scan.read_text().splitlines()
+        cells = lines[1].split("\t")
+        cells[SCAN_FIELDS.index("ev_pfes")] = "-"
+        lines[1] = "\t".join(cells)
+        self.scan.write_text("\n".join(lines) + "\n")
+        self.assertIn({"case_id": self.catalog[0][0],
+                       "reason": "scan_oracle_summary_malformed"},
+                      self.run_preflight()["excluded_cases"])
+
+    def test_requested_pilot_shortfall_is_not_reported_complete(self) -> None:
+        inventory = self.run_preflight(size=20)
+        self.assertFalse(inventory["selection_complete"])
+        self.assertEqual(inventory["pilot_shortfall"], 17)
+        complete = self.run_preflight(size=2)
+        self.assertTrue(complete["selection_complete"])
+        self.assertEqual(complete["pilot_shortfall"], 0)
+
     def test_invalid_source_pin_rejected(self) -> None:
         with self.assertRaisesRegex(AdmissionError, "full, lowercase"):
             preflight(self.dataset, self.scan, self.workspace, "main")
