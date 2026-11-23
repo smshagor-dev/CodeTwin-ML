@@ -161,6 +161,8 @@ def _verify_paired_bytes(root: Path, manifest: dict[str, Any],
                  1 <= receipt["changed_file_count"] <= 100 and
                  type(receipt["changed_file_refs"]) is list and
                  len(receipt["changed_file_refs"]) == receipt["changed_file_count"] and
+                 all(type(ref) is str and HEX64.fullmatch(ref) is not None
+                     for ref in receipt["changed_file_refs"]) and
                  len(set(receipt["changed_file_refs"])) == len(receipt["changed_file_refs"]),
                  "Invalid paired change inventory")
         for digest in (
@@ -186,6 +188,8 @@ def _verify_paired_bytes(root: Path, manifest: dict[str, Any],
                  and receipt["candidate_record_sha256"] ==
                  entry["candidate_record"]["sha256"],
                  "Byte-pairing input reference is not the paired observation")
+        _require(receipt["source_before_sha256"] != receipt["source_after_sha256"],
+                 "Same source tree before and after cannot be treated as a patched case")
         _require(receipt["changed_file_count"] == baseline.get("changed_file_count")
                  and receipt["changed_file_refs"] == baseline.get("changed_file_refs"),
                  "Byte-pairing change inventory contradicts baseline export")
