@@ -92,6 +92,43 @@ def project_id(url: str) -> str:
     return url.removesuffix(".git").lower()
 
 
+def _structured_scan_evidence(scan: dict[str, str]) -> tuple[dict[str, Any] | None, str | None]:
+    """Screen upstream scan summaries, never trust a headline OK on its own.
+
+    The published Vul4Py scan uses 4 JUnit PFES summaries (passed/failed/
+    errored/skipped) and subprocess return codes. This is *only* a plausibility
+    check: externally held raw JUnit XML, code and logs still require auditing.
+    """
+    names = ("fv", "ff", "ev", "ef")
+    counts: dict[str, dict[str, int]] = {}
+    codes: dict[str, int] = {}
+    for prefix, column in zip(names, SCAN_FIELDS[3:7]):
+        raw = scan[column]
+        if re.fullmatch(r"-?(0|[1-9][0-9]{0,4})", raw) is None:
+            return None, "scan_oracle_summary_malformed"
+        code = int(raw)
+        if code not in (0, 1):
+            return None, "scan_oracle_execution_nonstandard"
+        codes[prefix] = code
+    for prefix in names:
+        raw = scan[prefix + "_pfes"]
+        matches = re.fullmatch(r"(0|[1-9][0-9]{0,6})/(0|[1-9][0-9]{0,6})/"
+                               r"(0|[1-9][0-9]{0,6})/(0|[1-9][0-9]{0,6})", raw)
+        if matches is None:
+            return None, "scan_oracle_summary_malformed"
+        passed, failed, errored, skipped = map(int, matches.groups())
+        if passed + failed + errored == 0:
+            return None, "scan_oracle_no_executed_tests"
+        counts[prefix] = {"passed": passed, "failed": failed,
+                          "errored": errored, "skipped": skipped}
+    clean = (all(counts[p]["failed"] == counts[p]["errored"] == 0
+                 and counts[p]["passed"] >= 1 for p in ("fv", "ff", "ef"))
+             and counts["ev"]["failed"] + counts["ev"]["errored"] >= 1)
+    if not clean or codes != {"fv": 0, "ff": 0, "ev": 1, "ef": 0}:
+        return None, "scan_oracle_summary_inconsistent"
+    return {"exit_codes": codes, "junit_counts": counts}, None
+
+
 def preflight(dataset: Path, scan: Path, workspace: Path, benchmark_sha: str,
               *, pilot_size: int = 20, seed: int = 20261123) -> dict[str, Any]:
     require(type(benchmark_sha) is str and SHA40.fullmatch(benchmark_sha) is not None,
@@ -135,6 +172,10 @@ def preflight(dataset: Path, scan: Path, workspace: Path, benchmark_sha: str,
         if result["verdict_src"] != "struct+struct+struct+struct":
             exclusions.append({"case_id": case, "reason": "oracle_structural_review_required"})
             continue
+        summary, summary_error = _structured_scan_evidence(result)
+        if summary_error is not None:
+            exclusions.append({"case_id": case, "reason": summary_error})
+            continue
         folder = workspace / case
         meta_path = folder / "meta.json"
         if not folder.is_dir() or folder.is_symlink() or not meta_path.is_file():
@@ -169,6 +210,7 @@ def preflight(dataset: Path, scan: Path, workspace: Path, benchmark_sha: str,
             "vulnerable_commit": meta["vulnerable_ref"],
             "case_metadata_sha256": sha(raw),
             "oracle_verdict_source": result["verdict_src"],
+            "scan_evidence_summary": summary,
         })
     # Deterministic, preregistrable allocation, preserving project diversity.
     def priority(row: dict[str, Any]) -> str:
@@ -193,9 +235,12 @@ def preflight(dataset: Path, scan: Path, workspace: Path, benchmark_sha: str,
         "structurally_eligible_cases": len(candidates),
         "selected_cases": chosen, "excluded_cases": exclusions,
         "selected_independent_projects": len({item["project"] for item in chosen}),
+        "pilot_shortfall": max(0, pilot_size - len(chosen)),
+        "selection_complete": len(chosen) == pilot_size,
         "limitations": [
             "No executable exploit or functional oracle was run by this preflight.",
             "Scan OK and JUnit-derived status are not independently audited ground truth.",
+            "JUnit summary and exit-code plausibility do not authenticate raw test evidence.",
             "License, project/commit provenance, oracle container and source custody remain pending.",
             "Selection is conditional on successful scan and may introduce reproducibility bias.",
             "A selected candidate is not yet an eligible measured experiment or publication result.",
