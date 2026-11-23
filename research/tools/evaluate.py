@@ -21,7 +21,7 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from research.tools.adjudication import AdjudicationError, adjudicate, check_support
-from research.tools.assurance import AssuranceError, validate_record
+from research.tools.assurance import AssuranceError, assess, validate_record
 
 HEX64 = re.compile(r"[0-9a-f]{64}\Z")
 HEX40 = re.compile(r"[0-9a-f]{40}\Z")
@@ -144,7 +144,8 @@ def _verify_paired_bytes(root: Path, manifest: dict[str, Any],
     }
     for entry in entries:
         _require(type(entry) is dict and set(entry) == {
-            "case_id", "repetition", "receipt", "candidate_record"
+            "case_id", "repetition", "receipt", "candidate_record",
+            "candidate_anchors"
         }, "Invalid byte-pairing index entry")
         key = (entry["case_id"], entry["repetition"])
         _require(key in expected and key not in seen,
@@ -158,6 +159,7 @@ def _verify_paired_bytes(root: Path, manifest: dict[str, Any],
         used_receipts.add(pair_ref["path"])
         receipt = _read_pinned(root, pair_ref)
         candidate_record = _read_pinned(root, entry["candidate_record"])
+        candidate_anchors = _read_pinned(root, entry["candidate_anchors"])
         _require(type(receipt) is dict and set(receipt) == required and
                  type(receipt["schema_version"]) is int and receipt["schema_version"] == 1
                  and receipt["status"] == "byte_paired" and
@@ -191,6 +193,13 @@ def _verify_paired_bytes(root: Path, manifest: dict[str, Any],
         _require(old_obs is not None and new_obs is not None,
                  "Byte pairing requires original CodeTwin and evidence-gated predictions")
         baseline = _read_pinned(root, old_obs["receipt"])
+        predicted = _read_pinned(root, new_obs["receipt"])
+        try:
+            replayed = assess(candidate_record, candidate_anchors).as_dict()
+        except (AssuranceError, TypeError, ValueError) as exc:
+            raise EvidenceError(f"Invalid re-played research decision: {exc}") from exc
+        _require(predicted == replayed,
+                 "Experimental verdict differs from replayed pinned policy inputs")
         _require(receipt["baseline_receipt_sha256"] == old_obs["receipt"]["sha256"]
                  and receipt["candidate_record_sha256"] ==
                  entry["candidate_record"]["sha256"],
