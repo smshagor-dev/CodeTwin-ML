@@ -1,6 +1,6 @@
 # Vul4Py original-research pilot: reproducible case admission
 
-Status (2026-11-23): **offline selection code and 28 synthetic tests passed locally** (including 3 CLI integration checks); full repository CI remains unverified.
+Status (2026-11-23): **offline selection code and 32 synthetic tests passed locally** (including CLI integration checks and exploit-proof false-positive regressions); full repository CI remains unverified.
 This is case-selection instrumentation, not new benchmark evidence or an
 independent oracle calibration. No actual Vul4Py vulnerability case, Docker
 image, exploit, product repair, or policy comparison has been executed here.
