@@ -47,6 +47,22 @@ class Vul4PyPreflightTests(unittest.TestCase):
                 "new_test_files": ["tests/test_exploit.py"],
             }
             (folder / "meta.json").write_text(json.dumps(metadata))
+            logs = folder / "logs"
+            logs.mkdir()
+            for label, name in {
+                "fv": "functional_vulnerable.junit.xml",
+                "ff": "functional_fixed.junit.xml",
+                "ev": "exploit_vulnerable.junit.xml",
+                "ef": "exploit_fixed.junit.xml",
+            }.items():
+                failed = label == "ev"
+                body = ('<testcase classname="tests.test_exploit" '
+                        'file="tests/test_exploit.py" name="test_patch">'
+                        + ('<failure message="still vulnerable" />' if failed else '')
+                        + '</testcase>')
+                xml = (f'<testsuites><testsuite tests="1" failures="{int(failed)}" '
+                       f'errors="0" skipped="0">{body}</testsuite></testsuites>')
+                (logs / name).write_text(xml)
         self.persist()
 
     def persist(self) -> None:
@@ -204,6 +220,50 @@ class Vul4PyPreflightTests(unittest.TestCase):
         complete = self.run_preflight(size=2)
         self.assertTrue(complete["selection_complete"])
         self.assertEqual(complete["pilot_shortfall"], 0)
+
+    def test_raw_junit_digests_recorded_without_raw_xml(self) -> None:
+        row = self.run_preflight()["selected_cases"][0]
+        self.assertEqual(set(row["raw_junit_sha256"]), {"fv", "ff", "ev", "ef"})
+        self.assertTrue(all(len(digest) == 64 for digest in row["raw_junit_sha256"].values()))
+
+    def test_missing_raw_junit_is_explicitly_excluded(self) -> None:
+        name = self.catalog[0][0]
+        (self.workspace / name / "logs" / "functional_fixed.junit.xml").unlink()
+        self.assertIn({"case_id": name, "reason": "junit_logs_missing"},
+                      self.run_preflight()["excluded_cases"])
+
+    def test_modified_raw_junit_without_scan_update_rejected(self) -> None:
+        name = self.catalog[0][0]
+        path = self.workspace / name / "logs" / "exploit_fixed.junit.xml"
+        data = path.read_text()
+        path.write_text(data.replace('failures="0"', 'failures="1"'))
+        self.assertIn({"case_id": name, "reason": "junit_malformed"},
+                      self.run_preflight()["excluded_cases"])
+
+    def test_raw_junit_must_link_exploit_to_new_tests(self) -> None:
+        name = self.catalog[0][0]
+        path = self.workspace / name / "logs" / "exploit_vulnerable.junit.xml"
+        path.write_text(path.read_text().replace('tests/test_exploit.py', 'tests/other.py')
+                        .replace('tests.test_exploit', 'tests.other'))
+        self.assertIn({"case_id": name, "reason": "junit_exploit_not_linked_to_new_tests"},
+                      self.run_preflight()["excluded_cases"])
+
+    def test_raw_junit_change_matching_counts_still_pinned(self) -> None:
+        name = self.catalog[0][0]
+        before = next(x for x in self.run_preflight()["selected_cases"]
+                      if x["case_id"] == name)["raw_junit_sha256"]
+        path = self.workspace / name / "logs" / "functional_fixed.junit.xml"
+        path.write_text(path.read_text().replace('test_patch', 'test_patch_v2'))
+        after = next(x for x in self.run_preflight()["selected_cases"]
+                     if x["case_id"] == name)["raw_junit_sha256"]
+        self.assertNotEqual(before["ff"], after["ff"])
+
+    def test_raw_junit_with_dtd_is_rejected(self) -> None:
+        name = self.catalog[0][0]
+        path = self.workspace / name / "logs" / "exploit_fixed.junit.xml"
+        path.write_text('<!DOCTYPE foo [<!ENTITY hi "hi">]>' + path.read_text())
+        self.assertIn({"case_id": name, "reason": "junit_unsafe_or_oversized"},
+                      self.run_preflight()["excluded_cases"])
 
     def test_invalid_source_pin_rejected(self) -> None:
         with self.assertRaisesRegex(AdmissionError, "full, lowercase"):
