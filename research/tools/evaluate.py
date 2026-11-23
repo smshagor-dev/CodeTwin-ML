@@ -130,8 +130,15 @@ def _read_pinned(root: Path, reference: Any) -> Any:
 
 
 def _validated_study(manifest_path: Path) -> tuple[dict[str, Any], list[Any], list[Any]]:
-    manifest_path = manifest_path.resolve()
-    manifest = _parse_json(manifest_path.read_bytes(), str(manifest_path))
+    supplied = manifest_path.absolute()
+    _require(not any(p.is_symlink() for p in (supplied, *supplied.parents)),
+             "Manifest path and parents must not be symlinks")
+    manifest_path = supplied.resolve(strict=True)
+    try:
+        raw_manifest = _bounded_pinned_bytes(manifest_path)
+    except OSError as exc:
+        raise EvidenceError("Research manifest could not be read") from exc
+    manifest = _parse_json(raw_manifest, str(manifest_path))
     _require(isinstance(manifest, dict), "Manifest must be an object")
     required = {"schema_version", "study_id", "source_commit", "dataset_id", "repetitions",
                 "policies", "ground_truth", "observations"}
