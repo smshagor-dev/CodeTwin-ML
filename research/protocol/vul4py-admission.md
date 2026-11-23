@@ -1,6 +1,6 @@
 # Vul4Py original-research pilot: reproducible case admission
 
-Status (2026-11-23): **offline selection code and 12 synthetic tests implemented**.
+Status (2026-11-23): **offline selection code and 28 synthetic tests passed locally** (including 3 CLI integration checks); full repository CI remains unverified.
 This is case-selection instrumentation, not new benchmark evidence or an
 independent oracle calibration. No actual Vul4Py vulnerability case, Docker
 image, exploit, product repair, or policy comparison has been executed here.
@@ -31,12 +31,24 @@ It is intentionally conservative: first-pilot candidates must have
 3. An upstream scan status OK and verdict_src equal to
    struct+struct+struct+struct (all four oracle checks from JUnit structures).
 4. At least one recorded, safe relative-path new_test_files entry.
+5. The upstream scan's four pytest return codes and passed/failed/errored/skipped
+   JUnit counts must be internally consistent with an observed four-oracle pattern:
+   functional vulnerable/fixed and exploit fixed exit 0, exploit vulnerable
+   exit 1, with nonempty executed tests; no timeout, process crash or malformed
+   summary can enter the conservative pilot automatically.
+6. All four original pytest JUnit XML files must be present under the case's
+   logs directory. Their per-testcase outcomes must match the scan summaries,
+   and the failing vulnerable exploit testcase must refer to a declared new
+   exploit test. The inventory binds each raw XML's SHA-256 without embedding
+   potentially sensitive raw logs.
 
 Cases with non-OK scans, missing scans or the runner's rc fallback are retained
 in excluded_cases with explicit reasons. These exclusions are not evidence
 that they cannot be fixed, nor may they be hidden from an original article.
 Any override requires a separately specified, independent, audited protocol.
-A case that passes *this* gate is still only a **candidate** until separately
+The selection output also includes `selection_complete` and `pilot_shortfall`, so
+an undersized pilot cannot be silently reported as complete. All excluded cases
+remain listed. A case that passes *this* gate is still only a **candidate** until separately
 reviewed exploit/functional oracles, actual source snapshots, license
 eligibility and external evidence custody have been established.
 
@@ -73,7 +85,9 @@ python -m research.tools.admit_vul4py \
 ~~~
 
 The preflight only reads files, refuses overwriting an existing output and
-requires the output outside the upstream workspace. It records SHA-256 of
+requires the output outside the upstream workspace. It validates four raw
+JUnit XML files and records their digests, but it does not certify their
+provenance, require a trusted signer, or independently execute a vulnerability. It records SHA-256 of
 catalog and scan report, each selected candidate meta.json, Git revisions,
 the complete list of excluded cases, selected case IDs, project groupings,
 a fixed seed and stated limitations. Never commit private project snapshots,
@@ -116,5 +130,7 @@ The tool does **not** access the network or Docker, execute patches/tests,
 read raw CodeTwin production data, verify benchmark licenses, validate Docker
 image digest custody, or prove that the upstream source revisions are authentic.
 Self-recorded hashes of local files cannot substitute for an independent
-trusted anchor. An actual original research article must report genuine
+trusted anchor. The conservative JUnit/exit-code criteria can exclude valid
+cases whose original scanner uses a nonstandard runner; quantify and disclose
+this selection bias. Use independent case audits rather than bypassing the gate. An actual original research article must report genuine
 measured results, including negative and unavailable cases.
