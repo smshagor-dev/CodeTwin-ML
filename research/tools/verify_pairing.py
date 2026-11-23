@@ -37,6 +37,24 @@ def _sha(raw: bytes) -> str:
     return hashlib.sha256(raw).hexdigest()
 
 
+def _file_digest(path: Path) -> str:
+    """Hash a possibly large offline database without loading it all into RAM."""
+    first = path.stat()
+    require(stat.S_ISREG(first.st_mode), "Offline database must be a regular file")
+    hasher = hashlib.sha256()
+    with path.open("rb") as stream:
+        opened = os.fstat(stream.fileno())
+        ident = lambda item: (item.st_dev, item.st_ino, item.st_size,
+                              item.st_mtime_ns, item.st_ctime_ns)
+        require(ident(first) == ident(opened), "Offline database changed on open")
+        for block in iter(lambda: stream.read(65536), b""):
+            hasher.update(block)
+        after = os.fstat(stream.fileno())
+    require(ident(first) == ident(after) == ident(path.stat()),
+            "Offline database changed while hashing")
+    return hasher.hexdigest()
+
+
 def _json_file(path: Path) -> tuple[dict[str, Any], str]:
     require(path.is_file() and not path.is_symlink(), "Missing/unsafe JSON evidence file")
     raw = path.read_bytes()
@@ -117,8 +135,9 @@ def verify_pair(db: Path, repair_id: str, key: bytes, baseline_file: Path,
     require(before != after and not before.is_relative_to(after) and
             not after.is_relative_to(before), "Frozen snapshots must be disjoint")
     for source in (before, after):
-        require(not db.resolve().is_relative_to(source.resolve()),
-                "Database must remain outside frozen source snapshots")
+        for evidence in (db, baseline_file, record_file):
+            require(not evidence.resolve().is_relative_to(source.resolve()),
+                    "Offline evidence files must remain outside frozen source snapshots")
     baseline, baseline_pin = _json_file(baseline_file)
     record, record_pin = _json_file(record_file)
     validate_record(record)
@@ -126,7 +145,7 @@ def verify_pair(db: Path, repair_id: str, key: bytes, baseline_file: Path,
             "Baseline and research record refer to different cases")
     require(type(baseline.get("source_commit")) is str,
             "Missing exact original CodeTwin source revision")
-    db_digest = _sha(db.read_bytes())
+    db_digest = _file_digest(db)
     actual_baseline = export_receipt(db, repair_id, key, baseline["source_commit"])
     require(baseline == actual_baseline,
             "Baseline receipt differs from original offline CodeTwin export")
@@ -191,7 +210,7 @@ def verify_pair(db: Path, repair_id: str, key: bytes, baseline_file: Path,
     require(refs == baseline["changed_file_refs"] and
             len(changed) == baseline["changed_file_count"],
             "Baseline pseudonymous change inventory contradicts paired bytes")
-    require(db_digest == _sha(db.read_bytes()) and
+    require(db_digest == _file_digest(db) and
             old_tree == tree_sha256(before) and new_tree == tree_sha256(after),
             "Offline evidence or source trees changed during verification")
     return {
