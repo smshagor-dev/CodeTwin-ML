@@ -305,6 +305,54 @@ class Vul4PyPreflightTests(unittest.TestCase):
         self.assertIn("outside mutable upstream", result.stderr)
         self.assertFalse(output.exists())
 
+    def test_vulnerable_exploit_error_is_not_security_reproduction(self) -> None:
+        self.persist()
+        lines = self.scan.read_text().splitlines()
+        cells = lines[1].split("\t")
+        cells[SCAN_FIELDS.index("ev_pfes")] = "0/0/1/0"
+        lines[1] = "\t".join(cells)
+        self.scan.write_text("\n".join(lines) + "\n")
+        self.assertIn({"case_id": self.catalog[0][0],
+                       "reason": "scan_oracle_summary_inconsistent"},
+                      self.run_preflight()["excluded_cases"])
+
+    def test_error_xml_does_not_count_as_exploit_reproducer(self) -> None:
+        case = self.catalog[0][0]
+        self.persist()
+        lines = self.scan.read_text().splitlines()
+        cells = lines[1].split("\t")
+        cells[SCAN_FIELDS.index("ev_pfes")] = "0/0/1/0"
+        lines[1] = "\t".join(cells)
+        self.scan.write_text("\n".join(lines) + "\n")
+        target = self.workspace / case / "logs/exploit_vulnerable.junit.xml"
+        target.write_text(target.read_text().replace('failures="1"', 'failures="0"')
+                          .replace('errors="0"', 'errors="1"')
+                          .replace('<failure message="still vulnerable" />',
+                                   '<error message="import failed" />'))
+        self.assertIn({"case_id": case,
+                       "reason": "scan_oracle_summary_inconsistent"},
+                      self.run_preflight()["excluded_cases"])
+
+    def test_substring_forged_exploit_filename_is_rejected(self) -> None:
+        case = self.catalog[0][0]
+        target = self.workspace / case / "logs/exploit_vulnerable.junit.xml"
+        target.write_text(target.read_text().replace(
+            'file="tests/test_exploit.py"', 'file="tests/eviltest_exploit.py"').replace(
+            'classname="tests.test_exploit"', 'classname="tests.eviltest_exploit"'))
+        self.assertIn({"case_id": case,
+                       "reason": "junit_exploit_not_linked_to_new_tests"},
+                      self.run_preflight()["excluded_cases"])
+
+    def test_dotted_module_token_cannot_be_substring_forged(self) -> None:
+        case = self.catalog[0][0]
+        target = self.workspace / case / "logs/exploit_vulnerable.junit.xml"
+        target.write_text(target.read_text().replace(
+            'file="tests/test_exploit.py"', 'file="other/irrelevant.py"').replace(
+            'classname="tests.test_exploit"', 'classname="tests.test_exploit_fake"'))
+        self.assertIn({"case_id": case,
+                       "reason": "junit_exploit_not_linked_to_new_tests"},
+                      self.run_preflight()["excluded_cases"])
+
     def test_invalid_source_pin_rejected(self) -> None:
         with self.assertRaisesRegex(AdmissionError, "full, lowercase"):
             preflight(self.dataset, self.scan, self.workspace, "main")
