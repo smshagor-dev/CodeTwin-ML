@@ -105,6 +105,7 @@ def assemble(config_path: Path) -> tuple[Path, dict[str, Any]]:
                f"{case_id}: incomplete paired policy x repetition matrix")
         seen_pairs: set[tuple[str, int]] = set()
         candidate_records: dict[int, dict[str, str]] = {}
+        candidate_anchors: dict[int, dict[str, str]] = {}
         for row in rows:
             _check(type(row) is dict and
                    set(row) == ({"policy", "repetition", "elapsed_ms", "receipt",
@@ -164,6 +165,7 @@ def assemble(config_path: Path) -> tuple[Path, dict[str, Any]]:
                 _check(receipt == rebuilt,
                        f"{case_id}: evidence-gated receipt differs from replayed decision")
                 candidate_records[repetition] = row["record"]
+                candidate_anchors[repetition] = row["anchors"]
             _check(type(ref) is dict and type(ref.get("path")) is str and
                    ref["path"] not in seen_receipts,
                    f"{case_id}: reused policy receipt; repetitions must be distinct")
@@ -192,6 +194,7 @@ def assemble(config_path: Path) -> tuple[Path, dict[str, Any]]:
                 "case_id": case_id, "repetition": repetition,
                 "receipt": item["receipt"],
                 "candidate_record": candidate_records[repetition],
+                "candidate_anchors": candidate_anchors[repetition],
             })
 
     outputs = [
