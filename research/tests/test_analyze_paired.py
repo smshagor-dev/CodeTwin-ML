@@ -153,6 +153,15 @@ class PairedStatisticsTests(unittest.TestCase):
         with self.assertRaisesRegex(EvidenceError, "100..10000"):
             analyze(manifest, bootstrap_draws=99)
 
+    def test_legacy_manifests_cannot_support_original_article_inference(self):
+        manifest = self._manifest()
+        unpaired = json.loads(manifest.read_text())
+        unpaired["schema_version"] = 1
+        del unpaired["pairings"]
+        manifest.write_text(json.dumps(unpaired, sort_keys=True))
+        with self.assertRaisesRegex(EvidenceError, "version 2 exact byte-pairing"):
+            analyze(manifest, bootstrap_draws=100)
+
     def test_analysis_refuses_changed_receipt(self):
         manifest = self._manifest()
         receipt = self.fixture.root / self.fixture.cases[0]["observations"][1]["receipt"]["path"]
