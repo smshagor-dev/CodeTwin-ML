@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import csv
 import json
+import subprocess
+import sys
 from pathlib import Path
 import tempfile
 import unittest
@@ -264,6 +266,44 @@ class Vul4PyPreflightTests(unittest.TestCase):
         path.write_text('<!DOCTYPE foo [<!ENTITY hi "hi">]>' + path.read_text())
         self.assertIn({"case_id": name, "reason": "junit_unsafe_or_oversized"},
                       self.run_preflight()["excluded_cases"])
+
+    def _cli(self, output: Path) -> subprocess.CompletedProcess[str]:
+        return subprocess.run([
+            sys.executable, "-m", "research.tools.admit_vul4py",
+            "--dataset-csv", str(self.dataset),
+            "--scan-report", str(self.scan),
+            "--workspace-root", str(self.workspace),
+            "--benchmark-revision", COMMIT,
+            "--pilot-size", "2", "--seed", "42",
+            "--output", str(output),
+        ], cwd=Path(__file__).resolve().parents[2], text=True,
+            capture_output=True, timeout=10)
+
+    def test_cli_creates_a_single_nonempirical_inventory(self) -> None:
+        output = self.root / "private" / "candidate-inventory.json"
+        run = self._cli(output)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        receipt = json.loads(output.read_text())
+        self.assertEqual(receipt["status"], "candidate_inventory_only")
+        self.assertEqual(len(receipt["selected_cases"]), 2)
+        self.assertTrue(receipt["selection_complete"])
+        self.assertIn("no benchmark executed", run.stdout)
+
+    def test_cli_does_not_overwrite_frozen_inventories(self) -> None:
+        output = self.root / "private" / "candidate-inventory.json"
+        self.assertEqual(self._cli(output).returncode, 0)
+        frozen = output.read_bytes()
+        second = self._cli(output)
+        self.assertEqual(second.returncode, 2)
+        self.assertIn("Refusing to overwrite", second.stderr)
+        self.assertEqual(output.read_bytes(), frozen)
+
+    def test_cli_refuses_output_inside_benchmark_workspace(self) -> None:
+        output = self.workspace / "candidate-inventory.json"
+        result = self._cli(output)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("outside mutable upstream", result.stderr)
+        self.assertFalse(output.exists())
 
     def test_invalid_source_pin_rejected(self) -> None:
         with self.assertRaisesRegex(AdmissionError, "full, lowercase"):
