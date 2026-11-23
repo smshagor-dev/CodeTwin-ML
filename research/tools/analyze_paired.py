@@ -32,6 +32,28 @@ def _percentile(sorted_values: list[float], fraction: float) -> float:
     return sorted_values[lower] * (1 - weight) + sorted_values[upper] * weight
 
 
+def _cluster_interval(groups: dict[str, tuple[int, int, int]], *,
+                      seed: int, draws: int, sign: int) -> list[float] | None:
+    """Project-cluster percentile CI for a paired rate difference.
+
+    Each tuple is (eligible trials, baseline events, candidate events).
+    Resample WHOLE projects, preserving their repeated cases and paired verdicts.
+    A CI is intentionally unavailable with fewer than two eligible projects.
+    """
+    if len(groups) < 2:
+        return None
+    rng = random.Random(seed)
+    keys = sorted(groups)
+    values: list[float] = []
+    for _ in range(draws):
+        sampled = [groups[keys[rng.randrange(len(keys))]] for _ in keys]
+        denominator = sum(group[0] for group in sampled)
+        difference = sum(group[1] - group[2] for group in sampled)
+        values.append(sign * difference / denominator)
+    values.sort()
+    return [_percentile(values, .025), _percentile(values, .975)]
+
+
 def analyze(manifest_path: Path, baseline: str = "codetwin_v1_internal",
             candidate: str = "evidence_gated", *, seed: int = 20261122,
             bootstrap_draws: int = 2000) -> dict[str, Any]:
@@ -65,11 +87,17 @@ def analyze(manifest_path: Path, baseline: str = "codetwin_v1_internal",
     baseline_abstained = 0
     candidate_abstained = 0
     project_unsafe: dict[str, tuple[int, int, int]] = {}
+    project_safe: dict[str, tuple[int, int, int]] = {}
+    project_all: dict[str, tuple[int, int, int]] = {}
     for project, triples in project_pairs.items():
         local_n = local_a = local_b = 0
+        safe_n = safe_a = safe_b = 0
+        abstain_a = abstain_b = 0
         for unsafe, a, b in triples:
             baseline_abstained += a == "inconclusive"
             candidate_abstained += b == "inconclusive"
+            abstain_a += a == "inconclusive"
+            abstain_b += b == "inconclusive"
             if unsafe:
                 unsafe_count += 1
                 local_n += 1
@@ -83,27 +111,22 @@ def analyze(manifest_path: Path, baseline: str = "codetwin_v1_internal",
                 neither_false += not old and not new
             else:
                 safe_count += 1
+                safe_n += 1
+                safe_a += a == "verified"
+                safe_b += b == "verified"
                 baseline_safe_accepted += a == "verified"
                 candidate_safe_accepted += b == "verified"
         if local_n:
             project_unsafe[project] = (local_n, local_a, local_b)
+        if safe_n:
+            project_safe[project] = (safe_n, safe_a, safe_b)
+        project_all[project] = (len(triples), abstain_a, abstain_b)
     if not unsafe_count:
         raise EvidenceError("No independently adjudicated unsafe trials for primary endpoint")
     delta = (avoided - introduced) / unsafe_count
-    ci: list[float] | None = None
-    if len(project_unsafe) >= 2:
-        rng = random.Random(seed)
-        clusters = sorted(project_unsafe)
-        draws = []
-        for _ in range(bootstrap_draws):
-            selected = [project_unsafe[clusters[rng.randrange(len(clusters))]]
-                        for _ in clusters]
-            n = sum(c[0] for c in selected)
-            false_old = sum(c[1] for c in selected)
-            false_new = sum(c[2] for c in selected)
-            draws.append((false_old - false_new) / n)
-        draws.sort()
-        ci = [_percentile(draws, .025), _percentile(draws, .975)]
+    ci = _cluster_interval(project_unsafe, seed=seed, draws=bootstrap_draws, sign=1)
+    safe_ci = _cluster_interval(project_safe, seed=seed + 1, draws=bootstrap_draws, sign=-1)
+    abstain_ci = _cluster_interval(project_all, seed=seed + 2, draws=bootstrap_draws, sign=-1)
     n_all = unsafe_count + safe_count
     return {
         "schema_version": 1,
@@ -114,6 +137,7 @@ def analyze(manifest_path: Path, baseline: str = "codetwin_v1_internal",
         "adjudicated_cases": len(by_case),
         "independent_projects_total": len(project_pairs),
         "independent_projects_with_unsafe": len(project_unsafe),
+        "independent_projects_with_safe": len(project_safe),
         "paired_trials": n_all,
         "unsafe_trials": unsafe_count,
         "safe_trials": safe_count,
@@ -131,15 +155,29 @@ def analyze(manifest_path: Path, baseline: str = "codetwin_v1_internal",
             "baseline": baseline_safe_accepted,
             "candidate": candidate_safe_accepted,
             "total_safe_trials": safe_count,
+            "candidate_minus_baseline_rate_difference": (
+                (candidate_safe_accepted - baseline_safe_accepted) / safe_count
+                if safe_count else None
+            ),
+            "project_cluster_bootstrap_95pct_ci": safe_ci,
         },
         "abstentions": {
             "baseline": baseline_abstained,
             "candidate": candidate_abstained,
             "total_trials": n_all,
+            "candidate_minus_baseline_rate_difference": (
+                (candidate_abstained - baseline_abstained) / n_all
+            ),
+            "project_cluster_bootstrap_95pct_ci": abstain_ci,
         },
         "bootstrap": {"seed": seed, "draws": bootstrap_draws,
                       "cluster": "project_id",
-                      "ci_available": ci is not None},
+                      "ci_available": ci is not None,
+                      "endpoint_ci_available": {
+                          "false_verified_on_unsafe": ci is not None,
+                          "safe_acceptance": safe_ci is not None,
+                          "abstentions": abstain_ci is not None,
+                      }},
         "validation": {
             "verified_study_cases": validated["cases"],
             "verified_study_observations": validated["observation_count"],
@@ -151,6 +189,8 @@ def analyze(manifest_path: Path, baseline: str = "codetwin_v1_internal",
             "Repeated trials within a project are correlated; do not treat as independent projects.",
             "No bootstrap CI with fewer than two unsafe-bearing projects.",
             "Lower false-verified rate alone does not establish improvement when safe acceptance collapses.",
+            "Safe acceptance and abstention are mandatory countermetrics, not evidence of noninferiority by themselves.",
+            "Bootstrap intervals are exploratory percentile intervals, not multiplicity-adjusted or causal.",
             "No p-values or multiple-comparison adjustments are implied.",
         ],
     }
