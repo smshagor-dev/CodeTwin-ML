@@ -5,6 +5,12 @@ Status: instrumentation and protocol in progress. NO measured research conclusio
 
 CodeTwin-ML v1.0.0 is the experimental platform, not the original research contribution on its own. The proposed research question is whether evidence-dependency checks, freshness-bound authorization and independent exploit/functional oracles can reduce unsafe, falsely verified repairs relative to an unchanged baseline.
 
+## Vul4Py pilot admission (2026-11-23)
+
+Added a deterministic, **offline** [Vul4Py pilot preflight](protocol/vul4py-admission.md) in `research/tools/admit_vul4py.py`. It verifies the pinned upstream catalog, `scan_report.tsv` and per-case revision metadata; records every excluded case; refuses non-OK and ambiguous rc-based scans for the initial pilot; and deterministically prioritizes independent projects before repeated cases. Its output is explicitly a **candidate inventory only**, not independently audited exploit evidence. Twelve synthetic local unit tests passed on Python 3.13; the complete repository CI suite is still unverified.
+
+The independent upstream runner must be executed on an authorized isolated machine, with exact commit pins, license checks, approved OCI image and independent oracle audit before any case can become an original-research measurement. No real vulnerability benchmark was run in this step.
+
 ## Exact-byte study pairing (2026-11-23)
 
 The offline research tools now include [a strict, read-only byte-identity verifier](protocol/byte-pairing.md) that binds the unchanged CodeTwin baseline to the same frozen before/after project snapshots and exact full-file replacement bytes consumed by the experimental policy. It verifies the baseline receipt against the original offline SQLite repair tables, detects changed or missing files, checks the approved source/patch digests, and records a pseudonymous pairing receipt for independent review.
