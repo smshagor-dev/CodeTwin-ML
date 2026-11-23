@@ -75,11 +75,13 @@ def assemble(config_path: Path) -> tuple[Path, dict[str, Any]]:
 
     cases_output: list[dict[str, Any]] = []
     observations: list[dict[str, Any]] = []
+    pairings_output: list[dict[str, Any]] = []
     seen_cases: set[str] = set()
     seen_receipts: set[str] = set()
     for case in cases:
         _check(type(case) is dict and set(case) == {
-            "case_id", "project_id", "condition", "adjudication", "observations"
+            "case_id", "project_id", "condition", "adjudication", "observations",
+            "pairings"
         }, "Invalid paired case schema")
         case_id = case["case_id"]
         _check(_is_id(case_id) and case_id not in seen_cases and
@@ -102,6 +104,7 @@ def assemble(config_path: Path) -> tuple[Path, dict[str, Any]]:
         _check(type(rows) is list and len(rows) == len(policies) * cfg["repetitions"],
                f"{case_id}: incomplete paired policy x repetition matrix")
         seen_pairs: set[tuple[str, int]] = set()
+        candidate_records: dict[int, dict[str, str]] = {}
         for row in rows:
             _check(type(row) is dict and
                    set(row) == ({"policy", "repetition", "elapsed_ms", "receipt",
@@ -160,6 +163,7 @@ def assemble(config_path: Path) -> tuple[Path, dict[str, Any]]:
                     ) from exc
                 _check(receipt == rebuilt,
                        f"{case_id}: evidence-gated receipt differs from replayed decision")
+                candidate_records[repetition] = row["record"]
             _check(type(ref) is dict and type(ref.get("path")) is str and
                    ref["path"] not in seen_receipts,
                    f"{case_id}: reused policy receipt; repetitions must be distinct")
@@ -170,17 +174,37 @@ def assemble(config_path: Path) -> tuple[Path, dict[str, Any]]:
             })
         _check(len(seen_pairs) == len(policies) * cfg["repetitions"],
                f"{case_id}: missing policy/repetition pair")
+        pairing_declarations = case["pairings"]
+        _check(type(pairing_declarations) is list and
+               len(pairing_declarations) == cfg["repetitions"],
+               f"{case_id}: incomplete byte-pairing evidence")
+        seen_pairing_repetitions: set[int] = set()
+        for item in pairing_declarations:
+            _check(type(item) is dict and set(item) == {"repetition", "receipt"},
+                   f"{case_id}: invalid byte-pairing declaration")
+            repetition = item["repetition"]
+            _check(type(repetition) is int and
+                   0 <= repetition < cfg["repetitions"] and
+                   repetition not in seen_pairing_repetitions,
+                   f"{case_id}: invalid/duplicate byte-pairing repetition")
+            seen_pairing_repetitions.add(repetition)
+            pairings_output.append({
+                "case_id": case_id, "repetition": repetition,
+                "receipt": item["receipt"],
+                "candidate_record": candidate_records[repetition],
+            })
 
     outputs = [
         root / f"{study_id}-ground-truth.json",
         root / f"{study_id}-observations.json",
+        root / f"{study_id}-pairings.json",
         root / f"{study_id}-manifest.json",
         root / f"{study_id}-analysis.json",
     ]
     _check(all(not path.exists() for path in outputs),
            "Refusing to overwrite previously assembled study evidence")
     manifest = {
-        "schema_version": 1, "study_id": study_id,
+        "schema_version": 2, "study_id": study_id,
         "dataset_id": cfg["dataset_id"],
         "source_commit": cfg["source_commit"],
         "repetitions": cfg["repetitions"],
@@ -188,25 +212,27 @@ def assemble(config_path: Path) -> tuple[Path, dict[str, Any]]:
     }
     owned: list[Path] = []
     try:
-        for path, value in zip(outputs[:2], (cases_output, observations)):
+        for path, value in zip(outputs[:3], (cases_output, observations,
+                                            pairings_output)):
             with path.open("x", encoding="utf-8") as handle:
                 owned.append(path)
                 handle.write(_canonical(value))
         manifest["ground_truth"] = _pin(outputs[0], root)
         manifest["observations"] = _pin(outputs[1], root)
-        with outputs[2].open("x", encoding="utf-8") as handle:
-            owned.append(outputs[2])
-            handle.write(_canonical(manifest))
-        # Evaluation independently re-checks all source evidence and labels.
-        report = evaluate(outputs[2])
+        manifest["pairings"] = _pin(outputs[2], root)
         with outputs[3].open("x", encoding="utf-8") as handle:
             owned.append(outputs[3])
-            handle.write(_canonical(report))
+            handle.write(_canonical(manifest))
+        # Evaluation independently re-checks all source evidence and labels.
+        report = evaluate(outputs[3])
+        with outputs[4].open("x", encoding="utf-8") as handle:
+            owned.append(outputs[4])
+            handle.write(_canonical(report)
     except Exception:
         for path in owned:
             path.unlink(missing_ok=True)
         raise
-    return outputs[2], report
+    return outputs[3], report
 
 
 def main() -> int:
