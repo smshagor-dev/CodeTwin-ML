@@ -133,6 +133,7 @@ def _verify_paired_bytes(root: Path, manifest: dict[str, Any],
     observations = {(x["case_id"], x["repetition"], x["policy"]): x
                     for x in records}
     seen: set[tuple[str, int]] = set()
+    used_receipts: set[str] = set()
     identities: dict[str, tuple[str, str, str]] = {}
     required = {
         "schema_version", "status", "case_id", "source_commit",
@@ -149,7 +150,13 @@ def _verify_paired_bytes(root: Path, manifest: dict[str, Any],
         _require(key in expected and key not in seen,
                  "Duplicate, missing or unregistered byte-pairing case/repetition")
         seen.add(key)
-        receipt = _read_pinned(root, entry["receipt"])
+        pair_ref = entry["receipt"]
+        _require(type(pair_ref) is dict and
+                 type(pair_ref.get("path")) is str and
+                 pair_ref["path"] not in used_receipts,
+                 "Reused byte-pairing receipt across different paired trials")
+        used_receipts.add(pair_ref["path"])
+        receipt = _read_pinned(root, pair_ref)
         candidate_record = _read_pinned(root, entry["candidate_record"])
         _require(type(receipt) is dict and set(receipt) == required and
                  type(receipt["schema_version"]) is int and receipt["schema_version"] == 1
