@@ -7,6 +7,7 @@ Status: reproducible analysis infrastructure **implemented**, real-case experime
 - research/tools/adjudication.py: require explicit held-out outcomes and separate supporting evidence.
 - research/tools/assemble_study.py: bind same case IDs and CodeTwin source revision to a complete baseline-versus-experimental policy matrix; reject missing, conflicting, duplicated or tampered receipts.
 - research/tools/evaluate.py: recompute SAFE or UNSAFE from held-out records rather than trusting a supplied binary ground_truth label; fail on UNKNOWN-only adjudications. Any demonstrated UNSAFE condition is unsafe even when another oracle is unavailable.
+- research/tools/verify_pairing.py: inspect actual persisted proposed bytes and both frozen project snapshots; output a pinned, pseudonymous identity receipt without running oracles.
 - research/tools/analyze_paired.py: report paired false-verified errors and two mandatory trade-offs (SAFE acceptance loss and abstention increase), each with an explicitly oriented rate difference and project-cluster percentile bootstrap when at least two eligible projects are available.
 - research/tests/test_evaluate.py, test_assemble_study.py, test_analyze_paired.py: synthetic failure-path tests and metric checks.
 
@@ -88,13 +89,22 @@ All referenced input files live under the directory of \`pair-config.json\`. Eve
             "sha256": "<actual SHA-256>"
           }
         }
+      ],
+      "pairings": [
+        {
+          "repetition": 0,
+          "receipt": {
+            "path": "pairings/case-001-run-0.json",
+            "sha256": "<actual SHA-256>"
+          }
+        }
       ]
     }
   ]
 }
 ~~~
 
-The displayed elapsed_ms values are placeholders, NOT measured timing: replace with **actual independently recorded timing** before generating study results. All cases require one unique *execution receipt* per policy and repetition. For each case the exact same source revision, candidate patch bytes and independently defined oracle budget MUST be established through an access-controlled external pairing ledger. Matching a string case_id cannot prove byte-for-byte pairing. This ledger and full original raw evidence must be audited prior to any claim of a controlled comparison.
+The displayed elapsed_ms values are placeholders, NOT measured timing: replace with **actual independently recorded timing** before generating study results. All cases require one unique *execution receipt* per policy and repetition. For each case the exact same source revision, candidate patch bytes and independently defined oracle budget MUST be established through an access-controlled external pairing ledger. Matching a string case_id cannot prove byte-for-byte pairing. This is why each case now REQUIRES a pinned receipt from the offline read-only [exact-byte pairing verifier](byte-pairing.md). The assembler creates a schema-v2 study manifest, and the evaluator recomputes evidence references on every re-read. External lab provenance and raw evidence must still be audited independently before any claim of a controlled comparison.
 
 ## Local commands
 
