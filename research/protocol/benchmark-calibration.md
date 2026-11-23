@@ -2,6 +2,10 @@
 
 Status: runnable offline research tooling committed; **no real Vul4Py or Vul4J cases executed yet**. Never interpret synthetic tests as published research findings.
 
+## Offline lab readiness before any case execution
+
+Run the [read-only pilot runtime doctor](pilot-runtime.md) on an authorized, isolated lab machine. It checks exact local Git HEAD pin, clean checkout, Docker availability, local digest-pinned oracle image and disk space before experiments. It never launches a container, downloads tools or validates a real exploit. Full CI and actual benchmarks are still pending.
+
 ## Upstream case selection comes before calibration
 
 Use the [offline Vul4Py candidate-admission tool](vul4py-admission.md) to freeze a project-diverse, reproducible pilot inventory and document all exclusions from the upstream CSV and scan report before selecting policy outcomes. A scan `OK` is **not** an independent calibrated exploit oracle; the stricter admission tool requires four JUnit-derived verdict sources, internally consistent exit codes/counts and four raw JUnit XML digests, but still reports only candidates. Raw XML provenance and oracle correctness must be independently audited. Do not attribute benchmark execution to this preflight.
