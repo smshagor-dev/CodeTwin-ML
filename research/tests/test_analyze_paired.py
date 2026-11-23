@@ -70,6 +70,64 @@ class PairedStatisticsTests(unittest.TestCase):
         self.assertEqual(report["false_verified_on_unsafe"][
             "project_cluster_bootstrap_95pct_ci"], [0, 0])
 
+    def test_countermetrics_report_directions_and_eligible_projects(self):
+        report = analyze(self._manifest(), bootstrap_draws=100)
+        self.assertEqual(report["safe_acceptance"][
+            "candidate_minus_baseline_rate_difference"], 0)
+        self.assertIsNone(report["safe_acceptance"][
+            "project_cluster_bootstrap_95pct_ci"])
+        self.assertEqual(report["independent_projects_with_safe"], 1)
+        self.assertEqual(report["abstentions"][
+            "candidate_minus_baseline_rate_difference"], 0)
+        self.assertEqual(report["abstentions"][
+            "project_cluster_bootstrap_95pct_ci"], [0.0, 0.0])
+        self.assertEqual(report["bootstrap"]["endpoint_ci_available"], {
+            "false_verified_on_unsafe": False,
+            "safe_acceptance": False,
+            "abstentions": True,
+        })
+
+    def test_safe_acceptance_penalty_is_visible_with_cluster_ci(self):
+        self.fixture.cases.append(
+            self.fixture._case("safe-02", True, "project-three", "clean"))
+        self.fixture._set_gated_oracle(self.fixture.cases[2], "failed")
+        report = analyze(self._manifest(), bootstrap_draws=200, seed=42)
+        safe = report["safe_acceptance"]
+        self.assertEqual(report["independent_projects_with_safe"], 2)
+        self.assertEqual(safe["baseline"], 2)
+        self.assertEqual(safe["candidate"], 1)
+        self.assertEqual(safe["candidate_minus_baseline_rate_difference"], -0.5)
+        self.assertEqual(safe["project_cluster_bootstrap_95pct_ci"], [-1.0, 0.0])
+
+    def test_abstention_increase_is_reported_not_hidden_as_safety(self):
+        self.fixture._set_gated_oracle(self.fixture.cases[0], "unavailable")
+        report = analyze(self._manifest(), bootstrap_draws=200, seed=42)
+        abstain = report["abstentions"]
+        self.assertEqual(abstain["baseline"], 0)
+        self.assertEqual(abstain["candidate"], 1)
+        self.assertEqual(abstain["candidate_minus_baseline_rate_difference"], 0.5)
+        self.assertEqual(abstain["project_cluster_bootstrap_95pct_ci"], [0.0, 1.0])
+        self.assertEqual(report["safe_acceptance"][
+            "candidate_minus_baseline_rate_difference"], -1.0)
+
+    def test_repeat_cases_in_same_project_do_not_create_independent_clusters(self):
+        self.fixture.cases.append(
+            self.fixture._case("safe-02", True, "project-one", "clean"))
+        report = analyze(self._manifest(), bootstrap_draws=100)
+        self.assertEqual(report["safe_trials"], 2)
+        self.assertEqual(report["independent_projects_with_safe"], 1)
+        self.assertIsNone(report["safe_acceptance"][
+            "project_cluster_bootstrap_95pct_ci"])
+
+    def test_without_safe_cases_safe_acceptance_is_not_estimable(self):
+        self.fixture.cases[:] = [self.fixture.cases[1]]
+        report = analyze(self._manifest(), bootstrap_draws=100)
+        self.assertEqual(report["safe_trials"], 0)
+        self.assertIsNone(report["safe_acceptance"][
+            "candidate_minus_baseline_rate_difference"])
+        self.assertIsNone(report["safe_acceptance"][
+            "project_cluster_bootstrap_95pct_ci"])
+
     def test_missing_unsafe_outcomes_rejected(self):
         bad = self.fixture.cases[1]
         path = bad["adjudication"]["path"]
