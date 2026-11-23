@@ -178,6 +178,26 @@ class PairedStudyTests(unittest.TestCase):
             assemble(self._config())
         self.assertFalse((self.root / "synthetic-pilot-001-pairings.json").exists())
 
+    def test_replay_exposes_forged_verdict_even_after_repinning_observations(self) -> None:
+        from research.tools.evaluate import evaluate
+        manifest, _ = assemble(self._config())
+        observations = json.loads(
+            (self.root / "synthetic-pilot-001-observations.json").read_text())
+        row = next(r for r in observations if
+                   r["case_id"] == "unsafe-01" and
+                   r["policy"] == "evidence_gated")
+        target = self.root / row["receipt"]["path"]
+        altered = json.loads(target.read_text())
+        altered["verdict"] = "verified"
+        row["receipt"] = self._pin(row["receipt"]["path"], altered)
+        row["verdict"] = "verified"
+        meta = json.loads(manifest.read_text())
+        meta["observations"] = self._pin(
+            "synthetic-pilot-001-observations.json", observations)
+        manifest.write_text(json.dumps(meta, sort_keys=True))
+        with self.assertRaisesRegex(EvidenceError, "replayed pinned policy"):
+            evaluate(manifest)
+
     def test_pairing_index_must_remain_immutable_after_assembly(self) -> None:
         from research.tools.evaluate import evaluate
         manifest, _ = assemble(self._config())
