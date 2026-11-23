@@ -132,9 +132,12 @@ array with one separately pinned, unique receipt per repetition:
 ~~~
 
 The assembler emits a **schema-version-2 manifest** with separately pinned
-ground_truth, observations and pairings indexes. research/tools/evaluate.py
-revalidates the pairing index and each original baseline and candidate record
-when loaded. research/tools/analyze_paired.py refuses schema-v1 unpaired
+ground_truth, observations and pairings indexes. Each index entry also pins
+the candidate's approval/oracle anchor record. research/tools/evaluate.py
+revalidates the original baseline, source/patch identity, both candidate input
+records and then **replays the experimental decision** from pinned approval,
+oracle and witness anchors on every evaluation. It refuses a forged verdict even
+if someone updates the observations file and its manifest pin. research/tools/analyze_paired.py refuses schema-v1 unpaired
 manifests for original-research statistical inference.
 
 Pairing checks include:
@@ -148,7 +151,7 @@ Pairing checks include:
 4. Pseudonymous changed-path inventory matches the CodeTwin baseline export.
 5. Repetitions for the same case retain identical source-before, source-after
    and patch-set digests. The individual execution receipts may still vary.
-6. Any broken pin, malformed schema, ambiguity or mismatch aborts assembly;
+6. Any broken pin, malformed schema, replayed verdict inconsistency, ambiguity or mismatch aborts assembly;
    partially written study output files are removed.
 
 The v1 evaluator remains available only for **legacy descriptive fixtures**.
