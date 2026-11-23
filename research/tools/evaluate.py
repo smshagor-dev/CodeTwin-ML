@@ -11,8 +11,10 @@ import argparse
 from collections import Counter
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
+import stat
 from typing import Any
 
 # Support both 'python -m research.tools.X' and documented direct-script CLI.
@@ -25,6 +27,7 @@ from research.tools.assurance import AssuranceError, assess, validate_record
 
 HEX64 = re.compile(r"[0-9a-f]{64}\Z")
 HEX40 = re.compile(r"[0-9a-f]{40}\Z")
+MAX_EVIDENCE_BYTES = 2 * 1024 * 1024
 VERDICTS = frozenset({"verified", "rejected", "inconclusive"})
 TRUTH = frozenset({"safe", "unsafe"})
 
@@ -64,23 +67,63 @@ def _is_id(value: Any) -> bool:
 
 
 def _inside(root: Path, relative: str) -> Path:
-    _require(isinstance(relative, str) and bool(relative), "Missing evidence path")
-    rel = Path(relative)
-    _require(not rel.is_absolute() and ".." not in rel.parts, "Unsafe evidence path")
-    path = (root / rel).resolve()
-    _require(path.is_relative_to(root.resolve()) and path.is_file(),
+    """Reject traversal, aliases and symlinks before reading lab evidence."""
+    _require(type(relative) is str and 0 < len(relative) <= 512,
+             "Missing or oversized evidence path")
+    _require("\\" not in relative and "\x00" not in relative and
+             not relative.startswith("/") and ":" not in relative and
+             all(part not in ("", ".", "..") for part in relative.split("/")),
+             "Unsafe/noncanonical evidence path")
+    root = root.resolve(strict=True)
+    candidate = root.joinpath(*relative.split("/"))
+    _require(candidate.is_relative_to(root),
+             "Evidence path outside study root")
+    parent = root
+    for component in relative.split("/"):
+        parent = parent / component
+        _require(not parent.is_symlink(), "Symlinked evidence path or parent")
+    _require(candidate.is_file() and candidate.resolve(strict=True).is_relative_to(root),
              f"Evidence path missing or outside study root: {relative}")
-    return path
+    return candidate
+
+
+def _bounded_pinned_bytes(path: Path) -> bytes:
+    """Read at most 2 MiB, rejecting non-regular files and read-time mutation."""
+    before = path.lstat()
+    _require(stat.S_ISREG(before.st_mode) and
+             before.st_size <= MAX_EVIDENCE_BYTES and before.st_nlink == 1,
+             "Pinned evidence must be a bounded regular, non-hardlinked file")
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0)
+    flags |= getattr(os, "O_NOFOLLOW", 0)
+    descriptor = os.open(path, flags)
+    try:
+        opened = os.fstat(descriptor)
+        identity = lambda item: (item.st_dev, item.st_ino, item.st_size,
+                                  item.st_mtime_ns, item.st_ctime_ns)
+        _require(identity(before) == identity(opened),
+                 "Evidence changed before file read")
+        with os.fdopen(descriptor, "rb", closefd=False) as stream:
+            raw = stream.read(MAX_EVIDENCE_BYTES + 1)
+        after = os.fstat(descriptor)
+        _require(len(raw) <= MAX_EVIDENCE_BYTES and
+                 identity(before) == identity(after) == identity(path.lstat()),
+                 "Evidence too large or changed during file read")
+        return raw
+    finally:
+        os.close(descriptor)
 
 
 def _read_pinned(root: Path, reference: Any) -> Any:
-    _require(isinstance(reference, dict) and set(reference) == {"path", "sha256"},
+    _require(type(reference) is dict and set(reference) == {"path", "sha256"},
              "Evidence reference must contain only path and sha256")
     expected = reference["sha256"]
-    _require(isinstance(expected, str) and HEX64.fullmatch(expected) is not None,
+    _require(type(expected) is str and HEX64.fullmatch(expected) is not None,
              "Invalid SHA-256 pin")
     path = _inside(root, reference["path"])
-    raw = path.read_bytes()
+    try:
+        raw = _bounded_pinned_bytes(path)
+    except OSError as exc:
+        raise EvidenceError("Pinned evidence inaccessible or changed") from exc
     actual = hashlib.sha256(raw).hexdigest()
     _require(actual == expected, f"SHA-256 mismatch: {reference['path']}")
     return _parse_json(raw, reference["path"])
