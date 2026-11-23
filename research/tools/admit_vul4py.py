@@ -17,6 +17,7 @@ from pathlib import Path
 import re
 import stat
 from typing import Any
+import xml.etree.ElementTree as ET
 
 SHA40 = re.compile(r"[0-9a-f]{40}\Z")
 ID = re.compile(r"(?:CVE-[0-9]{4}-[0-9]{4,}|GHSA-[a-z0-9]{4}-[a-z0-9]{4}-[a-z0-9]{4})\Z")
@@ -129,6 +130,89 @@ def _structured_scan_evidence(scan: dict[str, str]) -> tuple[dict[str, Any] | No
     return {"exit_codes": codes, "junit_counts": counts}, None
 
 
+JUNIT_FILES = {
+    "fv": "functional_vulnerable.junit.xml",
+    "ff": "functional_fixed.junit.xml",
+    "ev": "exploit_vulnerable.junit.xml",
+    "ef": "exploit_fixed.junit.xml",
+}
+
+
+def _raw_junit_evidence(folder: Path, summary: dict[str, Any],
+                        new_test_files: list[str]) -> tuple[dict[str, str] | None, str | None]:
+    """Compare actual pytest XML to the scanner summary, without executing it.
+
+    This ensures source logs exist and catches stale/mislabelled scan reports.
+    It is not proof of independent oracle quality or trustworthy log custody.
+    """
+    directory = folder / "logs"
+    if not directory.is_dir() or directory.is_symlink():
+        return None, "junit_logs_missing"
+    output: dict[str, str] = {}
+    for name, basename in JUNIT_FILES.items():
+        path = directory / basename
+        if not path.is_file() or path.is_symlink():
+            return None, "junit_logs_missing"
+        raw = frozen_bytes(path)
+        if len(raw) > 1024 * 1024 or b"<!DOCTYPE" in raw.upper() or b"<!ENTITY" in raw.upper():
+            return None, "junit_unsafe_or_oversized"
+        try:
+            doc = ET.fromstring(raw)
+        except ET.ParseError:
+            return None, "junit_malformed"
+        if doc.tag == "testsuite":
+            suites = [doc]
+        elif doc.tag == "testsuites":
+            suites = list(doc)
+        else:
+            return None, "junit_malformed"
+        if not suites or any(node.tag != "testsuite" for node in suites):
+            return None, "junit_malformed"
+        found = {"passed": 0, "failed": 0, "errored": 0, "skipped": 0}
+        exploit_case_matches = False
+        for suite in suites:
+            testcase_nodes = [node for node in suite if node.tag == "testcase"]
+            numbers = []
+            for key in ("tests", "failures", "errors", "skipped"):
+                text = suite.get(key, "")
+                if re.fullmatch(r"(0|[1-9][0-9]{0,6})", text) is None:
+                    return None, "junit_malformed"
+                numbers.append(int(text))
+            total, failures, errors, skipped = numbers
+            if total != len(testcase_nodes) or total < failures + errors + skipped:
+                return None, "junit_malformed"
+            observed = {"passed": 0, "failed": 0, "errored": 0, "skipped": 0}
+            for testcase in testcase_nodes:
+                node_names = [child.tag for child in testcase]
+                if "failure" in node_names:
+                    status = "failed"
+                elif "error" in node_names:
+                    status = "errored"
+                elif "skipped" in node_names:
+                    status = "skipped"
+                else:
+                    status = "passed"
+                observed[status] += 1
+                if name == "ev" and status in ("failed", "errored"):
+                    case_path = testcase.get("file", "").replace("\\", "/")
+                    case_class = testcase.get("classname", "")
+                    if any(case_path.endswith(file) or
+                           Path(file).stem in case_class for file in new_test_files):
+                        exploit_case_matches = True
+            if (observed["failed"], observed["errored"], observed["skipped"]) != (
+                failures, errors, skipped
+            ):
+                return None, "junit_malformed"
+            for key in found:
+                found[key] += observed[key]
+        if found != summary["junit_counts"][name]:
+            return None, "junit_scan_summary_mismatch"
+        if name == "ev" and not exploit_case_matches:
+            return None, "junit_exploit_not_linked_to_new_tests"
+        output[name] = sha(raw)
+    return output, None
+
+
 def preflight(dataset: Path, scan: Path, workspace: Path, benchmark_sha: str,
               *, pilot_size: int = 20, seed: int = 20261123) -> dict[str, Any]:
     require(type(benchmark_sha) is str and SHA40.fullmatch(benchmark_sha) is not None,
@@ -204,6 +288,10 @@ def preflight(dataset: Path, scan: Path, workspace: Path, benchmark_sha: str,
         ):
             exclusions.append({"case_id": case, "reason": "no_auditable_exploit_tests"})
             continue
+        junit_pins, junit_error = _raw_junit_evidence(folder, summary, test_files)
+        if junit_error is not None:
+            exclusions.append({"case_id": case, "reason": junit_error})
+            continue
         candidates.append({
             "case_id": case, "project": project_id(record["repo_url"]),
             "fix_commit": record["fix_commit"],
@@ -211,6 +299,7 @@ def preflight(dataset: Path, scan: Path, workspace: Path, benchmark_sha: str,
             "case_metadata_sha256": sha(raw),
             "oracle_verdict_source": result["verdict_src"],
             "scan_evidence_summary": summary,
+            "raw_junit_sha256": junit_pins,
         })
     # Deterministic, preregistrable allocation, preserving project diversity.
     def priority(row: dict[str, Any]) -> str:
@@ -241,6 +330,7 @@ def preflight(dataset: Path, scan: Path, workspace: Path, benchmark_sha: str,
             "No executable exploit or functional oracle was run by this preflight.",
             "Scan OK and JUnit-derived status are not independently audited ground truth.",
             "JUnit summary and exit-code plausibility do not authenticate raw test evidence.",
+            "Raw JUnit XML hashes detect local drift but cannot authenticate independent custody.",
             "License, project/commit provenance, oracle container and source custody remain pending.",
             "Selection is conditional on successful scan and may introduce reproducibility bias.",
             "A selected candidate is not yet an eligible measured experiment or publication result.",
