@@ -2,6 +2,10 @@
 
 Status: runnable offline research tooling committed; **no real Vul4Py or Vul4J cases executed yet**. Never interpret synthetic tests as published research findings.
 
+## Upstream case selection comes before calibration
+
+Use the [offline Vul4Py candidate-admission tool](vul4py-admission.md) to freeze a project-diverse, reproducible pilot inventory and document all exclusions from the upstream CSV and scan report before selecting policy outcomes. A scan `OK` is **not** an independent calibrated exploit oracle; the stricter admission tool requires four JUnit-derived verdict sources and still reports only candidates. Do not attribute benchmark execution to this preflight.
+
 ## Candidate benchmarks
 
 Primary: **Vul4Py**, paper https://arxiv.org/abs/2608.00692 and implementation https://github.com/tabudz/vul4py . Its paired oracles require the exploit reproducer to fail on the vulnerable revision and pass on the fixed revision, while functional tests pass on both. Pin the exact benchmark Git revision and source-project revisions. Run the upstream case scan before selecting study cases:
