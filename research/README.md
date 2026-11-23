@@ -5,6 +5,14 @@ Status: instrumentation and protocol in progress. NO measured research conclusio
 
 CodeTwin-ML v1.0.0 is the experimental platform, not the original research contribution on its own. The proposed research question is whether evidence-dependency checks, freshness-bound authorization and independent exploit/functional oracles can reduce unsafe, falsely verified repairs relative to an unchanged baseline.
 
+## Exact-byte study pairing (2026-11-23)
+
+The offline research tools now include [a strict, read-only byte-identity verifier](protocol/byte-pairing.md) that binds the unchanged CodeTwin baseline to the same frozen before/after project snapshots and exact full-file replacement bytes consumed by the experimental policy. It verifies the baseline receipt against the original offline SQLite repair tables, detects changed or missing files, checks the approved source/patch digests, and records a pseudonymous pairing receipt for independent review.
+
+A paired study config now **requires one pinned pairing receipt per case and repetition**; the assembler generates schema-v2 study manifests. The evaluator rechecks the pairing references and source/patch consistency before reporting study metrics. The inferential paired-statistics tool refuses unpaired legacy manifests. This prevents accidental analysis of same-name but different-patch repairs. It **does not** authenticate the DB/snapshot custodian, execute exploit or functional oracles, establish an independent witness, or prove patch correctness. Full-file replacements only; unrelated, added or deleted files fail closed.
+
+The implementation includes additional **synthetic** mutation and evidence-integrity tests; these are committed but have NOT yet been executed in a full local or GitHub CI run. No real benchmark, external oracle, independent review or publication-ready result is claimed. Run instructions and strict trust assumptions: [exact-byte pairing protocol](protocol/byte-pairing.md).
+
 ## Current study-metrics improvement (2026-11-23)
 
 `research/tools/analyze_paired.py` now reports three separately oriented paired
