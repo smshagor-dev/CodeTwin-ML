@@ -147,6 +147,10 @@ def _verify_paired_bytes(root: Path, manifest: dict[str, Any],
             "case_id", "repetition", "receipt", "candidate_record",
             "candidate_anchors"
         }, "Invalid byte-pairing index entry")
+        _require(_is_id(entry["case_id"]) and
+                 type(entry["repetition"]) is int and
+                 0 <= entry["repetition"] < manifest["repetitions"],
+                 "Malformed byte-pairing identity")
         key = (entry["case_id"], entry["repetition"])
         _require(key in expected and key not in seen,
                  "Duplicate, missing or unregistered byte-pairing case/repetition")
