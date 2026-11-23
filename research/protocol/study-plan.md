@@ -42,7 +42,7 @@ P4: proposed new executable decision procedure with evidence-dependency, freshne
 
 Ablations: one P4 control disabled at a time, while holding dataset, patch bytes, oracle, machine budget and run parameters constant.
 
-All policies must be run on the SAME candidate patch and case. Do not generate different patches for different baselines and then attribute any outcome gap to the verifier. If a policy cannot evaluate a case, represent this explicitly; never silently drop inconvenient failures.
+All policies must be run on the SAME candidate patch and case. Require the read-only exact-byte pairing receipt (see protocol/byte-pairing.md) for each case and repetition: independently frozen before/after tree digests, original CodeTwin offline proposed-content bytes and candidate approval/application patch digest must agree. The schema-v2 study evaluator replays candidate policy decisions from pinned evidence. Do not generate different patches for different baselines and then attribute any outcome gap to the verifier. If a policy cannot evaluate a case, represent this explicitly; never silently drop inconvenient failures.
 
 Perturbations to predefine: legitimate repair, stale source after approval, changed patch bytes, unauthorized target scope, replayed approval, forged/stale receipt, missing oracle evidence, regression introduced by patch, and post-check source mutation. Each condition must include independently known ground truth.
 
