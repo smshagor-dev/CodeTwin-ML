@@ -227,7 +227,7 @@ def assemble(config_path: Path) -> tuple[Path, dict[str, Any]]:
         report = evaluate(outputs[3])
         with outputs[4].open("x", encoding="utf-8") as handle:
             owned.append(outputs[4])
-            handle.write(_canonical(report)
+            handle.write(_canonical(report))
     except Exception:
         for path in owned:
             path.unlink(missing_ok=True)
