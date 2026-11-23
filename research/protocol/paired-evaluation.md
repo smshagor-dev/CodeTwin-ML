@@ -7,7 +7,7 @@ Status: reproducible analysis infrastructure **implemented**, real-case experime
 - research/tools/adjudication.py: require explicit held-out outcomes and separate supporting evidence.
 - research/tools/assemble_study.py: bind same case IDs and CodeTwin source revision to a complete baseline-versus-experimental policy matrix; reject missing, conflicting, duplicated or tampered receipts.
 - research/tools/evaluate.py: recompute SAFE or UNSAFE from held-out records rather than trusting a supplied binary ground_truth label; fail on UNKNOWN-only adjudications. Any demonstrated UNSAFE condition is unsafe even when another oracle is unavailable.
-- research/tools/analyze_paired.py: report paired false-verified error rates, safe-case acceptance, abstentions, avoided/introduced errors, and a seeded project-cluster percentile bootstrap (if at least two unsafe-bearing projects).
+- research/tools/analyze_paired.py: report paired false-verified errors and two mandatory trade-offs (SAFE acceptance loss and abstention increase), each with an explicitly oriented rate difference and project-cluster percentile bootstrap when at least two eligible projects are available.
 - research/tests/test_evaluate.py, test_assemble_study.py, test_analyze_paired.py: synthetic failure-path tests and metric checks.
 
 ## Held-out adjudication schema
@@ -125,7 +125,17 @@ Primary: on HELD-OUT UNSAFE cases, (CodeTwin baseline false-verified rate) minus
 
 Mandatory countermetrics: number of adjudicated SAFE cases accepted by each policy, number of abstentions, false rejection, latency and timeout/resource limits. A method that rejects or abstains on every case must not be portrayed as successful.
 
-Because same projects can contribute multiple cases/repetitions, the uncertainty analysis resamples whole **project IDs**, not individual rows. It requires at least two projects with UNSAFE cases for an interval and does **not** report p-values or formal significance. With very few projects, even a zero-width bootstrap interval is not compelling evidence. A larger power-justified study, external review and sensitivity analyses are needed before any strong research conclusion.
+Because same projects can contribute multiple cases/repetitions, the uncertainty analysis resamples whole **project IDs**, not individual rows. The new rate-difference estimands are:
+
+| Endpoint | Difference direction | Eligible denominator | Interpretation |
+| --- | --- | --- | --- |
+| Primary false VERIFIED | baseline minus candidate | All held-out UNSAFE paired trials | Positive means candidate makes fewer unsafe VERIFIED claims |
+| SAFE acceptance | candidate minus baseline | All held-out SAFE paired trials | Negative means candidate rejects/abstains more on genuinely safe patches |
+| Abstention | candidate minus baseline | All paired trials | Positive means candidate produces more INCONCLUSIVE decisions |
+
+Each endpoint's 95% project-cluster percentile bootstrap interval requires **at least two independent projects contributing eligible trials to that endpoint**. With no SAFE cases, the SAFE acceptance difference is `null`, never a fabricated zero. When only one independent eligible project exists, its interval is `null` even if it contains many repeated trials. Bootstrap samples whole projects, preserving their paired observations, and uses a recorded 32-bit seed with deterministic endpoint-specific offsets (primary +0, SAFE +1, abstention +2).
+
+These are exploratory percentile intervals, **not** multiplicity-adjusted intervals, p-values, noninferiority demonstrations or evidence of causality. The intended study must preregister a clinically/operationally meaningful SAFE-acceptance noninferiority margin, an abstention limit and a sample-size justification **before** using real outcome data. With very few projects, even a zero-width bootstrap interval is not compelling evidence. A larger power-justified study, external review and sensitivity analyses are needed before any strong research conclusion.
 
 ## Blocking work before real experiments
 
