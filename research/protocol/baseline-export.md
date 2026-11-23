@@ -73,9 +73,9 @@ Output contains \`case_id\`, \`policy: codetwin_v1_internal\`, \`verdict\`, pseu
 
 ## Research pairing and the next experiment
 
-A paired study must use the identical licensed vulnerable case, candidate patch, source snapshot and oracle definitions for both the unmodified CodeTwin v1 baseline and the proposed evidence-dependent method.
+A paired study must use the identical licensed vulnerable case, candidate patch, source snapshot and oracle definitions for both the unmodified CodeTwin v1 baseline and the proposed evidence-dependent method. The new [read-only exact-byte verifier](byte-pairing.md) recomputes the baseline export from an offline SQLite backup, checks persisted proposed content against frozen before/after sources, and emits an independently reviewable private pairing receipt. It changes no production CodeTwin code.
 
-The independent exploit-and-functional oracle runner outputs \`research/tools/oracle_runner.py\` must be adjudicated independently before declaring ground truth. Map the experiment's dataset case ID to the pseudonymized CodeTwin repair ID using a separately held, access-controlled mapping; never infer the pairing from timestamps or project names.
+The independent exploit-and-functional oracle runner outputs \`research/tools/oracle_runner.py\` must be adjudicated independently before declaring ground truth. Map the experiment's dataset case ID to the pseudonymized CodeTwin repair ID using a separately held, access-controlled mapping; never infer the pairing from timestamps or project names. The study assembler now requires a pinned byte-pairing receipt per repetition and produces a schema-v2 manifest; the statistical analyzer rejects unpaired schema-v1 manifests. Neither the tool nor a self-signed hash provides independent assessor custody or actual exploit proof.
 
 To prevent artificial gains, treat an existing CodeTwin internal \`verified\` claim as a baseline prediction to evaluate against external oracles; never mark it objectively safe just because a file-hash comparison succeeds. Failures, abstentions and unavailable oracles must remain in the study accounting.
 
