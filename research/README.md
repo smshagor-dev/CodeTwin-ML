@@ -5,6 +5,28 @@ Status: instrumentation and protocol in progress. NO measured research conclusio
 
 CodeTwin-ML v1.0.0 is the experimental platform, not the original research contribution on its own. The proposed research question is whether evidence-dependency checks, freshness-bound authorization and independent exploit/functional oracles can reduce unsafe, falsely verified repairs relative to an unchanged baseline.
 
+## Current study-metrics improvement (2026-11-23)
+
+`research/tools/analyze_paired.py` now reports three separately oriented paired
+rate differences with **project-clustered percentile bootstrap intervals**:
+(1) baseline-minus-candidate false VERIFIED rate on adjudicated UNSAFE repairs;
+(2) candidate-minus-baseline acceptance rate on adjudicated SAFE repairs;
+and (3) candidate-minus-baseline INCONCLUSIVE rate across all repairs.
+
+This prevents a verifier that simply rejects or abstains on every patch from
+being presented as clearly better on the primary error count alone. For any
+endpoint, its interval is unavailable when fewer than two independent projects
+contribute eligible observations. No SAFE cases means SAFE-acceptance change
+is unavailable, not zero. Five additional **synthetic** regression tests cover
+these trade-offs, their directions, and cluster eligibility. See
+[paired statistical estimands](protocol/paired-evaluation.md).
+
+**Validation status:** the committed tests still need a complete local or hosted
+run. GitHub-hosted CI remains affected by runner allocation issue #47.
+These code and documentation changes do **not** supply new independent
+exploit-oracle runs, production measurements, dataset evidence, paper effect
+sizes, p-values, or publication-ready findings.
+
 ## Phase 6: paired vulnerable/fixed oracle calibration
 
 The calibration pipeline now includes:
