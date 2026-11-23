@@ -124,7 +124,9 @@ def _structured_scan_evidence(scan: dict[str, str]) -> tuple[dict[str, Any] | No
                           "errored": errored, "skipped": skipped}
     clean = (all(counts[p]["failed"] == counts[p]["errored"] == 0
                  and counts[p]["passed"] >= 1 for p in ("fv", "ff", "ef"))
-             and counts["ev"]["failed"] + counts["ev"]["errored"] >= 1)
+             # An import/setup error is not evidence of vulnerability reproduction.
+             and counts["ev"]["failed"] >= 1
+             and counts["ev"]["errored"] == 0)
     if not clean or codes != {"fv": 0, "ff": 0, "ev": 1, "ef": 0}:
         return None, "scan_oracle_summary_inconsistent"
     return {"exit_codes": codes, "junit_counts": counts}, None
@@ -193,11 +195,14 @@ def _raw_junit_evidence(folder: Path, summary: dict[str, Any],
                 else:
                     status = "passed"
                 observed[status] += 1
-                if name == "ev" and status in ("failed", "errored"):
+                if name == "ev" and status == "failed":
                     case_path = testcase.get("file", "").replace("\\", "/")
                     case_class = testcase.get("classname", "")
-                    if any(case_path.endswith(file) or
-                           Path(file).stem in case_class for file in new_test_files):
+                    # Match canonical path components or dotted module tokens;
+                    # naive substring checks accept unrelated test files.
+                    if any((case_path == file or case_path.endswith("/" + file)) or
+                           Path(file).stem in case_class.split(".")
+                           for file in new_test_files):
                         exploit_case_matches = True
             if (observed["failed"], observed["errored"], observed["skipped"]) != (
                 failures, errors, skipped
