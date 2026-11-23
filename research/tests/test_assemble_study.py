@@ -66,6 +66,8 @@ class PairedStudyTests(unittest.TestCase):
             if policy == "codetwin_v1_internal":
                 receipt.update({
                     "source_commit": COMMIT, "latest_internal_status": "verified",
+                    "changed_file_count": 1,
+                    "changed_file_refs": ["f" * 64],
                     "claim_scope": "CodeTwin existing file hash and finding verification",
                     "source": "Read-only SQLite snapshot of codetwin-core/src/repair_workflow.rs tables",
                     "verification_runs": [{"status": "verified"}],
@@ -82,9 +84,37 @@ class PairedStudyTests(unittest.TestCase):
                 receipt = assess(record, anchors).as_dict()
             row["receipt"] = self._pin(f"receipts/{case_id}-{policy}.json", receipt)
             observations.append(row)
-        return {"case_id": case_id, "project_id": project,
+        case = {"case_id": case_id, "project_id": project,
                 "condition": condition, "adjudication": assessment,
-                "observations": observations}
+                "observations": observations, "pairings": []}
+        self._refresh_pairing(case)
+        return case
+
+    def _refresh_pairing(self, case: dict) -> None:
+        """Generate only SYNTHETIC input pins, not real byte-pairing evidence."""
+        old = next(r for r in case["observations"]
+                   if r["policy"] == "codetwin_v1_internal")
+        new = next(r for r in case["observations"]
+                   if r["policy"] == "evidence_gated")
+        record = json.loads((self.root / new["record"]["path"]).read_text())
+        receipt = {
+            "schema_version": 1, "status": "byte_paired",
+            "case_id": case["case_id"], "source_commit": COMMIT,
+            "baseline_receipt_sha256": old["receipt"]["sha256"],
+            "candidate_record_sha256": new["record"]["sha256"],
+            "source_before_sha256": record["approval"]["source_sha256"],
+            "source_after_sha256": record["application"]["source_after_sha256"],
+            "patch_set_sha256": record["application"]["patch_sha256"],
+            "changed_file_count": 1, "changed_file_refs": ["f" * 64],
+            "offline_database_sha256": "d" * 64,
+            "qualification": (
+                "SYNTHETIC FIXTURE ONLY; no real database or snapshots were audited"
+            ),
+        }
+        case["pairings"] = [{
+            "repetition": 0,
+            "receipt": self._pin(f"pairings/{case['case_id']}.json", receipt),
+        }]
 
     def _set_gated_oracle(self, case: dict, result: str) -> None:
         row = next(r for r in case["observations"] if r["policy"] == "evidence_gated")
@@ -98,6 +128,7 @@ class PairedStudyTests(unittest.TestCase):
         row["anchors"] = self._pin(anchor_path, anchors)
         row["receipt"] = self._pin(row["receipt"]["path"],
                                    assess(record, anchors).as_dict())
+        self._refresh_pairing(case)
 
     def _config(self) -> Path:
         path = self.root / "pair-config.json"
