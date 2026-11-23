@@ -46,6 +46,10 @@ All policies must be run on the SAME candidate patch and case. Require the read-
 
 Perturbations to predefine: legitimate repair, stale source after approval, changed patch bytes, unauthorized target scope, replayed approval, forged/stale receipt, missing oracle evidence, regression introduced by patch, and post-check source mutation. Each condition must include independently known ground truth.
 
+## Pilot sampling transparency
+
+Before the first real Vul4Py case enters experimental analysis, use the reproducible [Vul4Py admission inventory](vul4py-admission.md) to freeze all upstream catalog IDs, their exclusion reasons, relevant original fix/vulnerable Git commits, and project-diverse pilot selection. Do not select cases based on CodeTwin baseline/candidate decisions. Case eligibility still requires independent license, executable oracle, and external evidence audit. Disclose conditioning on successfully reproducible `OK` scans and JUnit-derived source as a potential selection-bias limitation.
+
 ## Reproducible evidence gates
 
 1. Synthetic local loopback regression confirms instrumentation but cannot be used as vulnerability-performance evidence.
