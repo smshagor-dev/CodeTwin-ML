@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -132,6 +133,58 @@ class StudyEvaluationTests(unittest.TestCase):
         )
         with self.assertRaisesRegex(EvidenceError, "Duplicate JSON key"):
             evaluate(manifest)
+
+    def test_symlinked_oracle_evidence_rejected_even_with_matching_pin(self) -> None:
+        source = self.root / "oracle-safe.json"
+        alias = self.root / "oracle-alias.json"
+        try:
+            alias.symlink_to(source)
+        except (OSError, NotImplementedError) as exc:
+            self.skipTest(f"Symlinks not supported: {exc}")
+        self.cases[0]["oracle"]["path"] = alias.name
+        with self.assertRaisesRegex(EvidenceError, "Symlinked evidence"):
+            evaluate(self._write_study())
+
+    def test_symlinked_parent_evidence_rejected(self) -> None:
+        directory = self.root / "linked-receipts"
+        real = self.root / "receipts"
+        try:
+            directory.symlink_to(real, target_is_directory=True)
+        except (OSError, NotImplementedError) as exc:
+            self.skipTest(f"Directory symlinks not supported: {exc}")
+        self.observations[0]["receipt"]["path"] = (
+            "linked-receipts/case-safe-test-only.json"
+        )
+        with self.assertRaisesRegex(EvidenceError, "Symlinked evidence"):
+            evaluate(self._write_study())
+
+    def test_pinned_evidence_over_size_limit_fails_closed(self) -> None:
+        from research.tools.evaluate import MAX_EVIDENCE_BYTES
+        oversized = self.root / "oracle-safe.json"
+        oversized.write_bytes(b" " * (MAX_EVIDENCE_BYTES + 1))
+        self.cases[0]["oracle"]["sha256"] = hashlib.sha256(
+            oversized.read_bytes()).hexdigest()
+        with self.assertRaisesRegex(EvidenceError, "bounded regular"):
+            evaluate(self._write_study())
+
+    def test_hardlinked_evidence_rejected(self) -> None:
+        source = self.root / "oracle-safe.json"
+        alias = self.root / "oracle-hardlink.json"
+        try:
+            os.link(source, alias)
+        except OSError as exc:
+            self.skipTest(f"Hardlinks not supported: {exc}")
+        self.cases[0]["oracle"]["path"] = alias.name
+        with self.assertRaisesRegex(EvidenceError, "non-hardlinked"):
+            evaluate(self._write_study())
+
+    def test_backslash_and_noncanonical_evidence_paths_rejected(self) -> None:
+        for path in ("oracle\\safe.json", "./oracle-safe.json",
+                     "receipts//test.json", "C:/oracle-safe.json"):
+            with self.subTest(path=path):
+                self.cases[0]["oracle"]["path"] = path
+                with self.assertRaisesRegex(EvidenceError, "Unsafe/noncanonical"):
+                    evaluate(self._write_study())
 
     def test_oracle_path_traversal_fails(self) -> None:
         self.cases[0]["oracle"]["path"] = "../oracle-safe.json"
