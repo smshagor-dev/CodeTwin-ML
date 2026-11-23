@@ -21,6 +21,7 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from research.tools.adjudication import AdjudicationError, adjudicate, check_support
+from research.tools.assurance import AssuranceError, validate_record
 
 HEX64 = re.compile(r"[0-9a-f]{64}\Z")
 HEX40 = re.compile(r"[0-9a-f]{40}\Z")
@@ -91,7 +92,9 @@ def _validated_study(manifest_path: Path) -> tuple[dict[str, Any], list[Any], li
     _require(isinstance(manifest, dict), "Manifest must be an object")
     required = {"schema_version", "study_id", "source_commit", "dataset_id", "repetitions",
                 "policies", "ground_truth", "observations"}
-    _require(set(manifest) == required and manifest["schema_version"] == 1,
+    version = manifest.get("schema_version")
+    _require(type(version) is int and version in (1, 2) and
+             set(manifest) == (required | ({"pairings"} if version == 2 else set())),
              "Unsupported or incomplete research manifest")
     _require(_is_id(manifest["study_id"]) and _is_id(manifest["dataset_id"]),
              "Invalid study or dataset ID")
@@ -111,6 +114,111 @@ def _validated_study(manifest_path: Path) -> tuple[dict[str, Any], list[Any], li
     _require(isinstance(truth, list) and len(truth) > 0, "Empty ground truth")
     _require(isinstance(observations, list), "Observations must be an array")
     return manifest, truth, observations
+
+
+def _verify_paired_bytes(root: Path, manifest: dict[str, Any],
+                         cases: list[Any], records: list[Any]) -> int:
+    """Revalidate pinned comparison identities; raw bytes stay in private lab.
+
+    Pairing receipts are local measurements, NOT authenticated third-party
+    attestations. External DB/snapshot custody and oracle audits are required.
+    """
+    if manifest["schema_version"] == 1:
+        return 0  # legacy descriptive manifests; inference is disallowed
+    entries = _read_pinned(root, manifest["pairings"])
+    _require(type(entries) is list, "Missing immutable byte-pairing index")
+    expected = {(case["case_id"], repetition)
+                for case in cases for repetition in range(manifest["repetitions"])}
+    _require(len(entries) == len(expected), "Incomplete byte-pairing index")
+    observations = {(x["case_id"], x["repetition"], x["policy"]): x
+                    for x in records}
+    seen: set[tuple[str, int]] = set()
+    identities: dict[str, tuple[str, str, str]] = {}
+    required = {
+        "schema_version", "status", "case_id", "source_commit",
+        "baseline_receipt_sha256", "candidate_record_sha256",
+        "source_before_sha256", "source_after_sha256", "patch_set_sha256",
+        "changed_file_count", "changed_file_refs", "offline_database_sha256",
+        "qualification"
+    }
+    for entry in entries:
+        _require(type(entry) is dict and set(entry) == {
+            "case_id", "repetition", "receipt", "candidate_record"
+        }, "Invalid byte-pairing index entry")
+        key = (entry["case_id"], entry["repetition"])
+        _require(key in expected and key not in seen,
+                 "Duplicate, missing or unregistered byte-pairing case/repetition")
+        seen.add(key)
+        receipt = _read_pinned(root, entry["receipt"])
+        candidate_record = _read_pinned(root, entry["candidate_record"])
+        _require(type(receipt) is dict and set(receipt) == required and
+                 type(receipt["schema_version"]) is int and receipt["schema_version"] == 1
+                 and receipt["status"] == "byte_paired" and
+                 receipt["case_id"] == key[0] and
+                 receipt["source_commit"] == manifest["source_commit"],
+                 "Byte-pairing identity or schema mismatch")
+        _require(type(receipt["changed_file_count"]) is int and
+                 1 <= receipt["changed_file_count"] <= 100 and
+                 type(receipt["changed_file_refs"]) is list and
+                 len(receipt["changed_file_refs"]) == receipt["changed_file_count"] and
+                 len(set(receipt["changed_file_refs"])) == len(receipt["changed_file_refs"]),
+                 "Invalid paired change inventory")
+        for digest in (
+            receipt["baseline_receipt_sha256"],
+            receipt["candidate_record_sha256"],
+            receipt["source_before_sha256"],
+            receipt["source_after_sha256"],
+            receipt["patch_set_sha256"],
+            receipt["offline_database_sha256"],
+            *receipt["changed_file_refs"],
+        ):
+            _require(type(digest) is str and HEX64.fullmatch(digest) is not None,
+                     "Invalid byte-pairing digest")
+        _require(type(receipt["qualification"]) is str and
+                 len(receipt["qualification"]) >= 32,
+                 "Missing byte-pairing trust qualification")
+        old_obs = observations.get((key[0], key[1], "codetwin_v1_internal"))
+        new_obs = observations.get((key[0], key[1], "evidence_gated"))
+        _require(old_obs is not None and new_obs is not None,
+                 "Byte pairing requires original CodeTwin and evidence-gated predictions")
+        baseline = _read_pinned(root, old_obs["receipt"])
+        _require(receipt["baseline_receipt_sha256"] == old_obs["receipt"]["sha256"]
+                 and receipt["candidate_record_sha256"] ==
+                 entry["candidate_record"]["sha256"],
+                 "Byte-pairing input reference is not the paired observation")
+        _require(receipt["changed_file_count"] == baseline.get("changed_file_count")
+                 and receipt["changed_file_refs"] == baseline.get("changed_file_refs"),
+                 "Byte-pairing change inventory contradicts baseline export")
+        try:
+            validate_record(candidate_record)
+        except (AssuranceError, TypeError, ValueError) as exc:
+            raise EvidenceError(f"Invalid paired candidate: {exc}") from exc
+        approval = candidate_record["approval"]
+        application = candidate_record["application"]
+        _require(candidate_record["case_id"] == key[0] and
+                 receipt["source_before_sha256"] == approval["source_sha256"] ==
+                 application["source_before_sha256"] and
+                 receipt["source_after_sha256"] ==
+                 application["source_after_sha256"] ==
+                 candidate_record["verification"]["source_after_sha256"] and
+                 receipt["patch_set_sha256"] ==
+                 approval["patch_sha256"] == application["patch_sha256"] and
+                 len(application["changed_paths"]) == receipt["changed_file_count"],
+                 "Byte-pairing source/patch bytes disagree with candidate policy")
+        final = candidate_record["final_observation"]
+        _require(final is None or
+                 final["source_after_sha256"] == receipt["source_after_sha256"],
+                 "Byte pairing contradicts final source observation")
+        identity = (receipt["source_before_sha256"],
+                    receipt["source_after_sha256"],
+                    receipt["patch_set_sha256"])
+        if key[0] in identities:
+            _require(identities[key[0]] == identity,
+                     "Repeated policies changed candidate patch/source bytes")
+        else:
+            identities[key[0]] = identity
+    _require(seen == expected, "Missing byte-pairing case/repetition")
+    return len(seen)
 
 
 def evaluate(manifest_path: Path) -> dict[str, Any]:
@@ -187,6 +295,7 @@ def evaluate(manifest_path: Path) -> dict[str, Any]:
     expected = len(ground_truth) * len(counts) * manifest["repetitions"]
     _require(len(seen) == expected,
              f"Missing paired observations: got {len(seen)}, expected {expected}")
+    paired_count = _verify_paired_bytes(root, manifest, cases, records)
 
     def rates(c: Counter[str]) -> dict[str, Any]:
         def rate(numerator: str, denominator: str) -> float | None:
@@ -211,6 +320,12 @@ def evaluate(manifest_path: Path) -> dict[str, Any]:
         "cases": len(ground_truth),
         "repetitions": manifest["repetitions"],
         "observation_count": len(records),
+        "pairing_validation": {
+            "status": ("byte-pairing-inputs-rechecked" if manifest["schema_version"] == 2
+                       else "legacy-manifest-no-byte-pairing"),
+            "pairs": paired_count,
+            "limitation": "Input consistency is not independent source/DB custody or exploit proof",
+        },
         "results": {p: {"overall": rates(counts[p]),
                          "by_condition": {k: rates(c) for k, c in sorted(by_condition[p].items())}}
                     for p in manifest["policies"]},
