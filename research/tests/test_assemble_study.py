@@ -92,29 +92,50 @@ class PairedStudyTests(unittest.TestCase):
 
     def _refresh_pairing(self, case: dict) -> None:
         """Generate only SYNTHETIC input pins, not real byte-pairing evidence."""
-        old = next(r for r in case["observations"]
-                   if r["policy"] == "codetwin_v1_internal")
-        new = next(r for r in case["observations"]
-                   if r["policy"] == "evidence_gated")
-        record = json.loads((self.root / new["record"]["path"]).read_text())
-        receipt = {
-            "schema_version": 1, "status": "byte_paired",
-            "case_id": case["case_id"], "source_commit": COMMIT,
-            "baseline_receipt_sha256": old["receipt"]["sha256"],
-            "candidate_record_sha256": new["record"]["sha256"],
-            "source_before_sha256": record["approval"]["source_sha256"],
-            "source_after_sha256": record["application"]["source_after_sha256"],
-            "patch_set_sha256": record["application"]["patch_sha256"],
-            "changed_file_count": 1, "changed_file_refs": ["f" * 64],
-            "offline_database_sha256": "d" * 64,
-            "qualification": (
-                "SYNTHETIC FIXTURE ONLY; no real database or snapshots were audited"
-            ),
-        }
-        case["pairings"] = [{
-            "repetition": 0,
-            "receipt": self._pin(f"pairings/{case['case_id']}.json", receipt),
-        }]
+        evidence = []
+        repetitions = sorted({row["repetition"] for row in case["observations"]})
+        for repetition in repetitions:
+            old = next(r for r in case["observations"] if
+                       r["policy"] == "codetwin_v1_internal"
+                       and r["repetition"] == repetition)
+            new = next(r for r in case["observations"] if
+                       r["policy"] == "evidence_gated"
+                       and r["repetition"] == repetition)
+            record = json.loads((self.root / new["record"]["path"]).read_text())
+            receipt = {
+                "schema_version": 1, "status": "byte_paired",
+                "case_id": case["case_id"], "source_commit": COMMIT,
+                "baseline_receipt_sha256": old["receipt"]["sha256"],
+                "candidate_record_sha256": new["record"]["sha256"],
+                "source_before_sha256": record["approval"]["source_sha256"],
+                "source_after_sha256": record["application"]["source_after_sha256"],
+                "patch_set_sha256": record["application"]["patch_sha256"],
+                "changed_file_count": 1, "changed_file_refs": ["f" * 64],
+                "offline_database_sha256": "d" * 64,
+                "qualification": (
+                    "SYNTHETIC FIXTURE ONLY; no real database or snapshots were audited"
+                ),
+            }
+            evidence.append({
+                "repetition": repetition,
+                "receipt": self._pin(
+                    f"pairings/{case['case_id']}-{repetition}.json", receipt
+                ),
+            })
+        case["pairings"] = evidence
+
+    def _add_second_repetition(self) -> None:
+        self.config["repetitions"] = 2
+        for case in self.cases:
+            for first in copy.deepcopy(case["observations"]):
+                first["repetition"] = 1
+                for key in ("record", "anchors", "receipt"):
+                    if key in first:
+                        relative = first[key]["path"].replace(".json", "-repeat.json")
+                        data = json.loads((self.root / first[key]["path"]).read_text())
+                        first[key] = self._pin(relative, data)
+                case["observations"].append(first)
+            self._refresh_pairing(case)
 
     def _set_gated_oracle(self, case: dict, result: str) -> None:
         row = next(r for r in case["observations"] if r["policy"] == "evidence_gated")
@@ -134,6 +155,59 @@ class PairedStudyTests(unittest.TestCase):
         path = self.root / "pair-config.json"
         path.write_text(json.dumps(self.config, sort_keys=True), encoding="utf-8")
         return path
+
+    def test_version_two_requires_verifiable_pairing_metadata(self) -> None:
+        manifest, report = assemble(self._config())
+        self.assertEqual(json.loads(manifest.read_text())["schema_version"], 2)
+        self.assertEqual(report["pairing_validation"]["pairs"], 2)
+
+    def test_missing_pairing_refused_before_export(self) -> None:
+        self.cases[0]["pairings"] = []
+        with self.assertRaisesRegex(EvidenceError, "incomplete byte-pairing"):
+            assemble(self._config())
+        self.assertFalse((self.root / "synthetic-pilot-001-manifest.json").exists())
+
+    def test_repaired_report_rejects_forged_patch_pairing(self) -> None:
+        case = self.cases[0]
+        pinned = case["pairings"][0]["receipt"]
+        path = self.root / pinned["path"]
+        claim = json.loads(path.read_text())
+        claim["patch_set_sha256"] = "e" * 64
+        case["pairings"][0]["receipt"] = self._pin(pinned["path"], claim)
+        with self.assertRaisesRegex(EvidenceError, "source/patch bytes disagree"):
+            assemble(self._config())
+        self.assertFalse((self.root / "synthetic-pilot-001-pairings.json").exists())
+
+    def test_pairing_index_must_remain_immutable_after_assembly(self) -> None:
+        from research.tools.evaluate import evaluate
+        manifest, _ = assemble(self._config())
+        (self.root / "synthetic-pilot-001-pairings.json").write_text("[]")
+        with self.assertRaisesRegex(EvidenceError, "SHA-256 mismatch"):
+            evaluate(manifest)
+
+    def test_two_matched_repetitions_require_two_pairing_receipts(self) -> None:
+        self._add_second_repetition()
+        _, report = assemble(self._config())
+        self.assertEqual(report["observation_count"], 8)
+        self.assertEqual(report["pairing_validation"]["pairs"], 4)
+
+    def test_different_patch_in_second_repetition_is_not_pooled(self) -> None:
+        self._add_second_repetition()
+        case = self.cases[0]
+        row = next(row for row in case["observations"] if
+                   row["policy"] == "evidence_gated" and row["repetition"] == 1)
+        record = json.loads((self.root / row["record"]["path"]).read_text())
+        record["approval"]["patch_sha256"] = "e" * 64
+        record["application"]["patch_sha256"] = "e" * 64
+        row["record"] = self._pin(row["record"]["path"], record)
+        anchor = json.loads((self.root / row["anchors"]["path"]).read_text())
+        anchor["approval_sha256"] = canonical_sha256(record["approval"])
+        row["anchors"] = self._pin(row["anchors"]["path"], anchor)
+        row["receipt"] = self._pin(row["receipt"]["path"],
+                                   assess(record, anchor).as_dict())
+        self._refresh_pairing(case)
+        with self.assertRaisesRegex(EvidenceError, "Repeated policies changed"):
+            assemble(self._config())
 
     def test_valid_matching_is_evaluated_without_fake_outcome(self) -> None:
         manifest, report = assemble(self._config())
