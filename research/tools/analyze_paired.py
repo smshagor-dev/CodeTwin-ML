@@ -64,6 +64,8 @@ def analyze(manifest_path: Path, baseline: str = "codetwin_v1_internal",
         raise EvidenceError("seed must be a 32-bit unsigned integer")
     validated = evaluate(manifest_path)  # validates every source and paired receipt
     manifest, cases, observations = _validated_study(manifest_path)
+    if manifest["schema_version"] != 2:
+        raise EvidenceError("Original research analysis requires version 2 exact byte-pairing evidence")
     if baseline == candidate or baseline not in manifest["policies"] or candidate not in manifest["policies"]:
         raise EvidenceError("Two distinct, preregistered policies are required")
     by_case = {c["case_id"]: c for c in cases}
