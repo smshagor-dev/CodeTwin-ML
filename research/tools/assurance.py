@@ -223,7 +223,9 @@ def assess(record: dict[str, Any], anchors: dict[str, Any] | None,
                        oracle["finished_at"] >= applied["applied_at"])
                       for oracle in (verification["exploit"], verification["functional"])),
               "oracle_revision_or_order_mismatch")
-        if witness is None:
+        if "final_observation" in disabled_controls:
+            gates.append("disabled:final_observation")
+        elif witness is None:
             unknown.append("missing_final_observation")
         else:
             finished = [v["finished_at"] for v in (verification["exploit"],
