@@ -24,7 +24,7 @@ if __package__ in (None, ""):
 
 from research.tools.adjudication import AdjudicationError, adjudicate_axes, check_support
 from research.tools.assurance import AssuranceError, assess, validate_record
-from research.tools.reference_policies import REFERENCE_POLICIES, assess_reference
+from research.tools.reference_policies import COMPARISON_POLICIES, assess_comparison
 
 HEX64 = re.compile(r"[0-9a-f]{64}\Z")
 HEX40 = re.compile(r"[0-9a-f]{40}\Z")
@@ -161,7 +161,7 @@ def _validated_study(manifest_path: Path) -> tuple[dict[str, Any], list[Any], li
              "At least two unique comparison policies required")
     if version == 2:
         required_policies = {"codetwin_v1_internal", "evidence_gated"}
-        _require(required_policies <= set(policies) <= required_policies | REFERENCE_POLICIES,
+        _require(required_policies <= set(policies) <= required_policies | COMPARISON_POLICIES,
                  "Unsupported schema-v2 comparison policy")
     root = manifest_path.parent
     truth = _read_pinned(root, manifest["ground_truth"])
@@ -259,21 +259,23 @@ def _verify_paired_bytes(root: Path, manifest: dict[str, Any],
             raise EvidenceError(f"Invalid re-played research decision: {exc}") from exc
         _require(predicted == replayed,
                  "Experimental verdict differs from replayed pinned policy inputs")
-        # Reference policies must use the exact same pinned record and anchors
+        # Reference and ablation policies must use the exact same pinned record and anchors
         # as P4. A self-declared receipt or separately modified input is not
         # sufficient to establish a matched comparison.
-        for policy in sorted(set(manifest["policies"]) & REFERENCE_POLICIES):
+        for policy in sorted(set(manifest["policies"]) & COMPARISON_POLICIES):
             reference_row = observations.get((key[0], key[1], policy))
-            _require(reference_row is not None, "Missing matched reference policy")
+            _require(reference_row is not None, "Missing matched comparison policy")
             reference_receipt = _read_pinned(root, reference_row["receipt"])
             try:
-                reference_expected = assess_reference(
+                reference_expected = assess_comparison(
                     candidate_record, candidate_anchors, policy=policy
                 ).as_dict()
             except (AssuranceError, TypeError, ValueError) as exc:
-                raise EvidenceError(f"Invalid reference decision inputs: {exc}") from exc
+                raise EvidenceError(f"Invalid comparison decision inputs: {exc}") from exc
             _require(reference_receipt == reference_expected,
-                     "Reference receipt differs from replayed pinned policy inputs")
+                     ("Reference receipt differs from replayed pinned policy inputs"
+                      if policy.startswith(("p1_", "p2_", "p3_")) else
+                      "Ablation receipt differs from replayed pinned policy inputs"))
         _require(receipt["baseline_receipt_sha256"] == old_obs["receipt"]["sha256"]
                  and receipt["candidate_record_sha256"] ==
                  entry["candidate_record"]["sha256"],
