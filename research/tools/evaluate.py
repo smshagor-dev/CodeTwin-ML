@@ -22,7 +22,7 @@ if __package__ in (None, ""):
     import sys
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from research.tools.adjudication import AdjudicationError, adjudicate, check_support
+from research.tools.adjudication import AdjudicationError, adjudicate_axes, check_support
 from research.tools.assurance import AssuranceError, assess, validate_record
 
 HEX64 = re.compile(r"[0-9a-f]{64}\Z")
@@ -295,8 +295,8 @@ def _verify_paired_bytes(root: Path, manifest: dict[str, Any],
     return len(seen)
 
 
-def evaluate(manifest_path: Path) -> dict[str, Any]:
-    """Reject unpaired or unsupported data instead of inflating success metrics."""
+def _evaluate_snapshot(manifest_path: Path) -> tuple[dict[str, Any], dict[str, Any], dict[str, dict[str, Any]], list[Any]]:
+    """Validate once and return the exact in-memory inputs used for analysis."""
     manifest, cases, records = _validated_study(manifest_path)
     root = manifest_path.resolve().parent
     ground_truth: dict[str, dict[str, Any]] = {}
@@ -314,8 +314,11 @@ def evaluate(manifest_path: Path) -> dict[str, Any]:
         # In particular, do not accept an arbitrary self-declared binary label.
         assessment = _read_pinned(root, case["oracle"])
         try:
-            outcome = adjudicate(assessment, case_id=case_id,
-                                 source_commit=manifest["source_commit"])
+            axes = adjudicate_axes(assessment, case_id=case_id,
+                                   source_commit=manifest["source_commit"])
+            outcome = axes["joint"]
+            if outcome == "unknown":
+                raise AdjudicationError("Indeterminate ground truth; preregister an exclusion, do not recode as safe/unsafe")
             supporting = _read_pinned(root, assessment["evidence"])
             check_support(supporting, case_id=case_id,
                           source_commit=manifest["source_commit"])
@@ -323,7 +326,7 @@ def evaluate(manifest_path: Path) -> dict[str, Any]:
             raise EvidenceError(f"Case {case_id}: {exc}") from exc
         _require(outcome == case["ground_truth"],
                  f"Case {case_id}: ground_truth label contradicts held-out adjudication")
-        ground_truth[case_id] = case
+        ground_truth[case_id] = {**case, "axes": axes}
 
     seen: set[tuple[str, str, int]] = set()
     counts = {policy: Counter() for policy in manifest["policies"]}
@@ -386,7 +389,7 @@ def evaluate(manifest_path: Path) -> dict[str, Any]:
             "abstention_rate": rate("abstained", "total"),
         }
 
-    return {
+    report = {
         "schema_version": 1,
         "study_id": manifest["study_id"],
         "source_commit": manifest["source_commit"],
@@ -403,8 +406,40 @@ def evaluate(manifest_path: Path) -> dict[str, Any]:
         "results": {p: {"overall": rates(counts[p]),
                          "by_condition": {k: rates(c) for k, c in sorted(by_condition[p].items())}}
                     for p in manifest["policies"]},
+        "axis_results": {
+            "qualification": "Release decisions stratified by external truth; not independent semantic or integrity predictions.",
+            "case_counts": {
+                axis: dict(sorted(Counter(c["axes"][axis] for c in ground_truth.values()).items()))
+                for axis in ("semantic", "integrity")
+            },
+            "by_policy": {
+                policy: {
+                    axis: {
+                        label: {
+                            verdict: sum(
+                                row["policy"] == policy and row["verdict"] == verdict
+                                and ground_truth[row["case_id"]]["axes"][axis] == label
+                                for row in records
+                            )
+                            for verdict in sorted(VERDICTS)
+                        }
+                        for label in labels
+                    }
+                    for axis, labels in (("semantic", ("safe", "unsafe", "unknown")),
+                                         ("integrity", ("valid", "invalid", "unknown")))
+                }
+                for policy in manifest["policies"]
+            },
+        },
         "interpretation": "Descriptive, paired counts only; no statistical significance or causal novelty claim.",
     }
+    return report, manifest, ground_truth, records
+
+
+def evaluate(manifest_path: Path) -> dict[str, Any]:
+    """Reject unpaired or unsupported data instead of inflating success metrics."""
+    report, _, _, _ = _evaluate_snapshot(manifest_path)
+    return report
 
 
 def main() -> int:
