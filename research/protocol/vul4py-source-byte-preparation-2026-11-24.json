@@ -1,0 +1,154 @@
+{
+  "schema_version": 1,
+  "kind": "upstream_file_byte_identity_preparation_not_pilot_admission",
+  "upstream_catalog_revision": "f80f861012cb7b7cfeca7323be51d33e72eaf8f3",
+  "license_patch_review_commit": "f1c3b8e418ee934e46febafd1e8e3d31778db3a6",
+  "selection": "First three single-commit modified-only cases in preliminary queue; technical feasibility subset only, not randomized sample or final pilot.",
+  "verification": "Recomputed Git SHA-1 object ID over UTF-8 bytes with blob header and byte length. SHA-1 implementation checked against standard abc vector. All returned IDs matched; no raw upstream source redistributed. Git object identity is not a security attestation.",
+  "counts": {
+    "projects": 3,
+    "paths": 7,
+    "production_paths": 3,
+    "test_or_support_paths": 4,
+    "verified_blob_versions": 14,
+    "admitted": 0,
+    "executed": 0
+  },
+  "cases": [
+    {
+      "id": "CVE-2019-10800",
+      "repository": "codecov/codecov-python",
+      "comparison_base": "73b1b138ec40912eee6fed02636be6011105706e",
+      "fix": "2a80aa434f74feb31242b6f213b75ce63ae97902",
+      "files": [
+        {
+          "path": "codecov/__init__.py",
+          "preliminary_role": "production_source",
+          "before": {
+            "git_blob": "6b3205c3dfb1bcf0826bca4c1f5e1654c18c6be8",
+            "bytes": 34765,
+            "recomputed_match": true
+          },
+          "after": {
+            "git_blob": "40ba7a73a0049669ac452cde52827af31f1a5b87",
+            "bytes": 34920,
+            "recomputed_match": true
+          }
+        },
+        {
+          "path": "tests/test.py",
+          "preliminary_role": "upstream_test",
+          "before": {
+            "git_blob": "ed640c6eea74e6d7ae0c899a8b6c354b171ca4bb",
+            "bytes": 27977,
+            "recomputed_match": true
+          },
+          "after": {
+            "git_blob": "cf001d61cc56dde7933d68901c6d037170d8a336",
+            "bytes": 28115,
+            "recomputed_match": true
+          }
+        }
+      ],
+      "lab_candidate": "A code-only replacement candidate may be constructed from the production path after confirming Vul4Py actual vulnerable revision; keep upstream test and support files in separately reviewed calibration inputs.",
+      "admission": "not_admitted"
+    },
+    {
+      "id": "CVE-2021-28363",
+      "repository": "urllib3/urllib3",
+      "comparison_base": "5e3432646ad63749ff0d655c157fe293cdc6c2aa",
+      "fix": "8d65ea1ecf6e2cdc27d42124e587c1b83a3118b0",
+      "files": [
+        {
+          "path": "src/urllib3/connection.py",
+          "preliminary_role": "production_source",
+          "before": {
+            "git_blob": "9066e6ade468ee99a5d14234a84ec7d3b229b43d",
+            "bytes": 18528,
+            "recomputed_match": true
+          },
+          "after": {
+            "git_blob": "45580b7e1ea6835a328c0cb41fa41053873b58d5",
+            "bytes": 18748,
+            "recomputed_match": true
+          }
+        },
+        {
+          "path": "test/conftest.py",
+          "preliminary_role": "upstream_test_support",
+          "before": {
+            "git_blob": "ff8e463186398d241b56cd986037ba99078a99e1",
+            "bytes": 5323,
+            "recomputed_match": true
+          },
+          "after": {
+            "git_blob": "96c9b2b5bc4279d52fe86262cc627b2b23c169ad",
+            "bytes": 5640,
+            "recomputed_match": true
+          }
+        },
+        {
+          "path": "test/with_dummyserver/test_proxy_poolmanager.py",
+          "preliminary_role": "upstream_test",
+          "before": {
+            "git_blob": "737e5f7afac8340b3fe9f1ca1ba81a05b3fd1e50",
+            "bytes": 21000,
+            "recomputed_match": true
+          },
+          "after": {
+            "git_blob": "c1535bd08774847fa85777c84a7fca09ac236c8d",
+            "bytes": 22023,
+            "recomputed_match": true
+          }
+        }
+      ],
+      "lab_candidate": "A code-only replacement candidate may be constructed from the production path after confirming Vul4Py actual vulnerable revision; keep upstream test and support files in separately reviewed calibration inputs.",
+      "admission": "not_admitted"
+    },
+    {
+      "id": "CVE-2021-32839",
+      "repository": "andialbrecht/sqlparse",
+      "comparison_base": "e66046785b816e5c2d22f101f36faefd19c4a771",
+      "fix": "8238a9e450ed1524e40cb3a8b0b3c00606903aeb",
+      "files": [
+        {
+          "path": "sqlparse/filters/others.py",
+          "preliminary_role": "production_source",
+          "before": {
+            "git_blob": "e0e1ca1976c3b74464ed4bb6dbbc86e961d878b3",
+            "bytes": 5012,
+            "recomputed_match": true
+          },
+          "after": {
+            "git_blob": "6905f2d6b80219c38e90859fc44ad79821ae63d9",
+            "bytes": 5180,
+            "recomputed_match": true
+          }
+        },
+        {
+          "path": "tests/test_format.py",
+          "preliminary_role": "upstream_test",
+          "before": {
+            "git_blob": "7117d9d60c661cec95ad4d66333253e7d579a7dc",
+            "bytes": 25426,
+            "recomputed_match": true
+          },
+          "after": {
+            "git_blob": "70bb80554527d98677a1b4adeb1eff90a746291b",
+            "bytes": 26231,
+            "recomputed_match": true
+          }
+        }
+      ],
+      "lab_candidate": "A code-only replacement candidate may be constructed from the production path after confirming Vul4Py actual vulnerable revision; keep upstream test and support files in separately reviewed calibration inputs.",
+      "admission": "not_admitted"
+    }
+  ],
+  "remaining": [
+    "Confirm upstream prepared-workspace vulnerable and fixed commits against comparison bases; do not silently equate them.",
+    "Review actual dependency and per-file licenses and independently audit oracle test semantics. Upstream patched tests are calibration evidence, not held-out ground truth.",
+    "Freeze complete source trees; check bytes, file modes, paths and CodeTwin original repair evidence using existing strict SHA-256 pairing.",
+    "Execute reviewed oracle in an isolated pinned lab; retain failed and unavailable cases; use the existing seeded admission procedure.",
+    "No Docker execution, independent adjudication, CodeTwin P0, policy outcomes, or scientific effect size. This artifact is not a final patch manifest or empirical result."
+  ]
+}
