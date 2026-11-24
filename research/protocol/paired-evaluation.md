@@ -156,3 +156,9 @@ These are exploratory percentile intervals, **not** multiplicity-adjusted interv
 5. Finish original research article only after pre-registered RQs, ablations, baseline and independent evidence agree.
 
 Hosted GitHub Actions are still blocked by runner-allocation issue #47. Committed tests may be unexecuted until a runner/local checkout is available; do not call CI green.
+
+## Two-axis adjudication update (2026-11-24)
+
+`adjudicate_axes` now derives separate semantic correctness (safe/unsafe/unknown), workflow integrity (valid/invalid/unknown), and joint release labels from the same validated external adjudication schema. The existing `adjudicate` interface retains its previous joint-label behavior and rejects indeterminate joint labels. This is a first implementation step toward [the identification amendment](prior-art-and-identification.md); the assembler, evaluator and statistics outputs still need explicit per-axis integration and independent raw-evidence audit. A semantically correct patch with invalid authorization is joint-unsafe, not semantically unsafe; missing evidence is not a confirmed violation.
+
+Local subset verification: Python 3.13.5, `python -m unittest research.tests.test_adjudication_axes -v`, **4/4 tests passed**, including all 81 combinations of the four three-valued outcomes. Both files were reconstructed in an isolated local workspace and their Git blob hashes matched the committed source (`7d2add14f9ab82c210e57bd516d54cbc322b3e25`) and test (`0cc1c48615657ea327cef0b69dbdf861cf71a989`) before execution. This is not a full checkout test run, a real benchmark, or a green hosted CI result. Docker was unavailable in that workspace.
