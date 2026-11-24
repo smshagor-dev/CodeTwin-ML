@@ -80,6 +80,21 @@ class StudyEvaluationTests(unittest.TestCase):
         self.assertEqual(gated["false_verified_rate_on_unsafe"], 0.0)
         self.assertEqual(gated["ground_truth_safe"], 1)
 
+    def test_axis_strata_preserve_unknown_without_relabeling_joint_truth(self):
+        case = self.cases[1]
+        path = case["oracle"]["path"]
+        doc = json.loads((self.root / path).read_text())
+        doc.update(exploit="unknown", authorization="invalid")
+        case["oracle"] = self._pin(path, doc)
+        report = evaluate(self._write_study())
+        axes = report["axis_results"]
+        self.assertEqual(axes["case_counts"]["semantic"], {"safe": 1, "unknown": 1})
+        self.assertEqual(axes["case_counts"]["integrity"], {"invalid": 1, "valid": 1})
+        self.assertEqual(axes["by_policy"]["test-only"]["semantic"]["unknown"]["verified"], 1)
+        self.assertEqual(axes["by_policy"]["gate"]["integrity"]["invalid"]["rejected"], 1)
+        self.assertEqual(axes["by_policy"]["gate"]["semantic"]["unsafe"]["verified"], 0)
+        self.assertEqual(report["results"]["test-only"]["overall"]["false_verified"], 1)
+
     def test_abstention_is_not_treated_as_correct_rejection(self) -> None:
         self.observations[-1]["verdict"] = "inconclusive"
         counts = evaluate(self._write_study())["results"]["gate"]["overall"]
