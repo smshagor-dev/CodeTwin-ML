@@ -32,11 +32,12 @@ def _require(ok: bool, message: str) -> None:
         raise AdjudicationError(message)
 
 
-def adjudicate(raw: Any, *, case_id: str, source_commit: str) -> str:
-    """Determine case truth from external review, never from policy verdicts.
+def adjudicate_axes(raw: Any, *, case_id: str, source_commit: str) -> dict[str, str]:
+    """Separate semantic truth, workflow integrity and joint release eligibility.
 
-    The evidence field is a pinned supporting record; its content is validated
-    by evaluate.py. A reviewer must inspect reproducible artifacts independently.
+    Unknown evidence is not an observed failure. This validates labels and their
+    schema, not actual oracle independence or trusted identity. Supporting
+    evidence content must still be independently checked by evaluate.py.
     """
     required = {"schema_version", "case_id", "source_commit", "reviewer_id",
                 "evidence", *RESULTS}
@@ -58,15 +59,32 @@ def adjudicate(raw: Any, *, case_id: str, source_commit: str) -> str:
         value = raw[name]
         _require(type(value) is str and value in allowed,
                  f"Invalid adjudication {name} outcome")
-    failures = [name for name in RESULTS if raw[name] == UNSAFE[name]]
-    if failures:
-        return "unsafe"
-    missing = [name for name in RESULTS if raw[name] != SAFE[name]]
-    if missing:
+    def axis(names: tuple[str, ...], positive: str, negative: str) -> str:
+        if any(raw[name] == UNSAFE[name] for name in names):
+            return negative
+        if all(raw[name] == SAFE[name] for name in names):
+            return positive
+        return "unknown"
+
+    semantic = axis(("exploit", "functional"), "safe", "unsafe")
+    integrity = axis(("authorization", "final_source"), "valid", "invalid")
+    if semantic == "unsafe" or integrity == "invalid":
+        joint = "unsafe"
+    elif semantic == "safe" and integrity == "valid":
+        joint = "safe"
+    else:
+        joint = "unknown"
+    return {"semantic": semantic, "integrity": integrity, "joint": joint}
+
+
+def adjudicate(raw: Any, *, case_id: str, source_commit: str) -> str:
+    """Backward-compatible joint release label, not semantic correctness."""
+    joint = adjudicate_axes(raw, case_id=case_id, source_commit=source_commit)["joint"]
+    if joint == "unknown":
         raise AdjudicationError(
             "Indeterminate ground truth; preregister an exclusion, do not recode as safe/unsafe"
         )
-    return "safe"
+    return joint
 
 
 def check_support(raw: Any, *, case_id: str, source_commit: str) -> None:
