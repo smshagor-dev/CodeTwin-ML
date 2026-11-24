@@ -221,3 +221,22 @@ Ablation policy execution is not the same as admission of a real experimental sc
 A future scenario-aware schema must retain the actual independently measured source, proposed patch and applied-byte identity separately from policy-visible claims. It must pin the clean control and a preregistered perturbation declaration; distinguish receipt-only corruption from a changed actual repair; require a separate frozen actual final-state snapshot for post-verification drift; audit the exact before/after bytes and baseline provenance; and require independent adjudication of each scenario without equating missing evidence with invalidity. Keep strict v2 admission unchanged. No such new scenario schema has been implemented by this commit.
 
 Eight new synthetic unit/integration test methods cover the eight independent single-gate faults, registered policy identities, failed-oracle preservation, missing witness interaction, a 13-policy study matrix and forged/missing receipts. The tests are committed but not executed in this session; the private repository is not cloned in the execution environment and remote Git access is unavailable. Hosted CI and actual vulnerability experiments remain unverified. No ablation effect sizes or publication-ready evidence are claimed.
+
+## Conditional evidence-only scenario replay (2026-11-24)
+
+The original schema-v2 byte-pairing producer and evaluator retain their strict physical-byte constraints. A separate experimental command now replays nine deterministic perturbations against validated clean pairs without replacing measured patch/source identity:
+
+- approval source, patch, or allowed-scope claim;
+- verification source claim or final source claim;
+- missing final witness;
+- missing approval, oracle, or witness anchor.
+
+Each scenario copies the original record and anchors, changes exactly one declared field, and never reanchors the changed claim, modifies the source tree, or changes held-out truth. The report binds the clean manifest, pair receipt and original record/anchor digests, retains measured source-before/after/patch identity, and includes canonical digests of simulated inputs and full replayed decisions for P1-P4 and eight ablations. Original P0 is used solely for validating clean provenance; no P0 counterfactual prediction is invented. The resulting counts are conditional evidence-only stress outcomes, not false-verification rates on physically unsafe repairs. Selection requires joint-safe and P4-verified clean pairs; report all exclusions and do not generalize this selected subset to unconditional accuracy. Scenario definitions are fixed before data collection. The same report can be regenerated deterministically from pinned inputs and code revision.
+
+Run after generating an independently audited clean schema-v2 study:
+```bash
+python -m research.tools.replay_scenarios --manifest /private/clean-study/study-manifest.json --output /private/scenario-results/stress.json
+```
+The output must be outside the clean study directory and is write-once. No existing receipt is modified.
+
+Five synthetic regression test methods are added in research/tests/test_evidence_scenarios.py. Full execution remains unverified; this implementation does not claim observed stress-study outcomes. Actual changed-patch scenarios, unauthorized physical changes, and measured post-verification source mutation still require a separate physical scenario protocol with independently captured final-state snapshots, new audited P0 runs, and ground truth. The new replay cannot substitute for those runs or the real Vul4Py pilot.
