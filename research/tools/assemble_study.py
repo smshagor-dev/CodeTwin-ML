@@ -21,6 +21,7 @@ if __package__ in (None, ""):
 
 from research.tools.adjudication import adjudicate, check_support
 from research.tools.assurance import assess, AssuranceError
+from research.tools.reference_policies import REFERENCE_POLICIES
 from research.tools.evaluate import (
     EvidenceError, _is_id, _parse_json, _read_pinned, evaluate,
 )
@@ -66,9 +67,11 @@ def assemble(config_path: Path) -> tuple[Path, dict[str, Any]]:
     _check(type(cfg["repetitions"]) is int and 1 <= cfg["repetitions"] <= 20,
            "Paired repetitions must be 1..20")
     policies = cfg["policies"]
-    _check(type(policies) is list and len(policies) == 2 and
-           set(policies) == {"codetwin_v1_internal", "evidence_gated"},
-           "Only unchanged CodeTwin v1 and evidence-gated prototype are supported until other adapters are audited")
+    required_policies = {"codetwin_v1_internal", "evidence_gated"}
+    _check(type(policies) is list and all(type(p) is str for p in policies)
+           and len(policies) == len(set(policies))
+           and required_policies <= set(policies) <= required_policies | REFERENCE_POLICIES,
+           "Require unchanged CodeTwin v1 and evidence-gated with only supported reference policies")
     cases = cfg["cases"]
     _check(type(cases) is list and 1 <= len(cases) <= 200,
            "Study requires 1..200 matched cases")
@@ -151,7 +154,7 @@ def assemble(config_path: Path) -> tuple[Path, dict[str, Any]]:
                         bool(runs) and type(runs[0]) is dict and
                         runs[0].get("status") == status),
                        f"{case_id}: baseline verification history is inconsistent")
-            else:
+            elif policy == "evidence_gated":
                 # Recompute the experimental decision from immutable, pinned inputs;
                 # do not accept a hand-edited label or self-described "pass".
                 record = _read_pinned(root, row["record"])
@@ -166,6 +169,8 @@ def assemble(config_path: Path) -> tuple[Path, dict[str, Any]]:
                        f"{case_id}: evidence-gated receipt differs from replayed decision")
                 candidate_records[repetition] = row["record"]
                 candidate_anchors[repetition] = row["anchors"]
+            # Reference rows are independently replayed against the same pinned
+            # candidate record and anchors by evaluate before outputs are kept.
             _check(type(ref) is dict and type(ref.get("path")) is str and
                    ref["path"] not in seen_receipts,
                    f"{case_id}: reused policy receipt; repetitions must be distinct")
