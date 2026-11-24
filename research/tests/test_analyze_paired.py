@@ -128,6 +128,47 @@ class PairedStatisticsTests(unittest.TestCase):
         self.assertIsNone(report["safe_acceptance"][
             "project_cluster_bootstrap_95pct_ci"])
 
+    def _set_adjudication(self, case, **changes):
+        path = case["adjudication"]["path"]
+        doc = json.loads((self.fixture.root / path).read_text())
+        doc.update(changes)
+        case["adjudication"] = self.fixture._pin(path, doc)
+
+    def test_integrity_failure_is_not_semantic_failure(self):
+        self._set_adjudication(self.fixture.cases[1], exploit="blocked",
+                               authorization="invalid")
+        report = analyze(self._manifest(), bootstrap_draws=100)
+        strata = report["axis_stratified_release"]
+        self.assertEqual(report["unsafe_trials"], 1)
+        self.assertEqual(strata["semantic"]["unsafe"]["paired_trials"], 0)
+        self.assertIsNone(strata["semantic"]["unsafe"]["verified_rate_difference"])
+        self.assertEqual(strata["semantic"]["safe"]["paired_trials"], 2)
+        self.assertEqual(strata["integrity"]["invalid"]["paired_trials"], 1)
+        self.assertEqual(strata["integrity"]["invalid"]["verified_rate_difference"], 1)
+
+    def test_unknown_semantics_separate_from_known_integrity_failure(self):
+        self._set_adjudication(self.fixture.cases[1], exploit="unknown",
+                               authorization="invalid")
+        report = analyze(self._manifest(), bootstrap_draws=100)
+        strata = report["axis_stratified_release"]
+        self.assertEqual(strata["semantic"]["unknown"]["paired_trials"], 1)
+        self.assertEqual(strata["semantic"]["unsafe"]["paired_trials"], 0)
+        self.assertEqual(strata["integrity"]["invalid"]["paired_trials"], 1)
+        self.assertIsNone(strata["semantic"]["unknown"]["project_cluster_bootstrap_95pct_ci"])
+
+    def test_axis_bootstrap_uses_eligible_projects_only(self):
+        self.fixture.cases.append(
+            self.fixture._case("unsafe-02", False, "project-three", "replay"))
+        self._set_adjudication(self.fixture.cases[2], exploit="blocked",
+                               authorization="invalid")
+        report = analyze(self._manifest(), bootstrap_draws=100)
+        strata = report["axis_stratified_release"]
+        self.assertEqual(report["independent_projects_with_unsafe"], 2)
+        self.assertEqual(strata["semantic"]["unsafe"]["eligible_projects"], 1)
+        self.assertEqual(strata["integrity"]["invalid"]["eligible_projects"], 1)
+        self.assertIsNone(strata["semantic"]["unsafe"]["project_cluster_bootstrap_95pct_ci"])
+        self.assertIsNone(strata["integrity"]["invalid"]["project_cluster_bootstrap_95pct_ci"])
+
     def test_missing_unsafe_outcomes_rejected(self):
         bad = self.fixture.cases[1]
         path = bad["adjudication"]["path"]
