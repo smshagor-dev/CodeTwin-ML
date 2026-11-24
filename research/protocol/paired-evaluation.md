@@ -192,3 +192,32 @@ python -m research.tools.analyze_paired --manifest /private/pilot-001/pilot-001-
 ```
 
 Ten new synthetic tests are committed in research/tests/test_reference_policies.py, covering policy distinctions, missing evidence, wrong identities, matched five-policy assembly, tampered receipts and missing rows. They have not been executed in this session. Full local and hosted test verification, scenario-aware source/patch pairing, independent evidence custody, and actual benchmark runs remain blocking work. This change makes no measured accuracy or superiority claim.
+
+## Single-control ablation matrix (2026-11-24)
+
+Eight optional P4 policies are registered, each disabling exactly one of the eight existing evidence controls:
+
+| Policy ID | Isolated omitted control |
+| --- | --- |
+| p4_without_approval_anchor | Approval digest anchor |
+| p4_without_oracle_anchor | Oracle digest anchor |
+| p4_without_witness_anchor | Final witness digest anchor |
+| p4_without_authorization_binding | Approval/application source and patch binding |
+| p4_without_scope | Authorized path scope |
+| p4_without_freshness | Approval validity interval |
+| p4_without_oracle_binding | Applied-source and oracle chronology binding |
+| p4_without_final_observation | Final-state identity and chronology |
+
+All preserve both oracle-result requirements; these are eight evidence-gate ablations, not every possible algorithm/component ablation. The explicit registry disallows arbitrary or combined omission IDs. Use `assess_comparison(record, anchors, policy=policy).as_dict()` on the same pinned P4 record and anchors. Include every selected policy on every case/repetition, and provide separately pinned receipts. Schema-v2 evaluation replays the full receipt (including disabled gate identity), so changing a claimed disabled gate and repinning the receipt cannot pass. Select the full registered matrix before seeing outcomes for an eight-control comparison (P0–P4 plus eight ablations = 13 policies). Existing two- and five-policy studies remain supported. For each ablation report the baseline-minus-P4 false-verified difference, safe acceptance change and abstentions; adjust multiplicity for confirmatory comparisons and retain null/negative findings.
+
+The experimental engine now records a disabled final-observation gate even if the witness is missing, rather than incorrectly treating that disabled gate as mandatory. The independent witness anchor still fails closed if missing, unless separately omitted. P4 with all controls enabled is unchanged. P2/P3 no longer need the prior missing-witness verdict workaround. Old P2/P3 receipts with missing witnesses must not be silently reinterpreted: preserve them and regenerate any new study under the new code revision and new study ID, with the revision and migration documented.
+
+### Pairing restrictions and next design gate
+
+Ablation policy execution is not the same as admission of a real experimental scenario. Existing v2 pairing deliberately requires actual before/after snapshots and exact CodeTwin proposed replacement bytes, consistent approval source/patch digests, a matching verification-source digest, in-scope changed paths at the receipt producer, and no contradictory final observation. Therefore:
+- missing/mismatched anchors, stale approval times and oracle ordering can be studied on otherwise byte-paired cases;
+- contradictory approval/application digests, scope drift, verification-source drift and final-observation source drift may be rejected by the current pairing producer or evaluator. Do not describe those as measured paired ablations or loosen these assertions merely to force admission.
+
+A future scenario-aware schema must retain the actual independently measured source, proposed patch and applied-byte identity separately from policy-visible claims. It must pin the clean control and a preregistered perturbation declaration; distinguish receipt-only corruption from a changed actual repair; require a separate frozen actual final-state snapshot for post-verification drift; audit the exact before/after bytes and baseline provenance; and require independent adjudication of each scenario without equating missing evidence with invalidity. Keep strict v2 admission unchanged. No such new scenario schema has been implemented by this commit.
+
+Eight new synthetic unit/integration test methods cover the eight independent single-gate faults, registered policy identities, failed-oracle preservation, missing witness interaction, a 13-policy study matrix and forged/missing receipts. The tests are committed but not executed in this session; the private repository is not cloned in the execution environment and remote Git access is unavailable. Hosted CI and actual vulnerability experiments remain unverified. No ablation effect sizes or publication-ready evidence are claimed.
