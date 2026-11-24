@@ -20,7 +20,7 @@ if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from research.tools.evaluate import (
-    EvidenceError, _read_pinned, _validated_study, evaluate,
+    EvidenceError, _evaluate_snapshot,
 )
 
 
@@ -62,13 +62,12 @@ def analyze(manifest_path: Path, baseline: str = "codetwin_v1_internal",
         raise EvidenceError("bootstrap_draws must be an integer 100..10000")
     if type(seed) is not int or not 0 <= seed < 2**32:
         raise EvidenceError("seed must be a 32-bit unsigned integer")
-    validated = evaluate(manifest_path)  # validates every source and paired receipt
-    manifest, cases, observations = _validated_study(manifest_path)
+    validated, manifest, by_case, observations = _evaluate_snapshot(manifest_path)
+    cases = list(by_case.values())
     if manifest["schema_version"] != 2:
         raise EvidenceError("Original research analysis requires version 2 exact byte-pairing evidence")
     if baseline == candidate or baseline not in manifest["policies"] or candidate not in manifest["policies"]:
         raise EvidenceError("Two distinct, preregistered policies are required")
-    by_case = {c["case_id"]: c for c in cases}
     by_run = {(r["case_id"], r["repetition"], r["policy"]): r for r in observations}
     project_pairs: dict[str, list[tuple[bool, str, str]]] = defaultdict(list)
     for case in cases:
@@ -78,6 +77,55 @@ def analyze(manifest_path: Path, baseline: str = "codetwin_v1_internal",
             project_pairs[case["project_id"]].append(
                 (case["ground_truth"] == "unsafe", a["verdict"], b["verdict"])
             )
+    # Stratify the joint release verdict by separately adjudicated truth.
+    # Unknown on an individual axis remains its own stratum; it never
+    # enters the independently known positive/negative denominators.
+    axis_results: dict[str, Any] = {}
+    for axis_index, (axis, labels) in enumerate((
+        ("semantic", ("unsafe", "safe", "unknown")),
+        ("integrity", ("invalid", "valid", "unknown")),
+    )):
+        strata = {}
+        for label_index, label in enumerate(labels):
+            groups: dict[str, tuple[int, int, int]] = {}
+            for case in cases:
+                if case["axes"][axis] != label:
+                    continue
+                project = case["project_id"]
+                n, old, new = groups.get(project, (0, 0, 0))
+                for repetition in range(manifest["repetitions"]):
+                    a = by_run[(case["case_id"], repetition, baseline)]
+                    b = by_run[(case["case_id"], repetition, candidate)]
+                    n += 1
+                    old += a["verdict"] == "verified"
+                    new += b["verdict"] == "verified"
+                groups[project] = (n, old, new)
+            n = sum(group[0] for group in groups.values())
+            old = sum(group[1] for group in groups.values())
+            new = sum(group[2] for group in groups.values())
+            # Negative stratum: reduction in releases. Positive/unknown:
+            # change in release rate, not semantic correctness or benefit.
+            sign = 1 if label_index == 0 else -1
+            offset = 3 + axis_index * 3 + label_index
+            strata[label] = {
+                "paired_trials": n,
+                "eligible_projects": len(groups),
+                "baseline_verified": old,
+                "candidate_verified": new,
+                "baseline_verified_rate": old / n if n else None,
+                "candidate_verified_rate": new / n if n else None,
+                "difference_direction": (
+                    "baseline_minus_candidate" if sign == 1
+                    else "candidate_minus_baseline"
+                ),
+                "verified_rate_difference": sign * (old - new) / n if n else None,
+                "project_cluster_bootstrap_95pct_ci": (
+                    _cluster_interval(groups, seed=seed + offset,
+                                      draws=bootstrap_draws, sign=sign)
+                    if label != "unknown" else None
+                ),
+            }
+        axis_results[axis] = strata
     unsafe_count = 0
     avoided = 0
     introduced = 0
@@ -171,6 +219,11 @@ def analyze(manifest_path: Path, baseline: str = "codetwin_v1_internal",
                 (candidate_abstained - baseline_abstained) / n_all
             ),
             "project_cluster_bootstrap_95pct_ci": abstain_ci,
+        },
+        "axis_stratified_release": {
+            "qualification": "Joint release verdicts stratified by held-out axes, not axis-specific classifiers; strata may overlap.",
+            "semantic": axis_results["semantic"],
+            "integrity": axis_results["integrity"],
         },
         "bootstrap": {"seed": seed, "draws": bootstrap_draws,
                       "cluster": "project_id",
