@@ -21,7 +21,7 @@ if __package__ in (None, ""):
 
 from research.tools.adjudication import adjudicate, check_support
 from research.tools.assurance import assess, AssuranceError
-from research.tools.reference_policies import REFERENCE_POLICIES
+from research.tools.reference_policies import COMPARISON_POLICIES
 from research.tools.evaluate import (
     EvidenceError, _is_id, _parse_json, _read_pinned, evaluate,
 )
@@ -70,8 +70,8 @@ def assemble(config_path: Path) -> tuple[Path, dict[str, Any]]:
     required_policies = {"codetwin_v1_internal", "evidence_gated"}
     _check(type(policies) is list and all(type(p) is str for p in policies)
            and len(policies) == len(set(policies))
-           and required_policies <= set(policies) <= required_policies | REFERENCE_POLICIES,
-           "Require unchanged CodeTwin v1 and evidence-gated with only supported reference policies")
+           and required_policies <= set(policies) <= required_policies | COMPARISON_POLICIES,
+           "Require unchanged CodeTwin v1 and evidence-gated with only supported reference or ablation policies")
     cases = cfg["cases"]
     _check(type(cases) is list and 1 <= len(cases) <= 200,
            "Study requires 1..200 matched cases")
@@ -169,7 +169,7 @@ def assemble(config_path: Path) -> tuple[Path, dict[str, Any]]:
                        f"{case_id}: evidence-gated receipt differs from replayed decision")
                 candidate_records[repetition] = row["record"]
                 candidate_anchors[repetition] = row["anchors"]
-            # Reference rows are independently replayed against the same pinned
+            # Reference and ablation rows are independently replayed against the same pinned
             # candidate record and anchors by evaluate before outputs are kept.
             _check(type(ref) is dict and type(ref.get("path")) is str and
                    ref["path"] not in seen_receipts,
