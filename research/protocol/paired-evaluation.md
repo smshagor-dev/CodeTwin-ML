@@ -118,7 +118,7 @@ python -m research.tools.analyze_paired --manifest /private/pilot-001/pilot-001-
 
 A successful assembler creates four **new** files beside the input config: \`<study_id>-ground-truth.json\`, \`<study_id>-observations.json\`, \`<study_id>-manifest.json\`, \`<study_id>-analysis.json\`. It refuses to overwrite existing outputs; all outputs are descriptive / integrity-auditable *only if the underlying receipts are real and properly collected*. The project-cluster statistical tool saves a separate analysis file.
 
-Only the two implemented, auditable comparison adapters are accepted at this milestone: `codetwin_v1_internal` and `evidence_gated`. A `tests_only` counterfactual or future P2/P3 ablation must get its own verified adapter before inclusion.
+The two required policies remain `codetwin_v1_internal` and `evidence_gated`. Three optional matched reference adapters are now implemented; see the comparator protocol below. They require complete policy-by-case-by-repetition coverage and exact receipt replay. Their scientific validity and full test execution remain open.
 
 For the experimental policy, each observation references *separately SHA-pinned* `record` and `anchors` files. The assembler calls the real `assess(record, anchors)` function and requires the resulting entire decision receipt (including gate/reason lists) to match the saved JSON byte semantics. Merely supplying a `{"verdict":"verified"}` field cannot create a claimed research success. Anchor custody remains external, and the same patch/revision comparison still needs an independently audited pairing ledger.
 
@@ -170,3 +170,25 @@ The evaluator now returns `axis_results`: counts of adjudicated cases by semanti
 Existing manifest and joint-release report fields are retained. The assembler obtains the new descriptive fields through its existing evaluate call. The paired analyzer now consumes the already validated in-memory cases and observations rather than reloading them after evaluation; this does not establish externally authenticated custody or eliminate every possible file-system race.
 
 Four additional synthetic regression tests cover distinct integrity failures, unknown semantic truth, eligible project clusters, and evaluator counts. They have been committed but not executed in a complete local checkout in this session. No real benchmark outcomes or confirmatory statistical results are claimed. The version-2 pairing constraints still exclude some source/patch drift scenarios planned in the protocol; a scenario-aware paired identity model and audited P1–P3 comparator adapters remain necessary before the full factorial experiments.
+
+## Matched reference policy implementation (2026-11-24)
+
+The version-2 paired manifest supports the following optional comparators alongside required P0 and P4. All references replay on the same candidate record and anchors pinned in the case/repetition pairing index. They cannot supply different input records. The assembler's final evaluation rejects a hand-edited reference verdict or receipt, even with an updated file digest.
+
+| ID | Enabled decision evidence | Interpretation |
+| --- | --- | --- |
+| `p1_functional_only` | Functional test result only | Weak reference for functional-only acceptance; **not** a general build-only baseline or an independent test runner. |
+| `p2_dual_oracle_bound` | Both oracle outcomes, pinned oracle digest, source revision and execution-order checks | Stronger semantic-test control; no approval or final witness requirement. |
+| `p3_approval_bound` | P2 plus pinned approval, before-source/patch binding, scope and freshness | Approval-bound control; no final witness requirement. |
+| `evidence_gated` | P3 plus anchored final observation and final-state/order checks | Existing P4 candidate. |
+
+P2/P3 intentionally share the gate implementation in assurance.py. The reference adapter explicitly removes the missing-final-observation requirement, including the case where the witness is absent altogether; a missing/failed oracle or any enabled-gate failure is not cleared. This avoids unintentionally requiring a P4-only control in a reference. The three references are nested **policy controls**, not independent implementations of published competing systems. P1 uses the available functional result because the schema does not contain a distinct build-only observation. P3+ (a strong independently audited attestation-aware comparator), genuine build/test-only evidence, and full single-control ablations remain open; do not claim novelty merely because P4 checks more fields.
+
+To opt into the five-policy matrix, list `codetwin_v1_internal`, `p1_functional_only`, `p2_dual_oracle_bound`, `p3_approval_bound`, and `evidence_gated` in the config policies field. For each reference and repetition use `assess_reference(record, anchors, policy=policy).as_dict()` to produce its separately pinned receipt. Supply only policy, repetition, elapsed_ms, and receipt for reference rows. P4's existing record/anchors fields and the original baseline and byte-pairing receipt remain mandatory. Measure actual evaluation time separately; no fixture elapsed time is a real benchmark.
+
+For a pre-specified comparison, run:
+```bash
+python -m research.tools.analyze_paired --manifest /private/pilot-001/pilot-001-manifest.json --baseline p3_approval_bound --candidate evidence_gated --output /private/pilot-001/p3-vs-p4.json
+```
+
+Ten new synthetic tests are committed in research/tests/test_reference_policies.py, covering policy distinctions, missing evidence, wrong identities, matched five-policy assembly, tampered receipts and missing rows. They have not been executed in this session. Full local and hosted test verification, scenario-aware source/patch pairing, independent evidence custody, and actual benchmark runs remain blocking work. This change makes no measured accuracy or superiority claim.
