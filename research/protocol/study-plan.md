@@ -6,6 +6,10 @@ Working scope: mutation-resilient evidence-gated security remediation. The exist
 
 Before any novelty claim: prepare and date a comparison of peer-reviewed and preprint literature on automated program repair, exploit-based verification, approval-to-execution integrity, uncertainty/abstention, evidence provenance, and cryptographically signed attestations. Explicitly mark limitations and overlapping contributions. Negative findings must be retained.
 
+## Pre-outcome design amendment (2026-11-24)
+
+See [prior-art and experimental identification audit](prior-art-and-identification.md) for the dated source comparison, narrowed novelty hypothesis, two-axis semantic/integrity ground truth, held-out evidence separation, and strong provenance-aware comparator requirement. These are proposed design amendments, not completed implementation or confirmed novelty. The existing joint release-eligibility metric must not be represented as semantic patch correctness. Freeze the amended protocol and obtain independent review before collecting confirmatory outcomes.
+
 ## Independent outcomes and research questions
 
 RQ1: Compared with unchanged CodeTwin-ML v1.0.0 and test-only validation, does a proposed evidence-dependency decision procedure reduce false VERIFIED claims on genuinely unsafe security patches?
