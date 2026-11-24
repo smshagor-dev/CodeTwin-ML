@@ -50,12 +50,29 @@ def assess_reference(record: dict[str, Any], anchors: dict[str, Any] | None,
     # P4 adds the final witness and its independent anchor.
     enabled = P2_CONTROLS if policy == "p2_dual_oracle_bound" else P3_CONTROLS
     result = assess(record, anchors, disabled_controls=CONTROL_NAMES - enabled)
-    # The current P4 implementation reports missing_final_observation even
-    # when its final-observation gate is disabled. Reference policies never
-    # require a final witness: if it alone made the decision inconclusive,
-    # all enabled gates passed. Keep any other unknown evidence explicit.
-    reasons = tuple(r for r in result.reasons if r != "missing_final_observation")
-    verdict = result.verdict
-    if verdict == "inconclusive" and not reasons:
-        verdict, reasons = "verified", ("all_enabled_gates_passed",)
-    return Decision(result.case_id, policy, verdict, reasons, result.gates)
+    return Decision(result.case_id, policy, result.verdict, result.reasons, result.gates)
+
+
+# The registry is fixed before observing outcomes. A policy ID identifies
+# exactly one omitted control; multiple simultaneous omissions are not allowed.
+ABLATION_CONTROLS = {
+    "p4_without_" + control: control for control in sorted(CONTROL_NAMES)
+}
+ABLATION_POLICIES = frozenset(ABLATION_CONTROLS)
+COMPARISON_POLICIES = REFERENCE_POLICIES | ABLATION_POLICIES
+
+
+def assess_comparison(record: dict[str, Any], anchors: dict[str, Any] | None,
+                      *, policy: str) -> Decision:
+    """Replay a registered reference or single-control research ablation."""
+    if policy in REFERENCE_POLICIES:
+        return assess_reference(record, anchors, policy=policy)
+    if policy not in ABLATION_POLICIES:
+        raise AssuranceError("Unknown comparison policy")
+    control = ABLATION_CONTROLS[policy]
+    result = assess(record, anchors, disabled_controls=frozenset({control}))
+    if {gate for gate in result.gates if gate.startswith("disabled:")} != {
+        "disabled:" + control
+    }:
+        raise AssuranceError("Ablation did not disable exactly its declared control")
+    return Decision(result.case_id, policy, result.verdict, result.reasons, result.gates)
