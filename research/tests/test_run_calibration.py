@@ -79,6 +79,36 @@ class PairedCalibrationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "case_id"):
             self.execute()
 
+    def test_overlapping_workspaces_are_refused_before_collection(self):
+        for parent, child in (("vulnerable", "fixed"), ("fixed", "vulnerable")):
+            with self.subTest(parent=parent, child=child):
+                original = self.specs[child]["workspace"]
+                self.specs[child]["workspace"] = str(
+                    Path(self.specs[parent]["workspace"]) / "nested")
+                try:
+                    with self.assertRaisesRegex(ValueError, "workspaces must be disjoint"):
+                        self.execute()
+                    self.assertFalse(self.call_order)
+                    self.assertFalse((self.root / "output").exists())
+                finally:
+                    self.specs[child]["workspace"] = original
+
+    def test_resolved_workspace_alias_is_refused(self):
+        self.specs["fixed"]["workspace"] = str(
+            self.root / "alias" / ".." / "vulnerable")
+        with self.assertRaisesRegex(ValueError, "workspaces must be disjoint"):
+            self.execute()
+        self.assertFalse(self.call_order)
+
+    def test_cross_phase_runner_output_is_refused(self):
+        def bad_collect(spec, output):
+            return self.collect(spec, output.parent / "fixed")
+        with self.assertRaisesRegex(ValueError, "outside the assigned phase"):
+            run_pair(Path("vulnerable.json"), Path("fixed.json"), self.root / "output",
+                     "synthetic-only", "a" * 40,
+                     load_spec_fn=self.load, collect_fn=bad_collect)
+        self.assertEqual(self.call_order, ["vulnerable"])
+
     def test_untrusted_runner_output_cannot_be_calibrated(self):
         def bad_collect(spec, output):
             out, result = self.collect(spec, output)
