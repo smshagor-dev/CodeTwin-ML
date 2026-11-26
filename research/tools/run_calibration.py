@@ -40,8 +40,11 @@ def run_pair(vulnerable_spec: Path, fixed_spec: Path, output_root: Path,
     for key in ("case_id", "oracle_image", "commands", "timeout_seconds"):
         require(vulnerable[key] == fixed[key],
                 f"Vulnerable/fixed oracle specs differ on {key}")
-    require(vulnerable["workspace"] != fixed["workspace"],
-            "Both phases cannot share the same workspace")
+    vulnerable_root = Path(vulnerable["workspace"]).resolve()
+    fixed_root = Path(fixed["workspace"]).resolve()
+    require(not vulnerable_root.is_relative_to(fixed_root) and
+            not fixed_root.is_relative_to(vulnerable_root),
+            "Vulnerable and fixed workspaces must be disjoint")
     require(vulnerable["expected_tree_sha256"] != fixed["expected_tree_sha256"],
             "Vulnerable and fixed source trees must differ")
     output_root = output_root.resolve()
@@ -56,10 +59,11 @@ def run_pair(vulnerable_spec: Path, fixed_spec: Path, output_root: Path,
     root.mkdir()  # refuse pre-existing runs rather than overwriting
     revisions: dict[str, Any] = {}
     for phase, spec in (("vulnerable", vulnerable), ("fixed", fixed)):
-        run_dir, _ = collect_fn(spec, root / phase)
+        phase_root = root / phase
+        run_dir, _ = collect_fn(spec, phase_root)
         run_dir = run_dir.resolve()
-        require(run_dir.is_relative_to(root) and run_dir.is_dir(),
-                "Oracle runner returned a path outside this run")
+        require(run_dir.is_relative_to(phase_root) and run_dir.is_dir(),
+                "Oracle runner returned a path outside the assigned phase")
         files = {}
         for file_name in FILES:
             path = run_dir / file_name
