@@ -558,13 +558,27 @@ fn validation_tables(action: CargoAction) -> (&'static str, &'static str) {
     else { ("repair_language_validations", "repair_language_rollbacks") }
 }
 
-fn action_targets(action: CargoAction, items: &[codetwin_core::RepairApplicationItemRecord]) -> Result<Vec<String>, String> {
+fn action_targets(action: CargoAction, root: &Path, items: &[codetwin_core::RepairApplicationItemRecord]) -> Result<Vec<String>, String> {
     if action.is_cargo() { return Ok(vec!["Cargo.toml".into(), "Cargo.lock".into()]); }
     let mut targets: Vec<String> = items.iter()
         .filter(|item| Path::new(&item.relative_path).extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref() == action.extension())
         .map(|item| item.relative_path.replace('\\', "/")).collect();
     if targets.is_empty() { return Err("No applied file matches this validation language.".into()); }
-    if action.extension() == Some("go") { targets.push("go.mod".into()); }
+    if action.extension() == Some("go") {
+        // Root-module build/vet does not cover nested modules. Refuse rather
+        // than certifying an unrelated parent module.
+        for target in &targets {
+            let mut parent = Path::new(target).parent();
+            while let Some(dir) = parent {
+                if dir.as_os_str().is_empty() { break; }
+                if root.join(dir).join("go.mod").try_exists().map_err(|e| e.to_string())? {
+                    return Err("Nested Go module is outside the root-module validation scope.".into());
+                }
+                parent = dir.parent();
+            }
+        }
+        targets.push("go.mod".into());
+    }
     targets.sort();
     targets.dedup();
     Ok(targets)
@@ -588,7 +602,7 @@ pub(crate) async fn prepare_repair_cargo_validation(
     consent: bool, state: tauri::State<'_, crate::AppState>,
 ) -> Result<RepairCargoReceipt, String> {
     if !consent || !toolchain.trusted_by_user {
-        return Err("Explicit trust of the Cargo executable and declared runtime roots is required.".into());
+        return Err("Explicit trust of the validation executable and declared runtime roots is required.".into());
     }
     let guard = acquire_cargo_guard()?;
     let database_path = state.database_path.clone();
@@ -599,12 +613,12 @@ pub(crate) async fn prepare_repair_cargo_validation(
         let root = Path::new(&root);
         let hash = hash_trusted_toolchain(&toolchain.executable_path)?;
         if toolchain.sha256.as_ref().is_some_and(|expected| expected != &hash) {
-            return Err("Trusted Cargo executable hash mismatch.".into());
+            return Err("Trusted validation executable hash mismatch.".into());
         }
         toolchain.sha256 = Some(hash);
         let backend = qa_execution::current_backend_info();
         let policy = SandboxPolicy { timeout_ms: 300_000, cpu_time_seconds: 240, ..SandboxPolicy::default() };
-        let action_targets = action_targets(action, &items)?;
+        let action_targets = action_targets(action, root, &items)?;
         let mut plan = qa_execution::build_lint::plan_repair_action(action, action_targets, toolchain, policy, backend.capabilities)
             .map_err(|e| e.to_string())?;
         if !backend.execution_available || plan.sandbox.status != qa_execution::ExecutionPlanStatus::Planned {
@@ -623,7 +637,7 @@ pub(crate) async fn prepare_repair_cargo_validation(
             &format!("INSERT INTO {validation_table}(application_id,action,plan_json,manifest_sha256,status)
              VALUES(?1,?2,?3,?4,'planned')"),
             rusqlite::params![application_id, action.as_str(), json, manifest],
-        ).map_err(|e| format!("Cannot prepare a new Cargo stage: {e}"))?;
+        ).map_err(|e| format!("Cannot prepare a new language stage: {e}"))?;
         cargo_receipts(&db, &application.repair_id)?.into_iter().find(|r| r.application_id == application_id && r.action == action.as_str())
             .ok_or_else(|| "Prepared stage receipt unavailable.".into())
     }).await.map_err(|e| e.to_string())?
@@ -635,7 +649,7 @@ pub(crate) async fn run_repair_cargo_validation(
     consent: bool, rollback_on_nonpass: bool, state: tauri::State<'_, crate::AppState>,
 ) -> Result<RepairCargoReceipt, String> {
     if !consent {
-        return Err("Explicit approval of the immutable Cargo plan is required.".into());
+        return Err("Explicit approval of the immutable validation plan is required.".into());
     }
     let guard = acquire_cargo_guard()?;
     let database_path = state.database_path.clone();
@@ -645,12 +659,12 @@ pub(crate) async fn run_repair_cargo_validation(
         let (application, root, items) = cargo_application(&db, &application_id)?;
         let root = Path::new(&root);
         let receipt = cargo_receipts(&db, &application.repair_id)?.into_iter().find(|r| r.application_id == application_id && r.action == action.as_str())
-            .ok_or("Prepare and review the Cargo validation plan first.")?;
+            .ok_or("Prepare and review the language validation plan first.")?;
         if receipt.status != "planned" || receipt.manifest_sha256 != reviewed_manifest || receipt.plan.action != action {
             return Err("Cargo plan is no longer eligible or manifest review differs.".into());
         }
         let mut plan = receipt.plan;
-        if plan.sandbox.request.targets != action_targets(action, &items)? {
+        if plan.sandbox.request.targets != action_targets(action, root, &items)? {
             return Err("The reviewed command does not cover the exact applied language targets.".into());
         }
         if plan.sandbox.approved_project_manifest_sha256.as_deref() != Some(reviewed_manifest.as_str()) {

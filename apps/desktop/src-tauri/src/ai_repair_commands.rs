@@ -80,7 +80,9 @@ fn reference_excerpt(source: &str, query: &str) -> (String, usize, usize) {
         let score = words.iter().filter(|w| lower.contains(w.as_str())).count();
         if score > best_score { best = i; best_score = score; }
     }
-    let start = best.saturating_sub(2);
+    let prefix = best.saturating_sub(2);
+    let prefix_bytes: usize = lines[prefix..best].iter().map(|line| line.len()).sum();
+    let start = if prefix_bytes <= MAX_REFERENCE_BYTES / 4 { prefix } else { best };
     let mut excerpt = String::new();
     let mut end = start;
     for (i, line) in lines.iter().enumerate().skip(start) {
@@ -240,6 +242,18 @@ fn generate_draft(db: &Database, app: &tauri::AppHandle, context: &DraftContext)
                 return Err("Selected source exceeds the 8 KB local repair context budget.".into());
             }
             sources.push(source);
+        }
+        // Keep the approved set intact, but prioritize paths named in the
+        // latest failure diagnostics in the model's bounded context.
+        if let Some(feedback) = context.feedback.as_deref() {
+            let normalized = feedback.replace('\\', "/").to_ascii_lowercase();
+            sources.sort_by_key(|s| {
+                let path = s.relative_path.replace('\\', "/").to_ascii_lowercase();
+                let basename = path.rsplit('/').next().unwrap_or(&path);
+                if normalized.contains(&path) { 0 }
+                else if normalized.contains(basename) { 1 }
+                else { 2 }
+            });
         }
         let mut receipts: Vec<ContextReceipt> = sources.iter().map(|s| ContextReceipt {
             file_id: s.file_id.clone(), relative_path: s.relative_path.clone(), sha256: s.content_hash.clone(),
@@ -410,6 +424,7 @@ mod tests {
         let (snippet, start, end) = reference_excerpt(&text, "diagnostic_needle");
         assert!(snippet.len() <= MAX_REFERENCE_BYTES);
         assert!(start <= end);
+        assert!(snippet.contains("diagnostic_needle"));
         let (unicode, _, _) = reference_excerpt(&"অ".repeat(2000), "symbol");
         assert!(unicode.len() <= MAX_REFERENCE_BYTES);
         assert!(unicode.is_char_boundary(unicode.len()));

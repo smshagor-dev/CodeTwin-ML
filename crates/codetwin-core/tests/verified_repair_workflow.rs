@@ -390,3 +390,57 @@ fn interrupted_cargo_validation_is_never_certified_or_replayed() {
         0
     );
 }
+
+
+#[test]
+fn repository_context_ranks_active_project_symbols_and_hash_bound_edges() {
+    use codetwin_core::repair_context::discover_repair_context;
+    let db = Database::open_in_memory().expect("db");
+    let (project_id, file_id) = seed_project(&db);
+    let conn = db.connection();
+    conn.execute(
+        "INSERT INTO projects(id,root_path,display_name,path_identity)
+         VALUES('outside','/tmp/outside-context','outside','/tmp/outside-context')",
+        [],
+    ).unwrap();
+    for (id, project, path, active) in [
+        ("helper", project_id.as_str(), "src/helper.py", 1),
+        ("stale", project_id.as_str(), "src/stale.py", 1),
+        ("inactive", project_id.as_str(), "src/repair_target.rs", 0),
+        ("outside-file", "outside", "src/repair_target.rs", 1),
+    ] {
+        conn.execute(
+            "INSERT INTO files(id,project_id,relative_path,relative_path_identity,content_hash,byte_size,is_active)
+             VALUES(?1,?2,?3,?3,?4,3,?5)",
+            rusqlite::params![id, project, path, hash(b"old"), active],
+        ).unwrap();
+    }
+    conn.execute(
+        "INSERT INTO symbols(id,file_id,project_id,kind,name,start_line,start_column,end_line,end_column,is_active)
+         VALUES('symbol',?1,?2,'function','repair_target',1,1,1,4,1)",
+        rusqlite::params![file_id, project_id],
+    ).unwrap();
+    conn.execute(
+        "INSERT INTO analysis_runs(id,project_id,status,analyzer_version,run_kind)
+         VALUES('context-run',?1,'completed','test','index')",
+        [&project_id],
+    ).unwrap();
+    for (id, target, target_hash) in [
+        ("fresh-edge", "helper", hash(b"old")),
+        ("stale-edge", "stale", hash(b"new")),
+    ] {
+        conn.execute(
+            "INSERT INTO semantic_relations(id,project_id,run_id,subject_symbol_id,occurrence_file_id,target_file_id,
+             relationship,occurrence_start_line,occurrence_start_column,occurrence_end_line,occurrence_end_column,
+             target_start_line,target_start_column,target_end_line,target_end_column,provider_kind,
+             occurrence_content_hash,target_content_hash)
+             VALUES(?1,?2,'context-run','symbol',?3,?4,'reference_definition',1,1,1,4,1,1,1,4,'rust_analyzer',?5,?6)",
+            rusqlite::params![id, project_id, file_id, target, hash(b"old"), target_hash],
+        ).unwrap();
+    }
+    let candidates = discover_repair_context(&db, &project_id, "repair_target", None, &[file_id.clone()]).unwrap();
+    assert!(candidates.iter().any(|c| c.file_id == file_id));
+    assert!(candidates.iter().any(|c| c.file_id == "helper" && c.reasons.iter().any(|r| r.contains("symbol reference"))));
+    assert!(!candidates.iter().any(|c| ["stale", "inactive", "outside-file"].contains(&c.file_id.as_str())));
+    assert!(discover_repair_context(&db, &project_id, "repair_target", None, &["outside-file".into()]).is_err());
+}

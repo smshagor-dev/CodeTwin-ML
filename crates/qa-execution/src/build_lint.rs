@@ -136,10 +136,10 @@ pub fn plan_repair_action(
             let path = Path::new(target);
             !target.starts_with('-') && !target.contains(':') && !target.contains('\\')
                 && !target.contains('\0')
-                && (path.extension().and_then(|e| e.to_str()) == action.extension()
+                && (path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref() == action.extension()
                     || (action.extension() == Some("go") && target == "go.mod"))
         })
-        && targets.iter().any(|target| Path::new(target).extension().and_then(|e| e.to_str()) == action.extension())
+        && targets.iter().any(|target| Path::new(target).extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref() == action.extension())
         && (action.extension() != Some("go") || targets.iter().any(|target| target == "go.mod"))
     };
     if !valid_targets {
@@ -276,6 +276,39 @@ mod tests {
         assert!(plan_cargo_action(CargoAction::Build, cargo(), policy, SandboxCapabilities::fully_enforced()).is_err());
         let plan = plan_cargo_action(CargoAction::Lint, cargo(), SandboxPolicy::default(), SandboxCapabilities::planning_only()).unwrap();
         assert_eq!(plan.sandbox.status, ExecutionPlanStatus::Blocked);
+    }
+
+    #[test]
+    fn source_actions_are_typed_and_reject_argument_injection() {
+        let cases = [
+            (CargoAction::PythonSyntax, TestRunnerKind::Pytest, "python", vec!["src/app.py"]),
+            (CargoAction::PythonLint, TestRunnerKind::Pytest, "ruff", vec!["src/app.py"]),
+            (CargoAction::GoBuild, TestRunnerKind::GoTest, "go", vec!["go.mod", "main.go"]),
+            (CargoAction::GoVet, TestRunnerKind::GoTest, "go", vec!["go.mod", "main.go"]),
+        ];
+        for (action, runner, name, targets) in cases {
+            let mut trusted = cargo();
+            trusted.runner = runner;
+            trusted.executable_path = if cfg!(windows) {
+                format!("C:/trusted/{name}.exe")
+            } else {
+                format!("/trusted/{name}")
+            };
+            let targets: Vec<String> = targets.into_iter().map(str::to_owned).collect();
+            let plan = plan_repair_action(action, targets.clone(), trusted.clone(),
+                SandboxPolicy::default(), SandboxCapabilities::fully_enforced()).unwrap();
+            assert!(!plan.sandbox.command.uses_shell);
+            assert_eq!(plan.sandbox.status, ExecutionPlanStatus::Planned);
+            for invalid in ["../outside.py", "--help.py", "C:/outside.py", "src/a.py:stream"] {
+                let mut bad = targets.clone();
+                bad.push(invalid.into());
+                assert!(plan_repair_action(action, bad, trusted.clone(),
+                    SandboxPolicy::default(), SandboxCapabilities::fully_enforced()).is_err());
+            }
+            trusted.executable_path = if cfg!(windows) { "C:/trusted/cmd.exe".into() } else { "/trusted/sh".into() };
+            assert!(plan_repair_action(action, targets, trusted,
+                SandboxPolicy::default(), SandboxCapabilities::fully_enforced()).is_err());
+        }
     }
 
     #[test]
