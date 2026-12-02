@@ -243,3 +243,150 @@ fn interrupted_ai_validation_is_inconclusive_and_recovery_is_idempotent() {
     ).unwrap();
     assert_eq!(rollback, "rolled_back");
 }
+
+
+#[test]
+fn cargo_validation_receipts_are_single_use_and_manifest_bound() {
+    let db = Database::open_in_memory().expect("db");
+    let (project_id, _) = seed_project(&db);
+    let plan = VerifiedRepairService::new(&db)
+        .create_plan(&project_id, None, "Cargo repair", "Validation fixture")
+        .expect("plan");
+    let conn = db.connection();
+    conn.execute(
+        "INSERT INTO repair_application_runs(id,repair_id,project_id,status,backup_dir_name)
+         VALUES('cargo-app',?1,?2,'applied','backup')",
+        rusqlite::params![plan.id, project_id],
+    )
+    .unwrap();
+    let manifest = "a".repeat(64);
+    for action in ["build", "lint"] {
+        conn.execute(
+            "INSERT INTO repair_cargo_validations(application_id,action,plan_json,manifest_sha256,status)
+             VALUES('cargo-app',?1,'{}',?2,'planned')",
+            rusqlite::params![action, manifest],
+        )
+        .unwrap();
+    }
+    assert!(conn.execute(
+        "UPDATE repair_cargo_validations SET status='passed' WHERE application_id='cargo-app'",
+        [],
+    ).is_err());
+    assert!(conn.execute(
+        "UPDATE repair_cargo_validations SET plan_json='changed' WHERE application_id='cargo-app'",
+        [],
+    ).is_err());
+    assert!(conn.execute(
+        "INSERT INTO repair_cargo_rollbacks(application_id,action,authorized,status)
+         VALUES('cargo-app','build',0,'pending')",
+        [],
+    ).is_err());
+    conn.execute(
+        "UPDATE repair_cargo_validations SET status='running' WHERE application_id='cargo-app'",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO repair_cargo_rollbacks(application_id,action,authorized,status)
+         VALUES('cargo-app','build',1,'pending')",
+        [],
+    )
+    .unwrap();
+    assert!(conn.execute(
+        "UPDATE repair_cargo_rollbacks SET authorized=0 WHERE application_id='cargo-app'",
+        [],
+    ).is_err());
+    conn.execute(
+        "UPDATE repair_cargo_validations SET status='passed' WHERE application_id='cargo-app'",
+        [],
+    )
+    .unwrap();
+    assert!(conn.execute(
+        "UPDATE repair_cargo_validations SET status='running' WHERE application_id='cargo-app'",
+        [],
+    ).is_err());
+    assert!(conn.execute(
+        "UPDATE repair_cargo_validations SET result_json='changed' WHERE application_id='cargo-app'",
+        [],
+    ).is_err());
+    let count = |digest: &str| -> i64 {
+        conn.query_row(
+            "SELECT COUNT(*) FROM repair_cargo_validations
+             WHERE application_id='cargo-app' AND manifest_sha256=?1 AND status='passed'",
+            [digest],
+            |row| row.get(0),
+        )
+        .unwrap()
+    };
+    assert_eq!(count(&manifest), 2);
+    assert_eq!(count(&"b".repeat(64)), 0);
+    conn.execute(
+        "UPDATE repair_cargo_rollbacks SET status='not_needed' WHERE application_id='cargo-app'",
+        [],
+    )
+    .unwrap();
+    assert!(conn.execute(
+        "UPDATE repair_cargo_rollbacks SET status='pending' WHERE application_id='cargo-app'",
+        [],
+    ).is_err());
+}
+
+#[test]
+fn interrupted_cargo_validation_is_never_certified_or_replayed() {
+    let db = Database::open_in_memory().expect("db");
+    let (project_id, _) = seed_project(&db);
+    let plan = VerifiedRepairService::new(&db)
+        .create_plan(&project_id, None, "Cargo repair", "Interrupted build fixture")
+        .expect("plan");
+    let conn = db.connection();
+    conn.execute(
+        "INSERT INTO repair_application_runs(id,repair_id,project_id,status,backup_dir_name)
+         VALUES('cargo-crash',?1,?2,'applied','backup')",
+        rusqlite::params![plan.id, project_id],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO repair_cargo_validations(application_id,action,plan_json,manifest_sha256,status)
+         VALUES('cargo-crash','build','{}',?1,'running')",
+        ["a".repeat(64)],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO repair_cargo_rollbacks(application_id,action,authorized,status)
+         VALUES('cargo-crash','build',1,'pending')",
+        [],
+    )
+    .unwrap();
+    assert_eq!(
+        codetwin_core::startup_recovery::recover_all(&db, 1)
+            .unwrap()
+            .repair_qa_validations,
+        1
+    );
+    let (stage, rollback): (String, String) = conn.query_row(
+        "SELECT c.status,r.status FROM repair_cargo_validations c
+         JOIN repair_cargo_rollbacks r ON r.application_id=c.application_id AND r.action=c.action
+         WHERE c.application_id='cargo-crash'",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    ).unwrap();
+    assert_eq!(stage, "inconclusive");
+    assert_eq!(rollback, "pending");
+    conn.execute(
+        "UPDATE repair_application_runs SET status='rolled_back' WHERE id='cargo-crash'",
+        [],
+    )
+    .unwrap();
+    assert_eq!(
+        codetwin_core::startup_recovery::recover_all(&db, 2)
+            .unwrap()
+            .repair_qa_validations,
+        1
+    );
+    assert_eq!(
+        codetwin_core::startup_recovery::recover_all(&db, 3)
+            .unwrap()
+            .repair_qa_validations,
+        0
+    );
+}
