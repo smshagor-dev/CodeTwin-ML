@@ -257,6 +257,25 @@ impl Drop for RepairQaGuard {
 
 /// Prove that the approved QA manifest includes the exact applied patch bytes.
 /// The QA execution service independently enforces this manifest in its sandbox.
+fn capture_repair_manifest(
+    root: &Path,
+    targets: &[qa_execution::ExecutionInputSnapshot],
+    items: &[codetwin_core::RepairApplicationItemRecord],
+) -> Result<String, String> {
+    let workspace = qa_execution::prepare_dependency_complete_workspace(root, std::env::temp_dir(), targets)
+        .map_err(|e| e.to_string())?;
+    let manifest = workspace.project_manifest_sha256.clone();
+    let matches_patch = !items.is_empty() && items.iter().all(|item| workspace.files.iter().any(|file| {
+        file.relative_path.replace('\\', "/") == item.relative_path.replace('\\', "/")
+            && file.sha256 == item.proposed_content_hash
+    }));
+    qa_execution::cleanup_detached_workspace(&workspace).map_err(|e| e.to_string())?;
+    if !matches_patch {
+        return Err("Project mirror does not contain every exact applied repair file.".into());
+    }
+    manifest.ok_or_else(|| "Project manifest missing.".into())
+}
+
 fn check_repair_manifest(
     root: &Path,
     plan: &QaExecutionPlanRecord,
@@ -265,16 +284,26 @@ fn check_repair_manifest(
 ) -> Result<(), String> {
     let targets = qa_execution::snapshot_execution_inputs(root, &plan.request.targets)
         .map_err(|e| e.to_string())?;
-    let workspace = qa_execution::prepare_dependency_complete_workspace(root, std::env::temp_dir(), &targets)
-        .map_err(|e| e.to_string())?;
-    let check = workspace.project_manifest_sha256.as_deref() == Some(expected_manifest)
-        && items.iter().all(|item| workspace.files.iter().any(|file| {
-            file.relative_path.replace('\\', "/") == item.relative_path.replace('\\', "/")
-                && file.sha256 == item.proposed_content_hash
-        }));
-    qa_execution::cleanup_detached_workspace(&workspace).map_err(|e| e.to_string())?;
-    if !check {
-        return Err("The approved QA manifest is stale or does not contain every applied repair file. Create a fresh QA plan after application.".into());
+    if capture_repair_manifest(root, &targets, items)? != expected_manifest {
+        return Err("The approved QA manifest is stale. Create a fresh QA plan after application.".into());
+    }
+    Ok(())
+}
+
+/// Cargo projects require both build and lint on the exact manifest used by
+/// the sandbox tests. Non-Cargo projects do not acquire a Cargo requirement.
+fn require_cargo_checks(db: &Database, application_id: &str, root: &Path, manifest: &str) -> Result<(), String> {
+    if !root.join("Cargo.toml").try_exists().map_err(|e| e.to_string())? {
+        return Ok(());
+    }
+    let count: i64 = db.connection().query_row(
+        "SELECT COUNT(*) FROM repair_cargo_validations
+         WHERE application_id=?1 AND manifest_sha256=?2 AND status='passed'",
+        rusqlite::params![application_id, manifest],
+        |row| row.get(0),
+    ).map_err(|e| e.to_string())?;
+    if count != 2 {
+        return Err("Cargo repairs require passing sandbox build and lint receipts on the same approved project manifest before tests or final verification.".into());
     }
     Ok(())
 }
@@ -305,7 +334,8 @@ pub(crate) fn check_ai_repair_current_manifest(db: &Database, repair_id: &str) -
     if items.is_empty() || items.iter().any(|item| item.state != "applied") {
         return Err("Applied patch evidence is incomplete.".into());
     }
-    check_repair_manifest(Path::new(&root), &plan, &items, &manifest)
+    check_repair_manifest(Path::new(&root), &plan, &items, &manifest)?;
+    require_cargo_checks(db, &application_id, Path::new(&root), &manifest)
 }
 
 #[tauri::command]
@@ -370,6 +400,7 @@ pub(crate) async fn validate_applied_repair(
         let root: String = db.connection().query_row("SELECT root_path FROM projects WHERE id=?1", [&repair.project_id], |row| row.get(0))
             .map_err(|e| e.to_string())?;
         check_repair_manifest(Path::new(&root), &plan, &items, &manifest)?;
+        require_cargo_checks(&db, &application_id, Path::new(&root), &manifest)?;
         if QA_EXECUTION_CANCELLED.load(Ordering::SeqCst) {
             return Err("Validation cancelled before execution.".into());
         }
@@ -432,5 +463,191 @@ pub(crate) async fn validate_applied_repair(
         }
         read_repair_validations(&db, &repair.id)?.into_iter().find(|row| row.application_id == application_id)
             .ok_or_else(|| "Validation receipt could not be read.".to_string())
+    }).await.map_err(|e| e.to_string())?
+}
+
+
+// Build and lint receipts are independent from test verdicts.
+use qa_execution::build_lint::{CargoAction, CargoValidationOutcome, CargoValidationPlan};
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub(crate) struct RepairCargoReceipt {
+    application_id: String,
+    action: String,
+    plan: CargoValidationPlan,
+    manifest_sha256: String,
+    status: String,
+    result: Option<CargoValidationOutcome>,
+    detail: String,
+}
+
+fn cargo_receipts(db: &Database, repair_id: &str) -> Result<Vec<RepairCargoReceipt>, String> {
+    let mut stmt = db.connection().prepare(
+        "SELECT c.application_id,c.action,c.plan_json,c.manifest_sha256,c.status,c.result_json,c.detail
+         FROM repair_cargo_validations c JOIN repair_application_runs a ON a.id=c.application_id
+         WHERE a.repair_id=?1 ORDER BY c.created_at DESC,c.action LIMIT 100",
+    ).map_err(|e| e.to_string())?;
+    let rows = stmt.query_map([repair_id], |row| Ok((
+        row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?,
+        row.get::<_, String>(3)?, row.get::<_, String>(4)?, row.get::<_, Option<String>>(5)?,
+        row.get::<_, String>(6)?,
+    ))).map_err(|e| e.to_string())?;
+    rows.map(|row| {
+        let (application_id, action, plan, manifest_sha256, status, result, detail) =
+            row.map_err(|e| e.to_string())?;
+        Ok(RepairCargoReceipt {
+            application_id, action, manifest_sha256, status, detail,
+            plan: serde_json::from_str(&plan).map_err(|e| e.to_string())?,
+            result: result.map(|s| serde_json::from_str(&s)).transpose().map_err(|e| e.to_string())?,
+        })
+    }).collect()
+}
+
+#[tauri::command]
+pub(crate) fn list_repair_cargo_validations(repair_id: String, state: tauri::State<'_, crate::AppState>) -> Result<Vec<RepairCargoReceipt>, String> {
+    crate::with_database(&state, |db| cargo_receipts(db, &repair_id))
+}
+
+fn cargo_application(db: &Database, application_id: &str) -> Result<(codetwin_core::RepairApplicationRunRecord, String, Vec<codetwin_core::RepairApplicationItemRecord>), String> {
+    let apps = codetwin_core::RepairApplicationService::new(db);
+    let application = apps.get_run(application_id).map_err(|e| e.to_string())?.ok_or("Unknown application.")?;
+    let plan = codetwin_core::VerifiedRepairService::new(db).get_plan(&application.repair_id)
+        .map_err(|e| e.to_string())?.ok_or("Unknown repair.")?;
+    if application.status != "applied" || plan.status != "applied"
+        || application.project_id != plan.project_id
+        || application.changes_total == 0 || application.changes_total != application.changes_applied
+    {
+        return Err("Only a complete currently applied repair can be validated.".into());
+    }
+    if codetwin_core::SecurityFixService::new(db).attempt_for_repair(&plan.id)
+        .map_err(|e| e.to_string())?.is_some()
+    {
+        return Err("Use Guided Security Fix for security-linked repair plans.".into());
+    }
+    let items = apps.application_items(application_id, 501).map_err(|e| e.to_string())?;
+    if items.len() != application.changes_total || items.iter().any(|item| item.state != "applied") {
+        return Err("Incomplete application evidence.".into());
+    }
+    let root: String = db.connection().query_row("SELECT root_path FROM projects WHERE id=?1", [&plan.project_id], |r| r.get(0))
+        .map_err(|e| e.to_string())?;
+    Ok((application, root, items))
+}
+
+fn acquire_cargo_guard() -> Result<RepairQaGuard, String> {
+    if QA_EXECUTION_RUNNING.swap(true, Ordering::SeqCst) {
+        return Err("Another QA execution is running.".into());
+    }
+    if crate::repair_commands::REPAIR_APPLICATION_RUNNING.swap(true, Ordering::SeqCst) {
+        QA_EXECUTION_RUNNING.store(false, Ordering::SeqCst);
+        return Err("Another repair application or rollback is running.".into());
+    }
+    QA_EXECUTION_CANCELLED.store(false, Ordering::SeqCst);
+    Ok(RepairQaGuard)
+}
+
+#[tauri::command]
+pub(crate) async fn prepare_repair_cargo_validation(
+    application_id: String, action: CargoAction, mut toolchain: TrustedToolchain,
+    consent: bool, state: tauri::State<'_, crate::AppState>,
+) -> Result<RepairCargoReceipt, String> {
+    if !consent || !toolchain.trusted_by_user {
+        return Err("Explicit trust of the Cargo executable and declared runtime roots is required.".into());
+    }
+    let guard = acquire_cargo_guard()?;
+    let database_path = state.database_path.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = guard;
+        let db = Database::open(database_path).map_err(|e| e.to_string())?;
+        let (application, root, items) = cargo_application(&db, &application_id)?;
+        let root = Path::new(&root);
+        let hash = hash_trusted_toolchain(&toolchain.executable_path)?;
+        if toolchain.sha256.as_ref().is_some_and(|expected| expected != &hash) {
+            return Err("Trusted Cargo executable hash mismatch.".into());
+        }
+        toolchain.sha256 = Some(hash);
+        let backend = qa_execution::current_backend_info();
+        let policy = SandboxPolicy { timeout_ms: 300_000, cpu_time_seconds: 240, ..SandboxPolicy::default() };
+        let mut plan = qa_execution::build_lint::plan_cargo_action(action, toolchain, policy, backend.capabilities)
+            .map_err(|e| e.to_string())?;
+        if !backend.execution_available || plan.sandbox.status != qa_execution::ExecutionPlanStatus::Planned {
+            return Err("Strict sandbox unavailable; no host command fallback.".into());
+        }
+        let targets = qa_execution::snapshot_execution_inputs(root, &plan.sandbox.request.targets)
+            .map_err(|e| e.to_string())?;
+        let manifest = capture_repair_manifest(root, &targets, &items)?;
+        let external = qa_execution::capture_external_read_surface(&plan.sandbox.toolchain.declared_external_read_roots, root)
+            .map_err(|e| e.to_string())?;
+        plan.sandbox.approved_project_manifest_sha256 = Some(manifest.clone());
+        plan.sandbox.approved_external_read_surface = Some(external);
+        let json = serde_json::to_string(&plan).map_err(|e| e.to_string())?;
+        db.connection().execute(
+            "INSERT INTO repair_cargo_validations(application_id,action,plan_json,manifest_sha256,status)
+             VALUES(?1,?2,?3,?4,'planned')",
+            rusqlite::params![application_id, action.as_str(), json, manifest],
+        ).map_err(|e| format!("Cannot prepare a new Cargo stage: {e}"))?;
+        cargo_receipts(&db, &application.repair_id)?.into_iter().find(|r| r.application_id == application_id && r.action == action.as_str())
+            .ok_or_else(|| "Prepared stage receipt unavailable.".into())
+    }).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub(crate) async fn run_repair_cargo_validation(
+    application_id: String, action: CargoAction, reviewed_manifest: String,
+    consent: bool, state: tauri::State<'_, crate::AppState>,
+) -> Result<RepairCargoReceipt, String> {
+    if !consent {
+        return Err("Explicit approval of the immutable Cargo plan is required.".into());
+    }
+    let guard = acquire_cargo_guard()?;
+    let database_path = state.database_path.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = guard;
+        let db = Database::open(database_path).map_err(|e| e.to_string())?;
+        let (application, root, items) = cargo_application(&db, &application_id)?;
+        let root = Path::new(&root);
+        let receipt = cargo_receipts(&db, &application.repair_id)?.into_iter().find(|r| r.application_id == application_id && r.action == action.as_str())
+            .ok_or("Prepare and review the Cargo validation plan first.")?;
+        if receipt.status != "planned" || receipt.manifest_sha256 != reviewed_manifest || receipt.plan.action != action {
+            return Err("Cargo plan is no longer eligible or manifest review differs.".into());
+        }
+        let mut plan = receipt.plan;
+        if plan.sandbox.approved_project_manifest_sha256.as_deref() != Some(reviewed_manifest.as_str()) {
+            return Err("Stored manifest binding is inconsistent.".into());
+        }
+        let targets = qa_execution::snapshot_execution_inputs(root, &plan.sandbox.request.targets)
+            .map_err(|e| e.to_string())?;
+        if capture_repair_manifest(root, &targets, &items)? != reviewed_manifest {
+            return Err("Source changed since Cargo plan review.".into());
+        }
+        let changed = db.connection().execute(
+            "UPDATE repair_cargo_validations SET status='running',approved_at=CURRENT_TIMESTAMP
+             WHERE application_id=?1 AND action=?2 AND status='planned' AND manifest_sha256=?3",
+            rusqlite::params![application_id, action.as_str(), reviewed_manifest],
+        ).map_err(|e| e.to_string())?;
+        if changed != 1 {
+            return Err("Cargo stage approval was already consumed.".into());
+        }
+        plan.sandbox.status = qa_execution::ExecutionPlanStatus::Approved;
+        let (status, result, detail) = match qa_execution::build_lint::execute_cargo_action(&plan, root, &targets, &QA_EXECUTION_CANCELLED) {
+            Ok(outcome) => {
+                let (status, detail) = match outcome.command_passed {
+                    Some(true) => match capture_repair_manifest(root, &targets, &items) {
+                        Ok(current) if current == reviewed_manifest => ("passed", "Allowlisted sandbox command completed with exit code zero; no test verdict is implied.".to_string()),
+                        _ => ("inconclusive", "Command completed but live project manifest no longer matches.".to_string()),
+                    },
+                    Some(false) => ("failed", "Sandbox command returned a nonzero exit code. Inspect diagnostics; dependency or toolchain failures are also possible.".to_string()),
+                    None => ("inconclusive", "Sandbox command did not complete with a trusted exit verdict.".to_string()),
+                };
+                (status, Some(serde_json::to_string(&outcome).map_err(|e| e.to_string())?), detail)
+            }
+            Err(e) => ("inconclusive", None, format!("Sandbox execution unavailable or failed: {e}")),
+        };
+        db.connection().execute(
+            "UPDATE repair_cargo_validations SET status=?3,result_json=?4,detail=?5,finished_at=CURRENT_TIMESTAMP
+             WHERE application_id=?1 AND action=?2 AND status='running'",
+            rusqlite::params![application_id, action.as_str(), status, result, detail],
+        ).map_err(|e| e.to_string())?;
+        cargo_receipts(&db, &application.repair_id)?.into_iter().find(|r| r.application_id == application_id && r.action == action.as_str())
+            .ok_or_else(|| "Cargo validation receipt unavailable.".into())
     }).await.map_err(|e| e.to_string())?
 }

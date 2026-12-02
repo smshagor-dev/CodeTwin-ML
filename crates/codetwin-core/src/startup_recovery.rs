@@ -139,8 +139,14 @@ fn recover_repair_qa(db: &Database) -> Result<usize, String> {
         [],
     )
     .map_err(|e| e.to_string())?;
+    let cargo_interrupted = tx.execute(
+        "UPDATE repair_cargo_validations SET status='inconclusive',finished_at=CURRENT_TIMESTAMP,
+         detail='Application restarted before a durable Cargo verdict; no command is replayed.'
+         WHERE status='running'",
+        [],
+    ).map_err(|e| e.to_string())?;
     tx.commit().map_err(|e| e.to_string())?;
-    Ok(interrupted + restored + unsafe_state)
+    Ok(interrupted + restored + unsafe_state + cargo_interrupted)
 }
 
 #[cfg(test)]
