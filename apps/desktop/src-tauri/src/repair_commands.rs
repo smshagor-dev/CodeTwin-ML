@@ -396,6 +396,14 @@ pub(crate) async fn rollback_repair_application(
                 .map_err(|error| error.to_string())?
         };
         if run.status == "rolled_back" {
+            database.connection().execute(
+                "UPDATE repair_qa_validations
+                 SET rollback_status='rolled_back',
+                     detail=detail || ' Operator restored verified backups.'
+                 WHERE application_id=?1 AND outcome IN ('failed','inconclusive')
+                   AND rollback_status!='rolled_back'",
+                [&run.id],
+            ).map_err(|e| e.to_string())?;
             if let Some(attempt) = security_fix.as_ref() {
                 finalize_security_fix_rollback(&database, &attempt.id, &run.repair_id, &run)?;
             } else {

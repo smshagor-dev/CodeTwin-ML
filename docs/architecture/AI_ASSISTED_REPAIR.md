@@ -19,3 +19,7 @@ After application, create and approve a strict QA test plan against the patched 
 Remaining: dedicated sandbox build/lint commands (the existing sandbox accepts only supported test runners), broader source context, process-interruption recovery and end-to-end compile/runtime validation. QA passing is not full semantic/security assurance. The validation receipt can remain running or rollback pending if the process is interrupted; manual review is required. No claim of tested production readiness.
 
 AI-generated drafts cannot use the legacy generic approval command. Final repair verification requires a persisted passing sandbox verdict for the applied patch, and the desktop command rechecks the full approved project manifest. A retry refuses changed proposal records after rollback.
+
+## Restart and attempt integrity
+
+Schema 90 seals AI-generated replacement records and prevents another application or approval of a consumed attempt, including after rollback. Startup reconciles interrupted repair QA receipts to inconclusive and associated running QA records to infrastructure error. Already completed rollback is reconciled from application history. Pending or uncertain rollback is displayed for operator review, not replayed automatically on startup. Explicit manual rollback records the restored state using the existing hash-checking engine. This does not constitute filesystem crash-atomic rollback for every possible interruption point.

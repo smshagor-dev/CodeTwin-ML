@@ -122,7 +122,10 @@ impl<'a> RepairApplicationService<'a> {
         let backup_dir_name = safe_token(&run_id);
         let backup_dir = backup_root.join(&backup_dir_name);
         fs::create_dir(&backup_dir)?;
-        self.insert_run(&run_id, &plan, changes.len(), &backup_dir_name)?;
+        if let Err(error) = self.insert_run(&run_id, &plan, changes.len(), &backup_dir_name) {
+            let _ = fs::remove_dir(&backup_dir);
+            return Err(error);
+        }
 
         let prepared = match self.prepare_apply(&root, &run_id, &changes, &backup_dir) {
             Ok(prepared) => prepared,

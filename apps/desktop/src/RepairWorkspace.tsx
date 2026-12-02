@@ -182,7 +182,7 @@ export function RepairWorkspace() {
   const [qaEvidence, setQaEvidence] = useState<RepairQaValidation[]>([]);
   const [qaConsent, setQaConsent] = useState(false);
   const [rollbackConsent, setRollbackConsent] = useState(false);
-  useEffect(() => { setQaPlans([]); setQaPlanId(""); setQaConsent(false); setRollbackConsent(false); setQaEvidence([]); }, [selectedPlan?.id]);
+  useEffect(() => { setQaPlans([]); setQaPlanId(""); setQaConsent(false); setRollbackConsent(false); }, [selectedPlan?.id]);
 
   useEffect(() => {
     setAiFiles([]);
@@ -370,6 +370,10 @@ export function RepairWorkspace() {
   }
 
   async function selectPlan(plan: RepairPlanRecord) {
+    setBusy(true);
+    setChanges([]);
+    setApplicationHistory([]);
+    setQaEvidence([]);
     setSelectedPlan(plan);
     setSource(null);
     setProposedContent("");
@@ -380,6 +384,8 @@ export function RepairWorkspace() {
       await loadPlanDetails(plan.id);
     } catch (value) {
       setError(String(value));
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -625,8 +631,9 @@ export function RepairWorkspace() {
   const patchPreview = source && proposedContent !== source.content
     ? buildPatchPreview(source.content, proposedContent)
     : "";
-  const editable = selectedPlan?.status === "draft";
   const aiPlan = selectedPlan?.title.startsWith("AI-assisted repair (attempt") ?? false;
+  const usedAiAttempt = aiPlan && applicationHistory.some(run => run.repair_id === selectedPlan?.id);
+  const editable = selectedPlan?.status === "draft" && !usedAiAttempt;
   const qaPassed = qaEvidence.some(e => e.outcome === "passed" && applicationHistory.some(run => run.id === e.application_id && run.status === "applied"));
   const verifiable = aiPlan ? selectedPlan?.status === "applied" && qaPassed
     : selectedPlan?.status === "approved" || selectedPlan?.status === "applied";
@@ -742,6 +749,7 @@ export function RepairWorkspace() {
                 {selectedPlan ? (
                   <>
                     <p>{selectedPlan.rationale}</p>
+                    {usedAiAttempt && <p>Applied AI attempts are sealed. Generate a new correction after a failed test and successful rollback; do not reapply the previous attempt.</p>}
                     {selectedPlan.finding_id && <p className="mono">Finding {selectedPlan.finding_id}</p>}
                     <div className="repair-actions">
                       {editable && changes.length > 0 && <label><input type="checkbox" checked={reviewed} disabled={busy || !allChangesReviewed} onChange={e => setReviewed(e.target.checked)} /> I reviewed every full proposed replacement below and approve these exact bytes.</label>}
@@ -758,7 +766,7 @@ export function RepairWorkspace() {
                 ) : <p className="empty">No plan selected.</p>}
               </section>
 
-              {selectedPlan && editable && (
+              {selectedPlan && editable && !aiPlan && (
                 <section className="panel compact">
                   <h2>Full-file replacement</h2>
                   <p>Loading source is read-only and requires the current bytes to match the persisted index hash.</p>
@@ -831,7 +839,7 @@ export function RepairWorkspace() {
                       <span>{run.changes_applied} / {run.changes_total} applied{run.rollback_performed ? " · rollback performed" : ""}</span>
                       <small>{run.created_at}{run.completed_at ? ` → ${run.completed_at}` : ""}</small>
                       {run.error_message && <small>{run.error_message}</small>}
-                      {run.status === "applied" && <button className="secondary" onClick={() => void rollbackApplication(run.id)} disabled={busy}>Rollback verified backup</button>}
+                      {run.status === "applied" && <button className="secondary" onClick={() => { if (window.confirm("Restore the exact verified original files? Changed files will not be overwritten.")) void rollbackApplication(run.id); }} disabled={busy}>Rollback verified backup</button>}
                       {run.status === "applied" && !qaEvidence.some(e => e.application_id === run.id) && (
                         <section>
                           <p>Create and approve a fresh sandbox test plan in Testing/QA after applying the repair.</p>
@@ -852,6 +860,7 @@ export function RepairWorkspace() {
                       {qaEvidence.filter(e => e.application_id === run.id).map(e => <section key={e.application_id}>
                         <strong>Sandbox outcome: {e.outcome}</strong>
                         <p>{e.detail}</p><small>QA run: {e.qa_run_id ?? "none"} · Rollback: {e.rollback_status}</small>
+                        {e.outcome === "inconclusive" && <p role="status">No trusted pass. If rollback is pending, use the explicit rollback action above; never verify an interrupted test.</p>}
                         <small className="mono">Manifest: {e.manifest_sha256}</small>
                         {e.outcome === "failed" && e.rollback_status === "rolled_back" && run.status === "rolled_back" && selectedPlan?.title.startsWith("AI-assisted repair") &&
                           <button disabled={busy} onClick={() => void retryRepair(run.id)}>Generate corrected draft (re-index after rollback first)</button>}

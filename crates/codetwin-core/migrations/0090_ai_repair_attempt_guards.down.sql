@@ -1,0 +1,4 @@
+DROP TRIGGER ai_repair_no_late_change_update;
+DROP TRIGGER ai_repair_no_late_change_insert;
+DROP TRIGGER ai_repair_no_reapproval;
+DROP TRIGGER ai_repair_one_application;

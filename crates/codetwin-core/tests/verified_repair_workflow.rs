@@ -170,3 +170,76 @@ fn linked_finding_must_be_resolved_before_plan_is_verified() {
     let second = service.verify_plan(&plan.id).expect("verified run");
     assert_eq!(second.status, "verified");
 }
+
+
+#[test]
+fn ai_attempt_is_sealed_and_cannot_be_reapplied_after_rollback() {
+    let db = Database::open_in_memory().expect("db");
+    let (project_id, file_id) = seed_project(&db);
+    let service = VerifiedRepairService::new(&db);
+    let plan = service
+        .create_plan(&project_id, None, "AI repair", "Unverified hypothesis")
+        .expect("plan");
+    service.add_file_replacement(&plan.id, &file_id, "new").expect("change");
+    db.connection().execute(
+        "INSERT INTO ai_repair_lineage(repair_id,root_repair_id,attempt,objective,file_ids_json)
+         VALUES(?1,?1,1,'repair','[]')",
+        [&plan.id],
+    ).unwrap();
+    assert!(service.add_file_replacement(&plan.id, &file_id, "bad").is_err());
+    service.approve_plan(&plan.id).expect("first approval");
+    db.connection().execute(
+        "INSERT INTO repair_application_runs(id,repair_id,project_id,status,backup_dir_name)
+         VALUES('first',?1,?2,'rolled_back','first')",
+        rusqlite::params![plan.id, project_id],
+    ).unwrap();
+    db.connection().execute(
+        "UPDATE repair_plans SET status='draft' WHERE id=?1", [&plan.id],
+    ).unwrap();
+    assert!(service.approve_plan(&plan.id).is_err());
+    assert!(db.connection().execute(
+        "INSERT INTO repair_application_runs(id,repair_id,project_id,status,backup_dir_name)
+         VALUES('second',?1,?2,'running','second')",
+        rusqlite::params![plan.id, project_id],
+    ).is_err());
+}
+
+#[test]
+fn interrupted_ai_validation_is_inconclusive_and_recovery_is_idempotent() {
+    let db = Database::open_in_memory().expect("db");
+    let (project_id, _) = seed_project(&db);
+    let plan = VerifiedRepairService::new(&db)
+        .create_plan(&project_id, None, "Repair", "Interrupted QA")
+        .expect("plan");
+    db.connection().execute(
+        "INSERT INTO repair_application_runs(id,repair_id,project_id,status,backup_dir_name)
+         VALUES('application',?1,?2,'applied','backup')",
+        rusqlite::params![plan.id, project_id],
+    ).unwrap();
+    db.connection().execute(
+        "INSERT INTO qa_execution_plans(id,project_id,runner_kind,status,request_json,toolchain_json,
+         policy_json,capabilities_json,command_json,provenance_json)
+         VALUES('qa',?1,'pytest','planned','{}','{}','{}','{}','{}','{}')",
+        [&project_id],
+    ).unwrap();
+    db.connection().execute(
+        "INSERT INTO repair_qa_validations(application_id,qa_plan_id,manifest_sha256,outcome,rollback_authorized,rollback_status)
+         VALUES('application','qa',printf('%064d',0),'running',1,'pending')",
+        [],
+    ).unwrap();
+    let report = codetwin_core::startup_recovery::recover_all(&db, 1).unwrap();
+    assert_eq!(report.repair_qa_validations, 1);
+    let result: (String, String) = db.connection().query_row(
+        "SELECT outcome,rollback_status FROM repair_qa_validations WHERE application_id='application'",
+        [], |row| Ok((row.get(0)?, row.get(1)?)),
+    ).unwrap();
+    assert_eq!(result, ("inconclusive".into(), "pending".into()));
+    assert_eq!(codetwin_core::startup_recovery::recover_all(&db, 2).unwrap().repair_qa_validations, 0);
+    db.connection().execute("UPDATE repair_application_runs SET status='rolled_back' WHERE id='application'", []).unwrap();
+    assert_eq!(codetwin_core::startup_recovery::recover_all(&db, 3).unwrap().repair_qa_validations, 1);
+    let rollback: String = db.connection().query_row(
+        "SELECT rollback_status FROM repair_qa_validations WHERE application_id='application'",
+        [], |row| row.get(0),
+    ).unwrap();
+    assert_eq!(rollback, "rolled_back");
+}
