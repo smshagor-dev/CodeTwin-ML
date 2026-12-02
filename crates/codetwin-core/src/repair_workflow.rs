@@ -242,6 +242,32 @@ impl<'a> VerifiedRepairService<'a> {
         if !matches!(plan.status.as_str(), "approved" | "applied") {
             return Err(RepairWorkflowError::PlanNotApproved(plan.status));
         }
+        let ai_repair: bool = self.database.connection().query_row(
+            "SELECT EXISTS(SELECT 1 FROM ai_repair_lineage WHERE repair_id=?1)",
+            [repair_id],
+            |row| row.get(0),
+        )?;
+        if ai_repair {
+            let passed: bool = self.database.connection().query_row(
+                "SELECT EXISTS(
+                    SELECT 1 FROM repair_application_runs a
+                    JOIN repair_qa_validations v ON v.application_id=a.id
+                    JOIN qa_execution_runs q ON q.id=v.qa_run_id
+                    WHERE a.repair_id=?1 AND a.status='applied' AND v.outcome='passed'
+                      AND q.plan_id=v.qa_plan_id AND q.project_id=a.project_id
+                      AND q.status='completed' AND q.parser_completed=1
+                      AND q.tests_passed=1 AND q.exit_code=0
+                      AND q.project_manifest_sha256=v.manifest_sha256
+                )",
+                [repair_id],
+                |row| row.get(0),
+            )?;
+            if plan.status != "applied" || !passed {
+                return Err(RepairWorkflowError::InvalidInput(
+                    "AI repair requires a passing, application-bound sandbox test verdict before verification".into(),
+                ));
+            }
+        }
         let changes = self.list_changes(repair_id, MAX_CHANGES_QUERY)?;
         if changes.is_empty() {
             return Err(RepairWorkflowError::NoChanges);

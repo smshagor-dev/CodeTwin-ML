@@ -279,6 +279,35 @@ fn check_repair_manifest(
     Ok(())
 }
 
+/// Prevent a prior passing QA receipt from verifying a changed live project.
+pub(crate) fn check_ai_repair_current_manifest(db: &Database, repair_id: &str) -> Result<(), String> {
+    let ai_repair: bool = db.connection().query_row(
+        "SELECT EXISTS(SELECT 1 FROM ai_repair_lineage WHERE repair_id=?1)",
+        [repair_id], |row| row.get(0),
+    ).map_err(|e| e.to_string())?;
+    if !ai_repair {
+        return Ok(());
+    }
+    let (application_id, qa_plan_id, manifest, root): (String, String, String, String) =
+        db.connection().query_row(
+            "SELECT a.id,v.qa_plan_id,v.manifest_sha256,p.root_path
+             FROM repair_application_runs a
+             JOIN repair_qa_validations v ON v.application_id=a.id
+             JOIN projects p ON p.id=a.project_id
+             WHERE a.repair_id=?1 AND a.status='applied' AND v.outcome='passed'
+             ORDER BY a.created_at DESC LIMIT 1",
+            [repair_id], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?)),
+        ).map_err(|_| "AI repair verification requires a passing sandbox result for the applied patch.".to_string())?;
+    let plan = QaExecutionService::new(db).get_plan(&qa_plan_id)
+        .map_err(|e| e.to_string())?.ok_or("Approved QA plan missing.")?;
+    let items = codetwin_core::RepairApplicationService::new(db)
+        .application_items(&application_id, 501).map_err(|e| e.to_string())?;
+    if items.is_empty() || items.iter().any(|item| item.state != "applied") {
+        return Err("Applied patch evidence is incomplete.".into());
+    }
+    check_repair_manifest(Path::new(&root), &plan, &items, &manifest)
+}
+
 #[tauri::command]
 pub(crate) async fn validate_applied_repair(
     application_id: String,

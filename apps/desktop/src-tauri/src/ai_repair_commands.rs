@@ -214,8 +214,19 @@ pub(crate) async fn retry_failed_ai_repair(
             return Err("Failure evidence is not a trusted test failure.".into());
         }
         let prior = VerifiedRepairService::new(&db).list_changes(&repair_id, MAX_FILES + 1).map_err(|e| e.to_string())?;
-        if prior.len() > MAX_FILES {
-            return Err("Previous repair exceeded the original AI scope.".into());
+        let applied = codetwin_core::RepairApplicationService::new(&db)
+            .application_items(&application_id, MAX_FILES + 1).map_err(|e| e.to_string())?;
+        if prior.is_empty() || prior.len() > MAX_FILES || prior.len() != applied.len()
+            || prior.iter().any(|change| {
+                !change.file_id.as_ref().is_some_and(|id| file_ids.contains(id))
+                    || !applied.iter().any(|item| {
+                        item.state == "rolled_back" && item.change_id == change.id
+                            && item.base_content_hash == change.base_content_hash
+                            && item.proposed_content_hash == change.proposed_content_hash
+                    })
+            })
+        {
+            return Err("Previous proposal differs from the exact failed application or original AI scope.".into());
         }
         let summary = prior.iter().map(|change| format!("{}: {}", change.relative_path, bounded_text(&change.proposed_content, 400))).collect::<Vec<_>>().join("\n");
         let feedback = format!("Attempt {attempt} failed approved sandbox tests. Prior replacement excerpts (may be truncated): {}\nSTDERR: {}\nSTDOUT: {}",

@@ -163,6 +163,13 @@ pub(crate) fn approve_repair_plan(
 ) -> Result<RepairPlanRecord, String> {
     with_database(&state, |database| {
         reject_generic_security_fix_plan_mutation(database, &repair_id, "approved")?;
+        let ai_repair: bool = database.connection().query_row(
+            "SELECT EXISTS(SELECT 1 FROM ai_repair_lineage WHERE repair_id=?1)",
+            [&repair_id], |row| row.get(0),
+        ).map_err(|e| e.to_string())?;
+        if ai_repair {
+            return Err("AI repairs require exact reviewed replacement approval.".into());
+        }
         VerifiedRepairService::new(database)
             .approve_plan(&repair_id)
             .map_err(|error| error.to_string())
@@ -224,6 +231,7 @@ pub(crate) fn verify_repair_plan(
 ) -> Result<RepairVerificationRunRecord, String> {
     with_database(&state, |database| {
         reject_generic_security_fix_plan_mutation(database, &repair_id, "verified")?;
+        crate::qa_commands::check_ai_repair_current_manifest(database, &repair_id)?;
         VerifiedRepairService::new(database)
             .verify_plan(&repair_id)
             .map_err(|error| error.to_string())

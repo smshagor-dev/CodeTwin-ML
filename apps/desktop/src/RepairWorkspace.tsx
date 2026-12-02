@@ -437,7 +437,8 @@ export function RepairWorkspace() {
     setBusy(true); setError(null); setNotice(null); setQaConsent(false);
     try {
       const receipt = await invoke<RepairQaValidation>("validate_applied_repair", { applicationId, qaPlanId, consent: true, rollbackOnNonpass: rollbackConsent });
-      setNotice(receipt.detail);
+      if (receipt.outcome === "passed") setNotice(receipt.detail);
+      else setError(receipt.detail);
       await loadPlanDetails(selectedPlan.id);
       if (projectId) await loadProjectData(projectId, "all");
     } catch (value) { setError(String(value)); } finally { setBusy(false); setRollbackConsent(false); }
@@ -625,7 +626,10 @@ export function RepairWorkspace() {
     ? buildPatchPreview(source.content, proposedContent)
     : "";
   const editable = selectedPlan?.status === "draft";
-  const verifiable = selectedPlan?.status === "approved" || selectedPlan?.status === "applied";
+  const aiPlan = selectedPlan?.title.startsWith("AI-assisted repair (attempt") ?? false;
+  const qaPassed = qaEvidence.some(e => e.outcome === "passed" && applicationHistory.some(run => run.id === e.application_id && run.status === "applied"));
+  const verifiable = aiPlan ? selectedPlan?.status === "applied" && qaPassed
+    : selectedPlan?.status === "approved" || selectedPlan?.status === "applied";
 
   return (
     <main className="standalone-workspace repair-workspace">
@@ -745,7 +749,8 @@ export function RepairWorkspace() {
                       {selectedPlan.status === "approved" && <button onClick={() => { if (window.confirm("Apply the approved file replacements to this project? Verified backups will be created.")) void applyPlan(); }} disabled={busy}>Apply approved repair</button>}
                       <button className="secondary" onClick={() => void rejectPlan()} disabled={busy || !["draft", "approved", "applied"].includes(selectedPlan.status)}>Reject</button>
                       <button onClick={() => void verifyPlan(true)} disabled={busy || !verifiable}>Re-index, scan & verify</button>
-                      <button className="secondary" onClick={() => void verifyPlan()} disabled={busy || !verifiable}>Verify existing indexed state</button>
+                      {!aiPlan && <button className="secondary" onClick={() => void verifyPlan()} disabled={busy || !verifiable}>Verify existing indexed state</button>}
+                      {aiPlan && !qaPassed && <p>AI repairs require a passing sandbox result before verification.</p>}
                     </div>
                     {selectedPlan.status === "approved" && <p className="warning banner">Apply performs a base-hash recheck, writes verified backups, and swaps only the approved full-file replacements. Re-index after application before verification.</p>}
                     {selectedPlan.status === "applied" && <p className="warning banner">Repository bytes were applied by CodeTwin. Re-index before verification; use the application history below to roll back to verified backups if needed.</p>}
