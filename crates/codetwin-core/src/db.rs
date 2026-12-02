@@ -166,10 +166,11 @@ const DOWN_MIGRATIONS: &[(i64, &str)] = &[
     (86, include_str!("../migrations/0086_project_excluded_dirs.down.sql")),
     (87, include_str!("../migrations/0087_malware_analyses.down.sql")),
     (88, include_str!("../migrations/0088_scan_authorizations.down.sql")),
+    (89, include_str!("../migrations/0089_ai_repair_validation.down.sql")),
 ];
 
 /// Highest schema version this build applies.
-pub const LATEST_SCHEMA_VERSION: i64 = 88;
+pub const LATEST_SCHEMA_VERSION: i64 = 89;
 /// Pre-migration backups retained next to the database file.
 const MIGRATION_BACKUPS_KEPT: usize = 3;
 
@@ -523,6 +524,7 @@ impl Database {
         self.apply_migration(86, include_str!("../migrations/0086_project_excluded_dirs.sql"))?;
         self.apply_migration(87, include_str!("../migrations/0087_malware_analyses.sql"))?;
         self.apply_migration(88, include_str!("../migrations/0088_scan_authorizations.sql"))?;
+        self.apply_migration(89, include_str!("../migrations/0089_ai_repair_validation.sql"))?;
         Ok(())
     }
 

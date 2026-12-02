@@ -132,6 +132,17 @@ function buildPatchPreview(before: string, after: string, maxOutputLines = 320):
   return output.join("\n");
 }
 
+type RepairQaValidation = {
+  application_id: string; qa_plan_id: string; qa_run_id: string | null;
+  manifest_sha256: string; outcome: string; rollback_status: string; detail: string;
+  created_at: string; finished_at: string | null;
+};
+type RepairQaPlan = {
+  id: string; status: string; superseded_at: string | null; blocking_reasons: string[];
+  command: { program: string; args: string[]; uses_shell: boolean };
+  approved_project_manifest: { sha256: string } | null;
+};
+
 export function RepairWorkspace() {
   const { projects, activeProjectId } = useWorkspace();
   const linkedProject = projects.find((item) => item.id === activeProjectId);
@@ -166,6 +177,12 @@ export function RepairWorkspace() {
   const [aiConsent, setAiConsent] = useState(false);
   const [reviewed, setReviewed] = useState(false);
   const [reviewSources, setReviewSources] = useState<Record<string, RepairSourceSnapshot>>({});
+  const [qaPlans, setQaPlans] = useState<RepairQaPlan[]>([]);
+  const [qaPlanId, setQaPlanId] = useState("");
+  const [qaEvidence, setQaEvidence] = useState<RepairQaValidation[]>([]);
+  const [qaConsent, setQaConsent] = useState(false);
+  const [rollbackConsent, setRollbackConsent] = useState(false);
+  useEffect(() => { setQaPlans([]); setQaPlanId(""); setQaConsent(false); setRollbackConsent(false); setQaEvidence([]); }, [selectedPlan?.id]);
 
   useEffect(() => {
     setAiFiles([]);
@@ -235,14 +252,16 @@ export function RepairWorkspace() {
   }
 
   async function loadPlanDetails(repairId: string) {
-    const [nextChanges, nextHistory, nextApplications] = await Promise.all([
+    const [nextChanges, nextHistory, nextApplications, nextQaEvidence] = await Promise.all([
       invoke<RepairChangeRecord[]>("list_repair_changes", { repairId, limit: 500 }),
       invoke<RepairVerificationRunRecord[]>("repair_verification_history", { repairId, limit: 100 }),
       invoke<RepairApplicationRunRecord[]>("repair_application_history", { repairId, limit: 100 }),
+      invoke<RepairQaValidation[]>("list_repair_qa_validations", { repairId }),
     ]);
     setChanges(nextChanges);
     setVerificationHistory(nextHistory);
     setApplicationHistory(nextApplications);
+    setQaEvidence(nextQaEvidence);
     if (selectedVerification) {
       const refreshed = nextHistory.find((run) => run.id === selectedVerification.id);
       if (!refreshed) {
@@ -402,6 +421,39 @@ export function RepairWorkspace() {
     } finally {
       setBusy(false);
     }
+  }
+
+  async function loadApprovedQa() {
+    if (!selectedPlan) return;
+    setBusy(true); setError(null); setQaConsent(false); setRollbackConsent(false); setQaPlanId("");
+    try {
+      const plans = await invoke<RepairQaPlan[]>("list_qa_execution_plans", { projectId: selectedPlan.project_id, limit: 100 });
+      setQaPlans(plans.filter(p => p.status === "approved" && !p.superseded_at && !p.command.uses_shell && p.approved_project_manifest && !p.blocking_reasons.length));
+    } catch (value) { setError(String(value)); } finally { setBusy(false); }
+  }
+
+  async function validateRepair(applicationId: string) {
+    if (!selectedPlan || !qaConsent || !qaPlanId) return;
+    setBusy(true); setError(null); setNotice(null); setQaConsent(false);
+    try {
+      const receipt = await invoke<RepairQaValidation>("validate_applied_repair", { applicationId, qaPlanId, consent: true, rollbackOnNonpass: rollbackConsent });
+      setNotice(receipt.detail);
+      await loadPlanDetails(selectedPlan.id);
+      if (projectId) await loadProjectData(projectId, "all");
+    } catch (value) { setError(String(value)); } finally { setBusy(false); setRollbackConsent(false); }
+  }
+
+  async function retryRepair(applicationId: string) {
+    if (!selectedPlan || !projectId) return;
+    if (!window.confirm("Allow the local model to read the original selected files and bounded sandbox failure evidence to propose another draft? The next patch still requires separate approval.")) return;
+    setBusy(true); setError(null); setNotice(null);
+    try {
+      const plan = await invoke<RepairPlanRecord>("retry_failed_ai_repair", { applicationId, consent: true });
+      setPlanFilter("all");
+      await loadProjectData(projectId, "all");
+      await selectPlan(plan);
+      setNotice("Corrected draft generated. Review and approve it separately before applying.");
+    } catch (value) { setError(String(value)); } finally { setBusy(false); }
   }
 
   async function reviewReplacement(change: RepairChangeRecord) {
@@ -775,6 +827,30 @@ export function RepairWorkspace() {
                       <small>{run.created_at}{run.completed_at ? ` → ${run.completed_at}` : ""}</small>
                       {run.error_message && <small>{run.error_message}</small>}
                       {run.status === "applied" && <button className="secondary" onClick={() => void rollbackApplication(run.id)} disabled={busy}>Rollback verified backup</button>}
+                      {run.status === "applied" && !qaEvidence.some(e => e.application_id === run.id) && (
+                        <section>
+                          <p>Create and approve a fresh sandbox test plan in Testing/QA after applying the repair.</p>
+                          <button className="secondary" disabled={busy} onClick={() => void loadApprovedQa()}>Load approved QA plans</button>
+                          <label>QA plan<select value={qaPlanId} disabled={busy} onChange={e => { setQaPlanId(e.target.value); setQaConsent(false); setRollbackConsent(false); }}>
+                            <option value="">Select approved plan</option>
+                            {qaPlans.map(p => <option key={p.id} value={p.id}>{p.command.program} · {p.id}</option>)}
+                          </select></label>
+                          {qaPlans.filter(p => p.id === qaPlanId).map(p => <div key={p.id}>
+                            <pre>{JSON.stringify([p.command.program, ...p.command.args])}</pre>
+                            <small>Approved manifest: {p.approved_project_manifest?.sha256}</small>
+                          </div>)}
+                          <label><input type="checkbox" checked={qaConsent} disabled={busy || !qaPlanId} onChange={e => setQaConsent(e.target.checked)} /> Permit execution of this approved sandbox test plan.</label>
+                          <label><input type="checkbox" checked={rollbackConsent} disabled={busy || !qaPlanId} onChange={e => setRollbackConsent(e.target.checked)} /> Restore verified backups automatically if no passing verdict is obtained.</label>
+                          <button disabled={busy || !qaConsent || !qaPlanId} onClick={() => void validateRepair(run.id)}>Validate applied repair</button>
+                        </section>
+                      )}
+                      {qaEvidence.filter(e => e.application_id === run.id).map(e => <section key={e.application_id}>
+                        <strong>Sandbox outcome: {e.outcome}</strong>
+                        <p>{e.detail}</p><small>QA run: {e.qa_run_id ?? "none"} · Rollback: {e.rollback_status}</small>
+                        <small className="mono">Manifest: {e.manifest_sha256}</small>
+                        {e.outcome === "failed" && e.rollback_status === "rolled_back" && run.status === "rolled_back" && selectedPlan?.title.startsWith("AI-assisted repair") &&
+                          <button disabled={busy} onClick={() => void retryRepair(run.id)}>Generate corrected draft (re-index after rollback first)</button>}
+                      </section>)}
                     </article>
                   ))}
                   {!applicationHistory.length && <p className="empty">No application runs yet.</p>}

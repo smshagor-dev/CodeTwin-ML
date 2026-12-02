@@ -123,8 +123,9 @@ use qa_commands::{
     approve_qa_execution_plan, cancel_qa_execution, create_qa_execution_plan, list_qa_artifacts,
     list_qa_execution_plans, list_qa_execution_runs, list_qa_frameworks, qa_discovery_history,
     qa_execution_availability, qa_toolchain_sha256, run_qa_discovery, run_qa_execution_plan,
+    list_repair_qa_validations, validate_applied_repair,
 };
-use ai_repair_commands::generate_ai_repair_draft;
+use ai_repair_commands::{generate_ai_repair_draft, retry_failed_ai_repair};
 use repair_commands::{
     add_repair_file_replacement, apply_repair_plan, approve_repair_plan, create_repair_plan,
     list_repair_application_items, list_repair_candidate_findings, list_repair_changes,
@@ -2078,6 +2079,8 @@ fn main() {
             list_qa_execution_plans,
             list_qa_execution_runs,
             run_qa_execution_plan,
+            list_repair_qa_validations,
+            validate_applied_repair,
             cancel_qa_execution,
             ml_sidecar_identity,
             ml_sidecar_health,
@@ -2091,6 +2094,7 @@ fn main() {
             list_ml_finding_links,
             create_repair_plan,
             generate_ai_repair_draft,
+            retry_failed_ai_repair,
             approve_reviewed_repair_plan,
             add_repair_file_replacement,
             approve_repair_plan,
