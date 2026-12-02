@@ -258,6 +258,14 @@ impl<'a> VerifiedRepairService<'a> {
                       AND q.status='completed' AND q.parser_completed=1
                       AND q.tests_passed=1 AND q.exit_code=0
                       AND q.project_manifest_sha256=v.manifest_sha256
+                      AND (
+                        (NOT EXISTS (SELECT 1 FROM files f WHERE f.project_id=a.project_id
+                                      AND f.is_active=1 AND f.relative_path='Cargo.toml')
+                         AND NOT EXISTS (SELECT 1 FROM repair_cargo_validations c WHERE c.application_id=a.id))
+                        OR 2=(SELECT COUNT(*) FROM repair_cargo_validations c
+                              WHERE c.application_id=a.id AND c.status='passed'
+                                AND c.manifest_sha256=v.manifest_sha256)
+                      )
                 )",
                 [repair_id],
                 |row| row.get(0),

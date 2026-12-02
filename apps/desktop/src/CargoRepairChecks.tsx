@@ -1,0 +1,139 @@
+import { useEffect, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
+
+type Action = "build" | "lint";
+type CargoReceipt = {
+  application_id: string;
+  action: Action;
+  status: "planned" | "running" | "passed" | "failed" | "inconclusive";
+  manifest_sha256: string;
+  detail: string;
+  plan: {
+    sandbox: {
+      command: { program: string; args: string[]; uses_shell: boolean };
+      toolchain: { version: string; sha256: string; declared_external_read_roots: { kind: string; path: string }[] };
+      approved_external_read_surface: { sha256: string } | null;
+    };
+  };
+  result: { exit_code: number | null; duration_ms: number; command_passed: boolean | null;
+    stdout: { text: string; truncated: boolean }; stderr: { text: string; truncated: boolean } } | null;
+};
+
+type Props = {
+  applicationId: string; repairId: string; applied: boolean;
+  rolledBack: boolean; aiPlan: boolean; busy: boolean; onRetry: () => void;
+};
+
+export function CargoRepairChecks({ applicationId, repairId, applied, rolledBack, aiPlan, busy, onRetry }: Props) {
+  const [receipts, setReceipts] = useState<CargoReceipt[]>([]);
+  const [executable, setExecutable] = useState("");
+  const [version, setVersion] = useState("");
+  const [roots, setRoots] = useState("");
+  const [trusted, setTrusted] = useState(false);
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState("");
+  const [review, setReview] = useState<Action | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    invoke<CargoReceipt[]>("list_repair_cargo_validations", { repairId })
+      .then(rows => { if (!cancelled) setReceipts(rows.filter(row => row.application_id === applicationId)); })
+      .catch(value => { if (!cancelled) setError(String(value)); });
+    return () => { cancelled = true; };
+  }, [repairId, applicationId]);
+
+  function update(receipt: CargoReceipt) {
+    setReceipts(previous => [...previous.filter(row => row.action !== receipt.action), receipt]);
+    setReview(null);
+  }
+
+  async function prepare(action: Action) {
+    if (!applied || !trusted || !executable.trim() || !version.trim()) return;
+    const external = [...new Set(roots.split("\n").map(root => root.trim()).filter(Boolean))];
+    if (!external.length) { setError("Declare the trusted Cargo runtime/toolchain roots."); return; }
+    setPending(true);
+    setError("");
+    setTrusted(false);
+    try {
+      update(await invoke<CargoReceipt>("prepare_repair_cargo_validation", {
+        applicationId, action, consent: true,
+        toolchain: {
+          runner: "rust_cargo_test", executable_path: executable.trim(), version: version.trim(),
+          sha256: null, trusted_by_user: true,
+          declared_external_read_roots: external.map((path, i) => ({ kind: i === 0 ? "runtime_root" : "toolchain_support", path })),
+        },
+      }));
+    } catch (value) { setError(String(value)); }
+    finally { setPending(false); }
+  }
+
+  async function execute(receipt: CargoReceipt) {
+    if (!applied || review !== receipt.action || receipt.status !== "planned") return;
+    setPending(true);
+    setError("");
+    setReview(null);
+    try {
+      update(await invoke<CargoReceipt>("run_repair_cargo_validation", {
+        applicationId, action: receipt.action, reviewedManifest: receipt.manifest_sha256, consent: true,
+      }));
+    } catch (value) {
+      setError(String(value));
+      try {
+        const rows = await invoke<CargoReceipt[]>("list_repair_cargo_validations", { repairId });
+        setReceipts(rows.filter(row => row.application_id === applicationId));
+      } catch { /* Preserve the original actionable error. */ }
+    } finally { setPending(false); }
+  }
+
+  const disabled = pending || busy;
+  if (!applied && !receipts.length) return null;
+  return (
+    <details className="ws-tool-disclosure" open={applied}>
+      <summary>Rust/Cargo sandbox build &amp; lint</summary>
+      <p>For projects with a root Cargo.toml and Cargo.lock. Both checks must pass before testing the same patched manifest. No shell, network or host fallback.</p>
+      {error && <p role="alert" className="error banner">{error}</p>}
+      {applied && receipts.length < 2 && (
+        <div>
+          <label>Absolute Cargo executable path<input value={executable} disabled={disabled} onChange={e => { setExecutable(e.target.value); setTrusted(false); }} /></label>
+          <label>Toolchain version<input value={version} disabled={disabled} onChange={e => { setVersion(e.target.value); setTrusted(false); }} /></label>
+          <label>Explicit trusted runtime/support roots, one absolute directory per line
+            <textarea rows={3} value={roots} disabled={disabled} onChange={e => { setRoots(e.target.value); setTrusted(false); }} />
+          </label>
+          <label><input type="checkbox" checked={trusted} disabled={disabled} onChange={e => setTrusted(e.target.checked)} /> Trust these runtime files and permit a read-only sandbox plan to be prepared.</label>
+          {(["build", "lint"] as const).filter(action => !receipts.some(r => r.action === action)).map(action => (
+            <button key={action} disabled={disabled || !trusted || !executable.trim() || !version.trim() || !roots.trim()}
+              onClick={() => void prepare(action)}>Prepare {action} plan</button>
+          ))}
+        </div>
+      )}
+      {receipts.map(receipt => (
+        <section key={receipt.action}>
+          <strong>{receipt.action}: {receipt.status}</strong>
+          <p>{receipt.detail}</p>
+          <pre style={{whiteSpace: "pre-wrap", overflowWrap: "anywhere"}}>{JSON.stringify([receipt.plan.sandbox.command.program, ...receipt.plan.sandbox.command.args])}</pre>
+          <small className="mono">Project SHA-256: {receipt.manifest_sha256}</small>
+          <small className="mono">Toolchain SHA-256: {receipt.plan.sandbox.toolchain.sha256}</small>
+          <small className="mono">Runtime surface SHA-256: {receipt.plan.sandbox.approved_external_read_surface?.sha256}</small>
+          <details><summary>Trusted runtime roots</summary><pre>{JSON.stringify(receipt.plan.sandbox.toolchain.declared_external_read_roots, null, 2)}</pre></details>
+          {applied && receipt.status === "planned" && (
+            <>
+              <label><input type="checkbox" checked={review === receipt.action} disabled={disabled}
+                onChange={e => setReview(e.target.checked ? receipt.action : null)} /> Approve this exact command and manifest for sandbox execution.</label>
+              <button disabled={disabled || review !== receipt.action} onClick={() => void execute(receipt)}>Run approved {receipt.action}</button>
+            </>
+          )}
+          {receipt.result && <details>
+            <summary>Bounded command evidence (exit {receipt.result.exit_code ?? "unknown"})</summary>
+            <p>Duration: {receipt.result.duration_ms} ms</p>
+            <pre style={{whiteSpace: "pre-wrap", overflowWrap: "anywhere"}}>{receipt.result.stdout.text}{receipt.result.stdout.truncated ? "\n[stdout truncated]" : ""}</pre>
+            <pre style={{whiteSpace: "pre-wrap", overflowWrap: "anywhere"}}>{receipt.result.stderr.text}{receipt.result.stderr.truncated ? "\n[stderr truncated]" : ""}</pre>
+          </details>}
+        </section>
+      ))}
+      {pending && <button className="secondary" onClick={() => void invoke("cancel_qa_execution").catch(value => setError(String(value)))}>Request sandbox cancellation</button>}
+      {receipts.some(row => row.status === "failed") && applied && <p>Review the diagnostics. Roll back using the verified backup action above before asking AI for another draft.</p>}
+      {rolledBack && aiPlan && receipts.some(row => row.status === "failed") &&
+        <button disabled={disabled} onClick={onRetry}>Generate correction from sandbox failure (re-index after rollback first)</button>}
+    </details>
+  );
+}

@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 
 import { useWorkspace } from "./workspace/WorkspaceContext";
+import { CargoRepairChecks } from "./CargoRepairChecks";
 
 type AnalysisStatus = "queued" | "running" | "completed" | "failed" | "cancelled" | "interrupted";
 type PlanFilter = "all" | "draft" | "approved" | "applied" | "verified" | "rejected" | "superseded";
@@ -452,7 +453,7 @@ export function RepairWorkspace() {
 
   async function retryRepair(applicationId: string) {
     if (!selectedPlan || !projectId) return;
-    if (!window.confirm("Allow the local model to read the original selected files and bounded sandbox failure evidence to propose another draft? The next patch still requires separate approval.")) return;
+    if (!window.confirm("Allow the local model to read the original selected files and bounded sandbox build, lint or test failure evidence to propose another draft? The next patch still requires separate approval.")) return;
     setBusy(true); setError(null); setNotice(null);
     try {
       const plan = await invoke<RepairPlanRecord>("retry_failed_ai_repair", { applicationId, consent: true });
@@ -840,6 +841,10 @@ export function RepairWorkspace() {
                       <small>{run.created_at}{run.completed_at ? ` → ${run.completed_at}` : ""}</small>
                       {run.error_message && <small>{run.error_message}</small>}
                       {run.status === "applied" && <button className="secondary" onClick={() => { if (window.confirm("Restore the exact verified original files? Changed files will not be overwritten.")) void rollbackApplication(run.id); }} disabled={busy}>Rollback verified backup</button>}
+                      <CargoRepairChecks key={run.id} applicationId={run.id} repairId={run.repair_id}
+                        applied={run.status === "applied" && selectedPlan?.status === "applied"}
+                        rolledBack={run.status === "rolled_back"} aiPlan={aiPlan} busy={busy}
+                        onRetry={() => void retryRepair(run.id)} />
                       {run.status === "applied" && !qaEvidence.some(e => e.application_id === run.id) && (
                         <section>
                           <p>Create and approve a fresh sandbox test plan in Testing/QA after applying the repair.</p>
