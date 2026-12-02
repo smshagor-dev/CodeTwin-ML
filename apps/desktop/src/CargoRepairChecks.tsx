@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 
-type Action = "build" | "lint";
+type Action = "build" | "lint" | "python_syntax" | "python_lint" | "go_build" | "go_vet";
+const LABELS: Record<Action, string> = { build: "Cargo build", lint: "Clippy lint", python_syntax: "Python syntax", python_lint: "Ruff lint", go_build: "Go build", go_vet: "Go vet" };
 type CargoReceipt = {
   application_id: string;
   action: Action;
@@ -22,12 +23,12 @@ type CargoReceipt = {
 };
 
 type Props = {
-  applicationId: string; repairId: string; applied: boolean;
+  applicationId: string; repairId: string; applied: boolean; changedPaths: string[];
   rolledBack: boolean; aiPlan: boolean; busy: boolean; onRetry: () => void;
   onBusyChange: (value: boolean) => void; onUpdated: () => Promise<void>;
 };
 
-export function CargoRepairChecks({ applicationId, repairId, applied, rolledBack, aiPlan, busy, onRetry, onBusyChange, onUpdated }: Props) {
+export function CargoRepairChecks({ applicationId, repairId, applied, changedPaths, rolledBack, aiPlan, busy, onRetry, onBusyChange, onUpdated }: Props) {
   const [receipts, setReceipts] = useState<CargoReceipt[]>([]);
   const [executable, setExecutable] = useState("");
   const [version, setVersion] = useState("");
@@ -63,7 +64,7 @@ export function CargoRepairChecks({ applicationId, repairId, applied, rolledBack
       update(await invoke<CargoReceipt>("prepare_repair_cargo_validation", {
         applicationId, action, consent: true,
         toolchain: {
-          runner: "rust_cargo_test", executable_path: executable.trim(), version: version.trim(),
+          runner: action.startsWith("python_") ? "pytest" : action.startsWith("go_") ? "go_test" : "rust_cargo_test", executable_path: executable.trim(), version: version.trim(),
           sha256: null, trusted_by_user: true,
           declared_external_read_roots: external.map((path, i) => ({ kind: i === 0 ? "runtime_root" : "toolchain_support", path })),
         },
@@ -93,29 +94,32 @@ export function CargoRepairChecks({ applicationId, repairId, applied, rolledBack
   }
 
   const disabled = pending || busy;
+  const actions: Action[] = ["build", "lint"];
+  if (changedPaths.some(path => path.toLowerCase().endsWith(".py"))) actions.push("python_syntax", "python_lint");
+  if (changedPaths.some(path => path.toLowerCase().endsWith(".go"))) actions.push("go_build", "go_vet");
   if (!applied && !receipts.length) return null;
   return (
     <details className="ws-tool-disclosure" open={applied}>
-      <summary>Rust/Cargo sandbox build &amp; lint</summary>
-      <p>For projects with a root Cargo.toml and Cargo.lock. Both checks must pass before testing the same patched manifest. No shell, network or host fallback.</p>
+      <summary>Language-specific sandbox checks</summary>
+      <p>Cargo build/Clippy (root Cargo.toml and Cargo.lock), Python syntax/Ruff (changed .py files), Go build/vet (root go.mod). Required checks must pass on the same manifest. No shell, network or host fallback.</p>
       {error && <p role="alert" className="error banner">{error}</p>}
-      {applied && receipts.length < 2 && (
+      {applied && actions.some(action => !receipts.some(r => r.action === action)) && (
         <div>
-          <label>Absolute Cargo executable path<input value={executable} disabled={disabled} onChange={e => { setExecutable(e.target.value); setTrusted(false); }} /></label>
+          <label>Absolute executable path (Cargo, Python, Ruff or Go as appropriate)<input value={executable} disabled={disabled} onChange={e => { setExecutable(e.target.value); setTrusted(false); }} /></label>
           <label>Toolchain version<input value={version} disabled={disabled} onChange={e => { setVersion(e.target.value); setTrusted(false); }} /></label>
           <label>Explicit trusted runtime/support roots, one absolute directory per line
             <textarea rows={3} value={roots} disabled={disabled} onChange={e => { setRoots(e.target.value); setTrusted(false); }} />
           </label>
           <label><input type="checkbox" checked={trusted} disabled={disabled} onChange={e => setTrusted(e.target.checked)} /> Trust these runtime files and permit a read-only sandbox plan to be prepared.</label>
-          {(["build", "lint"] as const).filter(action => !receipts.some(r => r.action === action)).map(action => (
+          {actions.filter(action => !receipts.some(r => r.action === action)).map(action => (
             <button key={action} disabled={disabled || !trusted || !executable.trim() || !version.trim() || !roots.trim()}
-              onClick={() => void prepare(action)}>Prepare {action} plan</button>
+              onClick={() => void prepare(action)}>Prepare {LABELS[action]} plan</button>
           ))}
         </div>
       )}
       {receipts.map(receipt => (
         <section key={receipt.action}>
-          <strong>{receipt.action}: {receipt.status}</strong>
+          <strong>{LABELS[receipt.action]}: {receipt.status}</strong>
           <p>{receipt.detail}</p>
           {receipt.rollback_status && <p>Rollback: {receipt.rollback_status} {receipt.rollback_detail}</p>}
           <pre style={{whiteSpace: "pre-wrap", overflowWrap: "anywhere"}}>{JSON.stringify([receipt.plan.sandbox.command.program, ...receipt.plan.sandbox.command.args])}</pre>

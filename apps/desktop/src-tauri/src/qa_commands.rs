@@ -293,6 +293,22 @@ fn check_repair_manifest(
 /// Cargo projects require both build and lint on the exact manifest used by
 /// the sandbox tests. Non-Cargo projects do not acquire a Cargo requirement.
 fn require_cargo_checks(db: &Database, application_id: &str, root: &Path, manifest: &str) -> Result<(), String> {
+    for (extension, first, second) in [(".py", "python_syntax", "python_lint"), (".go", "go_build", "go_vet")] {
+        let needed: bool = db.connection().query_row(
+            "SELECT EXISTS(SELECT 1 FROM repair_application_items WHERE run_id=?1 AND lower(substr(relative_path,-length(?2)))=?2)",
+            rusqlite::params![application_id, extension], |row| row.get(0),
+        ).map_err(|e| e.to_string())?;
+        if needed {
+            let count: i64 = db.connection().query_row(
+                "SELECT COUNT(*) FROM repair_language_validations WHERE application_id=?1 AND manifest_sha256=?2
+                 AND status='passed' AND action IN (?3,?4)",
+                rusqlite::params![application_id, manifest, first, second], |row| row.get(0),
+            ).map_err(|e| e.to_string())?;
+            if count != 2 {
+                return Err(format!("Repair requires passing {first} and {second} receipts on the same project manifest."));
+            }
+        }
+    }
     if !root.join("Cargo.toml").try_exists().map_err(|e| e.to_string())? {
         return Ok(());
     }
@@ -485,9 +501,8 @@ pub(crate) struct RepairCargoReceipt {
 
 fn cargo_receipts(db: &Database, repair_id: &str) -> Result<Vec<RepairCargoReceipt>, String> {
     let mut stmt = db.connection().prepare(
-        "SELECT c.application_id,c.action,c.plan_json,c.manifest_sha256,c.status,c.result_json,c.detail,r.status,r.detail
-         FROM repair_cargo_validations c JOIN repair_application_runs a ON a.id=c.application_id
-         LEFT JOIN repair_cargo_rollbacks r ON r.application_id=c.application_id AND r.action=c.action
+        "SELECT c.application_id,c.action,c.plan_json,c.manifest_sha256,c.status,c.result_json,c.detail,c.rollback_status,c.rollback_detail
+         FROM repair_all_validation_receipts c JOIN repair_application_runs a ON a.id=c.application_id
          WHERE a.repair_id=?1 ORDER BY c.created_at DESC,c.action LIMIT 100",
     ).map_err(|e| e.to_string())?;
     let rows = stmt.query_map([repair_id], |row| Ok((
@@ -536,6 +551,25 @@ fn cargo_application(db: &Database, application_id: &str) -> Result<(codetwin_co
     Ok((application, root, items))
 }
 
+// Only static table names selected by the typed action; no SQL identifiers
+// originate in model output or user-provided strings.
+fn validation_tables(action: CargoAction) -> (&'static str, &'static str) {
+    if action.is_cargo() { ("repair_cargo_validations", "repair_cargo_rollbacks") }
+    else { ("repair_language_validations", "repair_language_rollbacks") }
+}
+
+fn action_targets(action: CargoAction, items: &[codetwin_core::RepairApplicationItemRecord]) -> Result<Vec<String>, String> {
+    if action.is_cargo() { return Ok(vec!["Cargo.toml".into(), "Cargo.lock".into()]); }
+    let mut targets: Vec<String> = items.iter()
+        .filter(|item| Path::new(&item.relative_path).extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref() == action.extension())
+        .map(|item| item.relative_path.replace('\\', "/")).collect();
+    if targets.is_empty() { return Err("No applied file matches this validation language.".into()); }
+    if action.extension() == Some("go") { targets.push("go.mod".into()); }
+    targets.sort();
+    targets.dedup();
+    Ok(targets)
+}
+
 fn acquire_cargo_guard() -> Result<RepairQaGuard, String> {
     if QA_EXECUTION_RUNNING.swap(true, Ordering::SeqCst) {
         return Err("Another QA execution is running.".into());
@@ -570,7 +604,8 @@ pub(crate) async fn prepare_repair_cargo_validation(
         toolchain.sha256 = Some(hash);
         let backend = qa_execution::current_backend_info();
         let policy = SandboxPolicy { timeout_ms: 300_000, cpu_time_seconds: 240, ..SandboxPolicy::default() };
-        let mut plan = qa_execution::build_lint::plan_cargo_action(action, toolchain, policy, backend.capabilities)
+        let action_targets = action_targets(action, &items)?;
+        let mut plan = qa_execution::build_lint::plan_repair_action(action, action_targets, toolchain, policy, backend.capabilities)
             .map_err(|e| e.to_string())?;
         if !backend.execution_available || plan.sandbox.status != qa_execution::ExecutionPlanStatus::Planned {
             return Err("Strict sandbox unavailable; no host command fallback.".into());
@@ -583,9 +618,10 @@ pub(crate) async fn prepare_repair_cargo_validation(
         plan.sandbox.approved_project_manifest_sha256 = Some(manifest.clone());
         plan.sandbox.approved_external_read_surface = Some(external);
         let json = serde_json::to_string(&plan).map_err(|e| e.to_string())?;
+        let (validation_table, _) = validation_tables(action);
         db.connection().execute(
-            "INSERT INTO repair_cargo_validations(application_id,action,plan_json,manifest_sha256,status)
-             VALUES(?1,?2,?3,?4,'planned')",
+            &format!("INSERT INTO {validation_table}(application_id,action,plan_json,manifest_sha256,status)
+             VALUES(?1,?2,?3,?4,'planned')"),
             rusqlite::params![application_id, action.as_str(), json, manifest],
         ).map_err(|e| format!("Cannot prepare a new Cargo stage: {e}"))?;
         cargo_receipts(&db, &application.repair_id)?.into_iter().find(|r| r.application_id == application_id && r.action == action.as_str())
@@ -614,6 +650,9 @@ pub(crate) async fn run_repair_cargo_validation(
             return Err("Cargo plan is no longer eligible or manifest review differs.".into());
         }
         let mut plan = receipt.plan;
+        if plan.sandbox.request.targets != action_targets(action, &items)? {
+            return Err("The reviewed command does not cover the exact applied language targets.".into());
+        }
         if plan.sandbox.approved_project_manifest_sha256.as_deref() != Some(reviewed_manifest.as_str()) {
             return Err("Stored manifest binding is inconsistent.".into());
         }
@@ -622,17 +661,18 @@ pub(crate) async fn run_repair_cargo_validation(
         if capture_repair_manifest(root, &targets, &items)? != reviewed_manifest {
             return Err("Source changed since Cargo plan review.".into());
         }
+        let (validation_table, rollback_table) = validation_tables(action);
         let tx = db.connection().unchecked_transaction().map_err(|e| e.to_string())?;
         let changed = tx.execute(
-            "UPDATE repair_cargo_validations SET status='running',approved_at=CURRENT_TIMESTAMP
-             WHERE application_id=?1 AND action=?2 AND status='planned' AND manifest_sha256=?3",
+            &format!("UPDATE {validation_table} SET status='running',approved_at=CURRENT_TIMESTAMP
+             WHERE application_id=?1 AND action=?2 AND status='planned' AND manifest_sha256=?3"),
             rusqlite::params![application_id, action.as_str(), reviewed_manifest],
         ).map_err(|e| e.to_string())?;
         if changed != 1 {
             return Err("Cargo stage approval was already consumed.".into());
         }
         tx.execute(
-            "INSERT INTO repair_cargo_rollbacks(application_id,action,authorized,status) VALUES(?1,?2,?3,?4)",
+            &format!("INSERT INTO {rollback_table}(application_id,action,authorized,status) VALUES(?1,?2,?3,?4)"),
             rusqlite::params![application_id, action.as_str(), if rollback_on_nonpass {1} else {0},
                 if rollback_on_nonpass {"pending"} else {"not_requested"}],
         ).map_err(|e| e.to_string())?;
@@ -653,8 +693,8 @@ pub(crate) async fn run_repair_cargo_validation(
             Err(e) => ("inconclusive", None, format!("Sandbox execution unavailable or failed: {e}")),
         };
         db.connection().execute(
-            "UPDATE repair_cargo_validations SET status=?3,result_json=?4,detail=?5,finished_at=CURRENT_TIMESTAMP
-             WHERE application_id=?1 AND action=?2 AND status='running'",
+            &format!("UPDATE {validation_table} SET status=?3,result_json=?4,detail=?5,finished_at=CURRENT_TIMESTAMP
+             WHERE application_id=?1 AND action=?2 AND status='running'"),
             rusqlite::params![application_id, action.as_str(), status, result, detail],
         ).map_err(|e| e.to_string())?;
         if rollback_on_nonpass {
@@ -675,7 +715,7 @@ pub(crate) async fn run_repair_cargo_validation(
                 }
             };
             db.connection().execute(
-                "UPDATE repair_cargo_rollbacks SET status=?3,detail=?4 WHERE application_id=?1 AND action=?2 AND status='pending'",
+                &format!("UPDATE {rollback_table} SET status=?3,detail=?4 WHERE application_id=?1 AND action=?2 AND status='pending'"),
                 rusqlite::params![application_id, action.as_str(), rollback_status, rollback_detail],
             ).map_err(|e| e.to_string())?;
         }

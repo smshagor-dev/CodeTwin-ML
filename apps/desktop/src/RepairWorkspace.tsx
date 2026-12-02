@@ -887,7 +887,7 @@ export function RepairWorkspace() {
                       <small>{run.created_at}{run.completed_at ? ` → ${run.completed_at}` : ""}</small>
                       {run.error_message && <small>{run.error_message}</small>}
                       {run.status === "applied" && <button className="secondary" onClick={() => { if (window.confirm("Restore the exact verified original files? Changed files will not be overwritten.")) void rollbackApplication(run.id); }} disabled={busy}>Rollback verified backup</button>}
-                      <CargoRepairChecks key={run.id} applicationId={run.id} repairId={run.repair_id}
+                      <CargoRepairChecks key={run.id} applicationId={run.id} repairId={run.repair_id} changedPaths={changes.map(change => change.relative_path)}
                         applied={run.status === "applied" && selectedPlan?.status === "applied"}
                         rolledBack={run.status === "rolled_back"} aiPlan={aiPlan} busy={busy}
                         onBusyChange={setBusy} onUpdated={async () => { await loadPlanDetails(run.repair_id); if (projectId) await loadProjectData(projectId, "all"); }}

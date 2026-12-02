@@ -17,6 +17,10 @@ use crate::{
 pub enum CargoAction {
     Build,
     Lint,
+    PythonSyntax,
+    PythonLint,
+    GoBuild,
+    GoVet,
 }
 
 impl CargoAction {
@@ -24,14 +28,47 @@ impl CargoAction {
         match self {
             Self::Build => "build",
             Self::Lint => "lint",
+            Self::PythonSyntax => "python_syntax",
+            Self::PythonLint => "python_lint",
+            Self::GoBuild => "go_build",
+            Self::GoVet => "go_vet",
         }
     }
 
-    fn args(self) -> Vec<String> {
+    pub const fn is_cargo(self) -> bool {
+        matches!(self, Self::Build | Self::Lint)
+    }
+
+    pub const fn extension(self) -> Option<&'static str> {
+        match self {
+            Self::PythonSyntax | Self::PythonLint => Some("py"),
+            Self::GoBuild | Self::GoVet => Some("go"),
+            _ => None,
+        }
+    }
+
+    fn args(self, targets: &[String]) -> Vec<String> {
+        match self {
+            Self::PythonSyntax => {
+                let script = "import sys; from pathlib import Path; [compile(Path(p).read_bytes(), p, 'exec', dont_inherit=True) for p in sys.argv[1:]]";
+                let mut args = vec!["-I".into(), "-S".into(), "-B".into(), "-c".into(), script.into()];
+                args.extend(targets.iter().cloned());
+                return args;
+            }
+            Self::PythonLint => {
+                let mut args = vec!["check".into(), "--isolated".into(), "--no-cache".into(), "--".into()];
+                args.extend(targets.iter().cloned());
+                return args;
+            }
+            Self::GoBuild => return ["build", "-mod=readonly", "-o", "../artifacts/go-build/", "./..."].map(str::to_owned).to_vec(),
+            Self::GoVet => return ["vet", "-mod=readonly", "./..."].map(str::to_owned).to_vec(),
+            _ => {}
+        }
         let mut args = vec![
             match self {
                 Self::Build => "build",
                 Self::Lint => "clippy",
+                _ => unreachable!("non-Cargo actions handled above"),
             }.to_owned(),
             "--offline".to_owned(),
             "--locked".to_owned(),
@@ -71,19 +108,52 @@ pub fn plan_cargo_action(
     policy: SandboxPolicy,
     capabilities: SandboxCapabilities,
 ) -> Result<CargoValidationPlan, PlanError> {
-    let request = TestExecutionRequest {
-        runner: TestRunnerKind::RustCargoTest,
-        targets: vec!["Cargo.toml".into(), "Cargo.lock".into()],
-        discovery_run_id: None,
+    if !action.is_cargo() {
+        return Err(PlanError::InvalidPolicy("Use the source action planner for non-Cargo validation".into()));
+    }
+    plan_repair_action(action, vec!["Cargo.toml".into(), "Cargo.lock".into()], toolchain, policy, capabilities)
+}
+
+pub fn plan_repair_action(
+    action: CargoAction,
+    mut targets: Vec<String>,
+    toolchain: TrustedToolchain,
+    policy: SandboxPolicy,
+    capabilities: SandboxCapabilities,
+) -> Result<CargoValidationPlan, PlanError> {
+    if !action.is_cargo() { targets.sort(); targets.dedup(); }
+    let (runner, names): (TestRunnerKind, &[&str]) = match action {
+        CargoAction::Build | CargoAction::Lint => (TestRunnerKind::RustCargoTest, &["cargo", "cargo.exe"]),
+        CargoAction::PythonSyntax => (TestRunnerKind::Pytest, &["python", "python3", "python.exe", "python3.exe"]),
+        CargoAction::PythonLint => (TestRunnerKind::Pytest, &["ruff", "ruff.exe"]),
+        CargoAction::GoBuild | CargoAction::GoVet => (TestRunnerKind::GoTest, &["go", "go.exe"]),
     };
+    let valid_targets = if action.is_cargo() {
+        targets == ["Cargo.toml", "Cargo.lock"]
+    } else {
+        !targets.is_empty() && targets.len() <= 32
+        && targets.iter().all(|target| {
+            let path = Path::new(target);
+            !target.starts_with('-') && !target.contains(':') && !target.contains('\\')
+                && !target.contains('\0')
+                && (path.extension().and_then(|e| e.to_str()) == action.extension()
+                    || (action.extension() == Some("go") && target == "go.mod"))
+        })
+        && targets.iter().any(|target| Path::new(target).extension().and_then(|e| e.to_str()) == action.extension())
+        && (action.extension() != Some("go") || targets.iter().any(|target| target == "go.mod"))
+    };
+    if !valid_targets {
+        return Err(PlanError::InvalidPolicy("Validation requires exact supported source targets and root manifest".into()));
+    }
+    let request = TestExecutionRequest { runner, targets, discovery_run_id: None };
     validate_request(&request, &toolchain, &policy)?;
     let executable = Path::new(&toolchain.executable_path);
     let valid_name = executable.file_name().and_then(|n| n.to_str())
-        .is_some_and(|n| n.eq_ignore_ascii_case("cargo.exe") || n == "cargo");
+        .is_some_and(|n| names.iter().any(|name| n.eq_ignore_ascii_case(name)));
     if !valid_name || !strict_execution_policy(&policy)
         || toolchain.sha256.as_deref().is_none_or(|h| h.len() != 64 || !h.bytes().all(|b| b.is_ascii_hexdigit()))
     {
-        return Err(PlanError::InvalidPolicy("Cargo action requires a hash-pinned Cargo executable and the strict sandbox policy".into()));
+        return Err(PlanError::InvalidPolicy("Validation requires a hash-pinned allowlisted executable and strict sandbox policy".into()));
     }
     let blocking_reasons = missing_capabilities(&policy, &capabilities);
     let status = if blocking_reasons.is_empty() {
@@ -93,7 +163,7 @@ pub fn plan_cargo_action(
     };
     let command = ExecutionCommand {
         program: toolchain.executable_path.clone(),
-        args: action.args(),
+        args: action.args(&request.targets),
         uses_shell: false,
     };
     let sandbox = TestExecutionPlan {
@@ -117,8 +187,9 @@ pub fn execute_cargo_action(
     cancelled: &AtomicBool,
 ) -> Result<CargoValidationOutcome, BackendExecutionError> {
     let backend = current_backend_info();
-    let rebuilt = plan_cargo_action(
+    let rebuilt = plan_repair_action(
         plan.action,
+        plan.sandbox.request.targets.clone(),
         plan.sandbox.toolchain.clone(),
         plan.sandbox.policy.clone(),
         backend.capabilities.clone(),
@@ -191,7 +262,7 @@ mod tests {
             let plan = plan_cargo_action(action, cargo(), SandboxPolicy::default(), SandboxCapabilities::fully_enforced()).unwrap();
             assert_eq!(plan.sandbox.status, ExecutionPlanStatus::Planned);
             assert!(!plan.sandbox.command.uses_shell);
-            assert_eq!(plan.sandbox.command.args, action.args());
+            assert_eq!(plan.sandbox.command.args, action.args(&plan.sandbox.request.targets));
             assert_eq!(plan.sandbox.request.targets, ["Cargo.toml", "Cargo.lock"]);
         }
     }

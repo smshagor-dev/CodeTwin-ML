@@ -160,8 +160,25 @@ fn recover_repair_qa(db: &Database) -> Result<usize, String> {
          )",
         [],
     ).map_err(|e| e.to_string())?;
+    let language_interrupted = tx.execute(
+        "UPDATE repair_language_validations SET status='inconclusive',finished_at=CURRENT_TIMESTAMP,
+         detail='Application restarted before a durable verdict; no command is replayed.' WHERE status='running'",
+        [],
+    ).map_err(|e| e.to_string())?;
+    let language_restored = tx.execute(
+        "UPDATE repair_language_rollbacks SET status='rolled_back',detail='Recovered completed rollback receipt.'
+         WHERE status='pending' AND EXISTS (SELECT 1 FROM repair_application_runs a WHERE a.id=application_id AND a.status='rolled_back')",
+        [],
+    ).map_err(|e| e.to_string())?;
+    let language_not_needed = tx.execute(
+        "UPDATE repair_language_rollbacks SET status='not_needed',detail='Recovered completed passing command.'
+         WHERE status='pending' AND EXISTS (SELECT 1 FROM repair_language_validations c
+          WHERE c.application_id=repair_language_rollbacks.application_id AND c.action=repair_language_rollbacks.action AND c.status='passed')",
+        [],
+    ).map_err(|e| e.to_string())?;
     tx.commit().map_err(|e| e.to_string())?;
-    Ok(interrupted + restored + unsafe_state + cargo_interrupted + cargo_restored + cargo_not_needed)
+    Ok(interrupted + restored + unsafe_state + cargo_interrupted + cargo_restored + cargo_not_needed
+        + language_interrupted + language_restored + language_not_needed)
 }
 
 #[cfg(test)]

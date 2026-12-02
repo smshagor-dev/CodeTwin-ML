@@ -335,7 +335,7 @@ pub(crate) async fn retry_failed_ai_repair(
             ("test".to_string(), qa.stdout_excerpt, qa.stderr_excerpt)
         } else {
             let (action, raw): (String, String) = db.connection().query_row(
-                "SELECT action,result_json FROM repair_cargo_validations
+                "SELECT action,result_json FROM repair_all_validation_receipts
                  WHERE application_id=?1 AND status='failed' AND result_json IS NOT NULL
                  ORDER BY CASE action WHEN 'build' THEN 0 ELSE 1 END LIMIT 1",
                 [&application_id], |row| Ok((row.get(0)?, row.get(1)?)),
@@ -347,7 +347,7 @@ pub(crate) async fn retry_failed_ai_repair(
             {
                 return Err("Cargo failure evidence does not have a completed nonzero exit verdict.".into());
             }
-            (format!("Cargo {action} (dependency/toolchain failure is also possible)"), result.stdout.text, result.stderr.text)
+            (format!("{action} (dependency/toolchain failure is also possible)"), result.stdout.text, result.stderr.text)
         };
         let prior = VerifiedRepairService::new(&db).list_changes(&repair_id, MAX_FILES + 1).map_err(|e| e.to_string())?;
         let applied = codetwin_core::RepairApplicationService::new(&db)
