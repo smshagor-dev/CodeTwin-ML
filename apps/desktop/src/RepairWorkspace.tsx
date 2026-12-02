@@ -179,6 +179,7 @@ export function RepairWorkspace() {
   const [proposedContent, setProposedContent] = useState("");
   const [aiFiles, setAiFiles] = useState<string[]>([]);
   const [contextCandidates, setContextCandidates] = useState<RepairContextCandidate[]>([]);
+  const [referenceFiles, setReferenceFiles] = useState<string[]>([]);
   const [aiObjective, setAiObjective] = useState("");
   const [aiConsent, setAiConsent] = useState(false);
   const [reviewed, setReviewed] = useState(false);
@@ -192,6 +193,7 @@ export function RepairWorkspace() {
 
   useEffect(() => {
     setAiFiles([]);
+    setReferenceFiles([]);
     setContextCandidates([]);
     setAiConsent(false);
   }, [projectId]);
@@ -336,15 +338,22 @@ export function RepairWorkspace() {
     } catch (value) { setError(String(value)); } finally { setBusy(false); }
   }
 
+  const selectableAiFiles = [...files.filter(f => f.is_active).map(f => ({ id: f.id, relative_path: f.relative_path, content_hash: f.content_hash, byte_size: f.byte_size })), ...contextCandidates.filter(c => !files.some(f => f.id === c.file_id)).map(c => ({ id: c.file_id, relative_path: c.relative_path, content_hash: c.content_hash, byte_size: c.byte_size }))];
+  const scopeIds = [...aiFiles, ...referenceFiles];
+  const scopeFingerprint = JSON.stringify(scopeIds.map(id => [id, aiFiles.includes(id), selectableAiFiles.find(f => f.id === id)?.content_hash]));
+  useEffect(() => { setAiConsent(false); }, [scopeFingerprint, findingId]);
+  const scopeValid = aiFiles.length > 0 && aiFiles.length <= 4 && referenceFiles.length <= 4 && new Set(scopeIds).size === scopeIds.length && scopeIds.every(id => selectableAiFiles.some(f => f.id === id)) && aiFiles.reduce((sum, id) => sum + (selectableAiFiles.find(f => f.id === id)?.byte_size ?? 8001), 0) <= 8000;
+
   async function generateAiDraft() {
-    if (!projectId || !aiConsent || !aiObjective.trim() || !aiFiles.length) return;
+    if (!projectId || !aiConsent || !aiObjective.trim() || !scopeValid) return;
     setBusy(true);
     setError(null);
     setNotice(null);
     setAiConsent(false);
     try {
       const plan = await invoke<RepairPlanRecord>("generate_ai_repair_draft", {
-        projectId, findingId: findingId || null, fileIds: aiFiles,
+        projectId, findingId: findingId || null, fileIds: aiFiles, referenceFileIds: referenceFiles,
+        reviewedHashes: Object.fromEntries(selectableAiFiles.filter(f => scopeIds.includes(f.id)).map(f => [f.id, f.content_hash])),
         objective: aiObjective.trim(), consent: true,
       });
       setPlanFilter("all");
@@ -716,9 +725,9 @@ export function RepairWorkspace() {
 
               <section className="panel compact">
                 <h2>AI-assisted repair</h2>
-                <p>Choose up to four indexed files (8 KB total). The local model can propose replacements but cannot apply them.</p>
+                <p>Choose up to four editable files (8 KB total) and four optional reference-only files (up to 1 KB excerpt each). The local model cannot modify reference files or apply a patch.</p>
                 <label>Repair objective
-                  <textarea rows={4} maxLength={2000} value={aiObjective} disabled={busy} onChange={(e) => { setAiObjective(e.target.value); setContextCandidates([]); setAiConsent(false); }} />
+                  <textarea rows={4} maxLength={2000} value={aiObjective} disabled={busy} onChange={(e) => { setAiObjective(e.target.value); setContextCandidates([]); setReferenceFiles([]); setAiConsent(false); }} />
                 </label>
                 <button disabled={busy || !aiObjective.trim()} onClick={() => void discoverRepairContext()}>Find relevant indexed files</button>
                 {contextCandidates.length > 0 && <div className="result-list">
@@ -727,23 +736,28 @@ export function RepairWorkspace() {
                     <strong>{candidate.relative_path}</strong>
                     <small>{candidate.language ?? "unknown"} · {candidate.byte_size} bytes · score {candidate.score}</small>
                     <small>{candidate.reasons.join("; ")}</small>
-                    <button disabled={busy || (!aiFiles.includes(candidate.file_id) && (aiFiles.length >= 4 || candidate.byte_size > 8000))}
+                    <button disabled={busy || (!aiFiles.includes(candidate.file_id) && (referenceFiles.includes(candidate.file_id) || aiFiles.length >= 4 || candidate.byte_size > 8000))}
                       onClick={() => { setAiFiles(old => old.includes(candidate.file_id) ? old.filter(id => id !== candidate.file_id) : [...old, candidate.file_id]); setAiConsent(false); }}>
                       {aiFiles.includes(candidate.file_id) ? "Remove edit scope" : "Select for edit scope"}
                     </button>
+                    <button disabled={busy || (!referenceFiles.includes(candidate.file_id) && (aiFiles.includes(candidate.file_id) || referenceFiles.length >= 4))} onClick={() => { setReferenceFiles(old => old.includes(candidate.file_id) ? old.filter(id => id !== candidate.file_id) : [...old, candidate.file_id]); setAiConsent(false); }}>{referenceFiles.includes(candidate.file_id) ? "Remove reference" : "Reference only"}</button>
                   </div>)}
                 </div>}
                 <label>Source files (Ctrl/Shift to select)
                   <select multiple size={5} value={aiFiles} disabled={busy} onChange={(e) => {
-                    setAiFiles(Array.from(e.target.selectedOptions, o => o.value));
+                    const ids = Array.from(e.target.selectedOptions, o => o.value);
+                    setAiFiles(ids);
+                    setReferenceFiles(old => old.filter(id => !ids.includes(id)));
                     setAiConsent(false);
                   }}>
                     {files.filter(f => f.is_active).map(f => <option key={f.id} value={f.id}>{f.relative_path}</option>)}
                     {contextCandidates.filter(c => !files.some(f => f.id === c.file_id)).map(c => <option key={c.file_id} value={c.file_id}>{c.relative_path}</option>)}
                   </select>
                 </label>
-                <label><input type="checkbox" checked={aiConsent} disabled={busy} onChange={e => setAiConsent(e.target.checked)} /> Allow the selected source to be sent to the configured local model for a draft only.</label>
-                <button disabled={busy || !aiConsent || !aiObjective.trim() || aiFiles.length === 0 || aiFiles.length > 4} onClick={() => void generateAiDraft()}>Generate AI repair draft</button>
+                <label>Reference-only files<select multiple size={5} value={referenceFiles} disabled={busy} onChange={e => { setReferenceFiles(Array.from(e.target.selectedOptions, o => o.value)); setAiConsent(false); }}>{selectableAiFiles.filter(f => !aiFiles.includes(f.id)).map(f => <option key={f.id} value={f.id}>{f.relative_path}</option>)}</select></label>
+                <details open><summary>Review exact inference scope</summary>{scopeIds.map(id => { const f = selectableAiFiles.find(file => file.id === id); return <p key={id}>{f?.relative_path ?? "Missing indexed file"} · {aiFiles.includes(id) ? "editable" : "reference only"}<small className="mono"> {f?.content_hash}</small></p>; })}</details>
+                <label><input type="checkbox" checked={aiConsent} disabled={busy || !scopeValid} onChange={e => setAiConsent(e.target.checked)} /> Allow these exact indexed source hashes and roles to be sent to the configured local model for a draft only.</label>
+                <button disabled={busy || !aiConsent || !aiObjective.trim() || !scopeValid} onClick={() => void generateAiDraft()}>Generate AI repair draft</button>
               </section>
 
               <details className="ws-tool-disclosure panel compact">

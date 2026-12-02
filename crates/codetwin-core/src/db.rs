@@ -170,10 +170,11 @@ const DOWN_MIGRATIONS: &[(i64, &str)] = &[
     (90, include_str!("../migrations/0090_ai_repair_attempt_guards.down.sql")),
     (91, include_str!("../migrations/0091_repair_cargo_validation.down.sql")),
     (92, include_str!("../migrations/0092_repair_cargo_rollback.down.sql")),
+    (93, include_str!("../migrations/0093_ai_repair_context.down.sql")),
 ];
 
 /// Highest schema version this build applies.
-pub const LATEST_SCHEMA_VERSION: i64 = 92;
+pub const LATEST_SCHEMA_VERSION: i64 = 93;
 /// Pre-migration backups retained next to the database file.
 const MIGRATION_BACKUPS_KEPT: usize = 3;
 
@@ -531,6 +532,7 @@ impl Database {
         self.apply_migration(90, include_str!("../migrations/0090_ai_repair_attempt_guards.sql"))?;
         self.apply_migration(91, include_str!("../migrations/0091_repair_cargo_validation.sql"))?;
         self.apply_migration(92, include_str!("../migrations/0092_repair_cargo_rollback.sql"))?;
+        self.apply_migration(93, include_str!("../migrations/0093_ai_repair_context.sql"))?;
         Ok(())
     }
 
