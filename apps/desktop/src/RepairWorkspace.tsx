@@ -165,12 +165,14 @@ export function RepairWorkspace() {
   const [aiObjective, setAiObjective] = useState("");
   const [aiConsent, setAiConsent] = useState(false);
   const [reviewed, setReviewed] = useState(false);
+  const [reviewSources, setReviewSources] = useState<Record<string, RepairSourceSnapshot>>({});
 
   useEffect(() => {
     setAiFiles([]);
     setAiConsent(false);
   }, [projectId]);
-  useEffect(() => { setReviewed(false); }, [changes, selectedPlan?.id]);
+  useEffect(() => { setReviewed(false); setReviewSources({}); }, [changes, selectedPlan?.id]);
+  const allChangesReviewed = changes.length > 0 && changes.every(c => reviewSources[c.id]?.content_hash === c.base_content_hash && reviewSources[c.id]?.project_id === selectedPlan?.project_id);
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.hash.split("?")[1] ?? "");
@@ -402,8 +404,26 @@ export function RepairWorkspace() {
     }
   }
 
+  async function reviewReplacement(change: RepairChangeRecord) {
+    if (!selectedPlan || !change.file_id) return;
+    setBusy(true);
+    setError(null);
+    setReviewed(false);
+    try {
+      const snapshot = await invoke<RepairSourceSnapshot>("read_repair_source", { fileId: change.file_id });
+      if (snapshot.project_id !== selectedPlan.project_id || snapshot.content_hash !== change.base_content_hash || snapshot.relative_path !== change.relative_path) {
+        throw new Error("Source no longer matches the proposed base. Re-index and generate a new repair.");
+      }
+      setReviewSources(old => ({ ...old, [change.id]: snapshot }));
+    } catch (value) {
+      setError(String(value));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function approvePlan() {
-    if (!selectedPlan || !reviewed || !changes.length) return;
+    if (!selectedPlan || !reviewed || !allChangesReviewed) return;
     setBusy(true);
     setError(null);
     setNotice(null);
@@ -602,7 +622,7 @@ export function RepairWorkspace() {
                 </div>
                 <div className="result-list repair-scroll-list">
                   {plans.map((plan) => (
-                    <button key={plan.id} className={`result-item ${selectedPlan?.id === plan.id ? "selected" : ""}`} onClick={() => void selectPlan(plan)}>
+                    <button key={plan.id} className={`result-item ${selectedPlan?.id === plan.id ? "selected" : ""}`} disabled={busy} onClick={() => void selectPlan(plan)}>
                       <strong>{plan.title}</strong>
                       <span>{plan.status}{plan.finding_id ? " · finding-linked" : ""}</span>
                       <small>{plan.updated_at}</small>
@@ -668,9 +688,9 @@ export function RepairWorkspace() {
                     <p>{selectedPlan.rationale}</p>
                     {selectedPlan.finding_id && <p className="mono">Finding {selectedPlan.finding_id}</p>}
                     <div className="repair-actions">
-                      {editable && changes.length > 0 && <label><input type="checkbox" checked={reviewed} disabled={busy} onChange={e => setReviewed(e.target.checked)} /> I reviewed every full proposed replacement below and approve these exact bytes.</label>}
-                      <button onClick={() => void approvePlan()} disabled={busy || !editable || !reviewed || changes.length === 0}>Approve reviewed replacements</button>
-                      {selectedPlan.status === "approved" && <button onClick={() => void applyPlan()} disabled={busy}>Apply approved repair</button>}
+                      {editable && changes.length > 0 && <label><input type="checkbox" checked={reviewed} disabled={busy || !allChangesReviewed} onChange={e => setReviewed(e.target.checked)} /> I reviewed every full proposed replacement below and approve these exact bytes.</label>}
+                      <button onClick={() => void approvePlan()} disabled={busy || !editable || !reviewed || !allChangesReviewed}>Approve reviewed replacements</button>
+                      {selectedPlan.status === "approved" && <button onClick={() => { if (window.confirm("Apply the approved file replacements to this project? Verified backups will be created.")) void applyPlan(); }} disabled={busy}>Apply approved repair</button>}
                       <button className="secondary" onClick={() => void rejectPlan()} disabled={busy || !["draft", "approved", "applied"].includes(selectedPlan.status)}>Reject</button>
                       <button onClick={() => void verifyPlan(true)} disabled={busy || !verifiable}>Re-index, scan & verify</button>
                       <button className="secondary" onClick={() => void verifyPlan()} disabled={busy || !verifiable}>Verify existing indexed state</button>
@@ -731,6 +751,13 @@ export function RepairWorkspace() {
                       <strong>{change.relative_path}</strong>
                       <span>{change.proposed_byte_size.toLocaleString()} bytes</span>
                       <small className="mono">base {change.base_content_hash} → proposed {change.proposed_content_hash}</small>
+                      {editable && <button className="secondary" disabled={busy || !change.file_id} onClick={() => void reviewReplacement(change)}>Load exact base &amp; compare</button>}
+                      {reviewSources[change.id] && (
+                        <details open><summary>Patch preview</summary>
+                          <pre style={{whiteSpace: "pre-wrap", overflowWrap: "anywhere"}}>{buildPatchPreview(reviewSources[change.id].content, change.proposed_content)}</pre>
+                          <details><summary>Complete original source</summary><pre style={{whiteSpace: "pre-wrap", overflowWrap: "anywhere"}}>{reviewSources[change.id].content}</pre></details>
+                        </details>
+                      )}
                       <details><summary>Review complete proposed source</summary><pre style={{whiteSpace: "pre-wrap", overflowWrap: "anywhere"}}>{change.proposed_content}</pre></details>
                     </article>
                   ))}

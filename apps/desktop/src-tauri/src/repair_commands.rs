@@ -186,6 +186,18 @@ pub(crate) fn approve_reviewed_repair_plan(
         if current.is_empty() || current != reviewed_changes {
             return Err("Repair contents changed since review; reload and review every replacement.".into());
         }
+        let plan = service.get_plan(&repair_id).map_err(|e| e.to_string())?
+            .ok_or("Repair plan no longer exists.")?;
+        let query = RepairWorkspaceQueryService::new(database);
+        for change in &current {
+            let id = change.file_id.as_deref().ok_or("Repair source is missing.")?;
+            let source = query.read_source_snapshot(id).map_err(|e| e.to_string())?;
+            if source.project_id != plan.project_id || source.relative_path != change.relative_path
+                || source.content_hash != change.base_content_hash
+            {
+                return Err("Live source no longer matches the reviewed base.".into());
+            }
+        }
         let plan = service.approve_plan(&repair_id).map_err(|e| e.to_string())?;
         tx.commit().map_err(|e| e.to_string())?;
         Ok(plan)

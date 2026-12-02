@@ -160,9 +160,9 @@ impl<'a> VerifiedRepairService<'a> {
             ));
         }
         let id = deterministic_id("repair-change", &[repair_id, &file.relative_path]);
-        self.database.connection().execute(
+        let changed = self.database.connection().execute(
             "INSERT INTO repair_changes(id, repair_id, file_id, relative_path, base_content_hash, proposed_content_hash, proposed_content, proposed_byte_size) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) \
+             SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8 WHERE EXISTS (SELECT 1 FROM repair_plans WHERE id=?2 AND status='draft') \
              ON CONFLICT(repair_id, relative_path) DO UPDATE SET \
                file_id=excluded.file_id, base_content_hash=excluded.base_content_hash, \
                proposed_content_hash=excluded.proposed_content_hash, proposed_content=excluded.proposed_content, \
@@ -178,6 +178,9 @@ impl<'a> VerifiedRepairService<'a> {
                 to_i64(proposed_content.len()),
             ],
         )?;
+        if changed != 1 {
+            return Err(RepairWorkflowError::PlanNotDraft("plan changed concurrently".to_owned()));
+        }
         self.change_by_path(repair_id, &file.relative_path)?
             .ok_or_else(|| RepairWorkflowError::PlanNotFound(repair_id.to_owned()))
     }
