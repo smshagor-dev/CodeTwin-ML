@@ -110,6 +110,20 @@ fn stage_draft(
 }
 
 #[tauri::command]
+pub(crate) async fn discover_ai_repair_context(
+    project_id: String, objective: String, finding_id: Option<String>, seed_file_ids: Vec<String>,
+    state: tauri::State<'_, crate::AppState>,
+) -> Result<Vec<codetwin_core::repair_context::RepairContextCandidate>, String> {
+    let database_path = state.database_path.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let db = Database::open(&database_path).map_err(|e| e.to_string())?;
+        codetwin_core::repair_context::discover_repair_context(
+            &db, &project_id, &objective, finding_id.as_deref(), &seed_file_ids,
+        )
+    }).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 pub(crate) async fn generate_ai_repair_draft(
     project_id: String, finding_id: Option<String>, file_ids: Vec<String>,
     objective: String, consent: bool, state: tauri::State<'_, crate::AppState>,

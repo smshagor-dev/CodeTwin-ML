@@ -82,6 +82,7 @@ pub mod query_service;
 pub mod repair_application;
 pub mod repair_workflow;
 pub mod repair_workspace;
+pub mod repair_context;
 pub mod research_citations;
 pub mod runtime_analysis;
 pub mod sbom;

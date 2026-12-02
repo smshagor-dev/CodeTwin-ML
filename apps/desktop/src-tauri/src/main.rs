@@ -2097,6 +2097,7 @@ fn main() {
             list_ml_finding_links,
             create_repair_plan,
             generate_ai_repair_draft,
+            ai_repair_commands::discover_ai_repair_context,
             retry_failed_ai_repair,
             approve_reviewed_repair_plan,
             add_repair_file_replacement,

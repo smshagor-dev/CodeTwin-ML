@@ -23,6 +23,10 @@ type SourceFileRecord = {
   is_active: boolean;
 };
 
+type RepairContextCandidate = {
+  file_id: string; relative_path: string; language: string | null;
+  content_hash: string; byte_size: number; score: number; reasons: string[];
+};
 type RepairSourceSnapshot = {
   file_id: string;
   project_id: string;
@@ -174,6 +178,7 @@ export function RepairWorkspace() {
   const [source, setSource] = useState<RepairSourceSnapshot | null>(null);
   const [proposedContent, setProposedContent] = useState("");
   const [aiFiles, setAiFiles] = useState<string[]>([]);
+  const [contextCandidates, setContextCandidates] = useState<RepairContextCandidate[]>([]);
   const [aiObjective, setAiObjective] = useState("");
   const [aiConsent, setAiConsent] = useState(false);
   const [reviewed, setReviewed] = useState(false);
@@ -187,6 +192,7 @@ export function RepairWorkspace() {
 
   useEffect(() => {
     setAiFiles([]);
+    setContextCandidates([]);
     setAiConsent(false);
   }, [projectId]);
   useEffect(() => { setReviewed(false); setReviewSources({}); }, [changes, selectedPlan?.id]);
@@ -316,6 +322,18 @@ export function RepairWorkspace() {
     } finally {
       setBusy(false);
     }
+  }
+
+  async function discoverRepairContext() {
+    if (!projectId || !aiObjective.trim()) return;
+    setBusy(true); setError(null); setAiConsent(false); setContextCandidates([]);
+    try {
+      const candidates = await invoke<RepairContextCandidate[]>("discover_ai_repair_context", {
+        projectId, objective: aiObjective.trim(), findingId: findingId || null, seedFileIds: aiFiles,
+      });
+      setContextCandidates(candidates);
+      setNotice("Ranked indexed metadata only. Select the files you explicitly allow the local model to read and propose changes to.");
+    } catch (value) { setError(String(value)); } finally { setBusy(false); }
   }
 
   async function generateAiDraft() {
@@ -700,14 +718,28 @@ export function RepairWorkspace() {
                 <h2>AI-assisted repair</h2>
                 <p>Choose up to four indexed files (8 KB total). The local model can propose replacements but cannot apply them.</p>
                 <label>Repair objective
-                  <textarea rows={4} maxLength={2000} value={aiObjective} disabled={busy} onChange={(e) => { setAiObjective(e.target.value); setAiConsent(false); }} />
+                  <textarea rows={4} maxLength={2000} value={aiObjective} disabled={busy} onChange={(e) => { setAiObjective(e.target.value); setContextCandidates([]); setAiConsent(false); }} />
                 </label>
+                <button disabled={busy || !aiObjective.trim()} onClick={() => void discoverRepairContext()}>Find relevant indexed files</button>
+                {contextCandidates.length > 0 && <div className="result-list">
+                  <p>Ranked path, symbol and dependency hints. Suggestions do not grant permission.</p>
+                  {contextCandidates.map(candidate => <div key={candidate.file_id} className="result-item static-item">
+                    <strong>{candidate.relative_path}</strong>
+                    <small>{candidate.language ?? "unknown"} · {candidate.byte_size} bytes · score {candidate.score}</small>
+                    <small>{candidate.reasons.join("; ")}</small>
+                    <button disabled={busy || (!aiFiles.includes(candidate.file_id) && (aiFiles.length >= 4 || candidate.byte_size > 8000))}
+                      onClick={() => { setAiFiles(old => old.includes(candidate.file_id) ? old.filter(id => id !== candidate.file_id) : [...old, candidate.file_id]); setAiConsent(false); }}>
+                      {aiFiles.includes(candidate.file_id) ? "Remove edit scope" : "Select for edit scope"}
+                    </button>
+                  </div>)}
+                </div>}
                 <label>Source files (Ctrl/Shift to select)
                   <select multiple size={5} value={aiFiles} disabled={busy} onChange={(e) => {
                     setAiFiles(Array.from(e.target.selectedOptions, o => o.value));
                     setAiConsent(false);
                   }}>
                     {files.filter(f => f.is_active).map(f => <option key={f.id} value={f.id}>{f.relative_path}</option>)}
+                    {contextCandidates.filter(c => !files.some(f => f.id === c.file_id)).map(c => <option key={c.file_id} value={c.file_id}>{c.relative_path}</option>)}
                   </select>
                 </label>
                 <label><input type="checkbox" checked={aiConsent} disabled={busy} onChange={e => setAiConsent(e.target.checked)} /> Allow the selected source to be sent to the configured local model for a draft only.</label>
