@@ -8,6 +8,8 @@ type CargoReceipt = {
   status: "planned" | "running" | "passed" | "failed" | "inconclusive";
   manifest_sha256: string;
   detail: string;
+  rollback_status: string | null;
+  rollback_detail: string | null;
   plan: {
     sandbox: {
       command: { program: string; args: string[]; uses_shell: boolean };
@@ -22,9 +24,10 @@ type CargoReceipt = {
 type Props = {
   applicationId: string; repairId: string; applied: boolean;
   rolledBack: boolean; aiPlan: boolean; busy: boolean; onRetry: () => void;
+  onBusyChange: (value: boolean) => void; onUpdated: () => Promise<void>;
 };
 
-export function CargoRepairChecks({ applicationId, repairId, applied, rolledBack, aiPlan, busy, onRetry }: Props) {
+export function CargoRepairChecks({ applicationId, repairId, applied, rolledBack, aiPlan, busy, onRetry, onBusyChange, onUpdated }: Props) {
   const [receipts, setReceipts] = useState<CargoReceipt[]>([]);
   const [executable, setExecutable] = useState("");
   const [version, setVersion] = useState("");
@@ -33,6 +36,7 @@ export function CargoRepairChecks({ applicationId, repairId, applied, rolledBack
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   const [review, setReview] = useState<Action | null>(null);
+  const [rollback, setRollback] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -40,7 +44,7 @@ export function CargoRepairChecks({ applicationId, repairId, applied, rolledBack
       .then(rows => { if (!cancelled) setReceipts(rows.filter(row => row.application_id === applicationId)); })
       .catch(value => { if (!cancelled) setError(String(value)); });
     return () => { cancelled = true; };
-  }, [repairId, applicationId]);
+  }, [repairId, applicationId, applied, rolledBack]);
 
   function update(receipt: CargoReceipt) {
     setReceipts(previous => [...previous.filter(row => row.action !== receipt.action), receipt]);
@@ -52,6 +56,7 @@ export function CargoRepairChecks({ applicationId, repairId, applied, rolledBack
     const external = [...new Set(roots.split("\n").map(root => root.trim()).filter(Boolean))];
     if (!external.length) { setError("Declare the trusted Cargo runtime/toolchain roots."); return; }
     setPending(true);
+    onBusyChange(true);
     setError("");
     setTrusted(false);
     try {
@@ -64,25 +69,27 @@ export function CargoRepairChecks({ applicationId, repairId, applied, rolledBack
         },
       }));
     } catch (value) { setError(String(value)); }
-    finally { setPending(false); }
+    finally { setPending(false); onBusyChange(false); }
   }
 
   async function execute(receipt: CargoReceipt) {
     if (!applied || review !== receipt.action || receipt.status !== "planned") return;
     setPending(true);
+    onBusyChange(true);
     setError("");
     setReview(null);
     try {
       update(await invoke<CargoReceipt>("run_repair_cargo_validation", {
-        applicationId, action: receipt.action, reviewedManifest: receipt.manifest_sha256, consent: true,
+        applicationId, action: receipt.action, reviewedManifest: receipt.manifest_sha256, consent: true, rollbackOnNonpass: rollback,
       }));
+      await onUpdated();
     } catch (value) {
       setError(String(value));
       try {
         const rows = await invoke<CargoReceipt[]>("list_repair_cargo_validations", { repairId });
         setReceipts(rows.filter(row => row.application_id === applicationId));
       } catch { /* Preserve the original actionable error. */ }
-    } finally { setPending(false); }
+    } finally { setPending(false); setRollback(false); onBusyChange(false); }
   }
 
   const disabled = pending || busy;
@@ -110,6 +117,7 @@ export function CargoRepairChecks({ applicationId, repairId, applied, rolledBack
         <section key={receipt.action}>
           <strong>{receipt.action}: {receipt.status}</strong>
           <p>{receipt.detail}</p>
+          {receipt.rollback_status && <p>Rollback: {receipt.rollback_status} {receipt.rollback_detail}</p>}
           <pre style={{whiteSpace: "pre-wrap", overflowWrap: "anywhere"}}>{JSON.stringify([receipt.plan.sandbox.command.program, ...receipt.plan.sandbox.command.args])}</pre>
           <small className="mono">Project SHA-256: {receipt.manifest_sha256}</small>
           <small className="mono">Toolchain SHA-256: {receipt.plan.sandbox.toolchain.sha256}</small>
@@ -118,7 +126,8 @@ export function CargoRepairChecks({ applicationId, repairId, applied, rolledBack
           {applied && receipt.status === "planned" && (
             <>
               <label><input type="checkbox" checked={review === receipt.action} disabled={disabled}
-                onChange={e => setReview(e.target.checked ? receipt.action : null)} /> Approve this exact command and manifest for sandbox execution.</label>
+                onChange={e => { setReview(e.target.checked ? receipt.action : null); setRollback(false); }} /> Approve this exact command and manifest for sandbox execution.</label>
+              {review === receipt.action && <label><input type="checkbox" checked={rollback} disabled={disabled} onChange={e => setRollback(e.target.checked)} /> Permit automatic restoration of verified backups if no passing command verdict is obtained.</label>}
               <button disabled={disabled || review !== receipt.action} onClick={() => void execute(receipt)}>Run approved {receipt.action}</button>
             </>
           )}

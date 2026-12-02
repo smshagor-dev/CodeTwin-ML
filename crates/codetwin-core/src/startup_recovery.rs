@@ -145,8 +145,23 @@ fn recover_repair_qa(db: &Database) -> Result<usize, String> {
          WHERE status='running'",
         [],
     ).map_err(|e| e.to_string())?;
+    let cargo_restored = tx.execute(
+        "UPDATE repair_cargo_rollbacks SET status='rolled_back',detail='Recovered completed rollback receipt.'
+         WHERE status='pending' AND EXISTS (
+             SELECT 1 FROM repair_application_runs a WHERE a.id=application_id AND a.status='rolled_back'
+         )",
+        [],
+    ).map_err(|e| e.to_string())?;
+    let cargo_not_needed = tx.execute(
+        "UPDATE repair_cargo_rollbacks SET status='not_needed',detail='Recovered completed passing command.'
+         WHERE status='pending' AND EXISTS (
+             SELECT 1 FROM repair_cargo_validations c WHERE c.application_id=repair_cargo_rollbacks.application_id
+               AND c.action=repair_cargo_rollbacks.action AND c.status='passed'
+         )",
+        [],
+    ).map_err(|e| e.to_string())?;
     tx.commit().map_err(|e| e.to_string())?;
-    Ok(interrupted + restored + unsafe_state + cargo_interrupted)
+    Ok(interrupted + restored + unsafe_state + cargo_interrupted + cargo_restored + cargo_not_needed)
 }
 
 #[cfg(test)]

@@ -844,6 +844,7 @@ export function RepairWorkspace() {
                       <CargoRepairChecks key={run.id} applicationId={run.id} repairId={run.repair_id}
                         applied={run.status === "applied" && selectedPlan?.status === "applied"}
                         rolledBack={run.status === "rolled_back"} aiPlan={aiPlan} busy={busy}
+                        onBusyChange={setBusy} onUpdated={async () => { await loadPlanDetails(run.repair_id); if (projectId) await loadProjectData(projectId, "all"); }}
                         onRetry={() => void retryRepair(run.id)} />
                       {run.status === "applied" && !qaEvidence.some(e => e.application_id === run.id) && (
                         <section>

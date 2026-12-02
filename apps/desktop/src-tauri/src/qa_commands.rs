@@ -479,24 +479,27 @@ pub(crate) struct RepairCargoReceipt {
     status: String,
     result: Option<CargoValidationOutcome>,
     detail: String,
+    rollback_status: Option<String>,
+    rollback_detail: Option<String>,
 }
 
 fn cargo_receipts(db: &Database, repair_id: &str) -> Result<Vec<RepairCargoReceipt>, String> {
     let mut stmt = db.connection().prepare(
-        "SELECT c.application_id,c.action,c.plan_json,c.manifest_sha256,c.status,c.result_json,c.detail
+        "SELECT c.application_id,c.action,c.plan_json,c.manifest_sha256,c.status,c.result_json,c.detail,r.status,r.detail
          FROM repair_cargo_validations c JOIN repair_application_runs a ON a.id=c.application_id
+         LEFT JOIN repair_cargo_rollbacks r ON r.application_id=c.application_id AND r.action=c.action
          WHERE a.repair_id=?1 ORDER BY c.created_at DESC,c.action LIMIT 100",
     ).map_err(|e| e.to_string())?;
     let rows = stmt.query_map([repair_id], |row| Ok((
         row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?,
         row.get::<_, String>(3)?, row.get::<_, String>(4)?, row.get::<_, Option<String>>(5)?,
-        row.get::<_, String>(6)?,
+        row.get::<_, String>(6)?, row.get::<_, Option<String>>(7)?, row.get::<_, Option<String>>(8)?,
     ))).map_err(|e| e.to_string())?;
     rows.map(|row| {
-        let (application_id, action, plan, manifest_sha256, status, result, detail) =
+        let (application_id, action, plan, manifest_sha256, status, result, detail, rollback_status, rollback_detail) =
             row.map_err(|e| e.to_string())?;
         Ok(RepairCargoReceipt {
-            application_id, action, manifest_sha256, status, detail,
+            application_id, action, manifest_sha256, status, detail, rollback_status, rollback_detail,
             plan: serde_json::from_str(&plan).map_err(|e| e.to_string())?,
             result: result.map(|s| serde_json::from_str(&s)).transpose().map_err(|e| e.to_string())?,
         })
@@ -593,7 +596,7 @@ pub(crate) async fn prepare_repair_cargo_validation(
 #[tauri::command]
 pub(crate) async fn run_repair_cargo_validation(
     application_id: String, action: CargoAction, reviewed_manifest: String,
-    consent: bool, state: tauri::State<'_, crate::AppState>,
+    consent: bool, rollback_on_nonpass: bool, state: tauri::State<'_, crate::AppState>,
 ) -> Result<RepairCargoReceipt, String> {
     if !consent {
         return Err("Explicit approval of the immutable Cargo plan is required.".into());
@@ -602,7 +605,7 @@ pub(crate) async fn run_repair_cargo_validation(
     let database_path = state.database_path.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let _guard = guard;
-        let db = Database::open(database_path).map_err(|e| e.to_string())?;
+        let db = Database::open(&database_path).map_err(|e| e.to_string())?;
         let (application, root, items) = cargo_application(&db, &application_id)?;
         let root = Path::new(&root);
         let receipt = cargo_receipts(&db, &application.repair_id)?.into_iter().find(|r| r.application_id == application_id && r.action == action.as_str())
@@ -619,7 +622,8 @@ pub(crate) async fn run_repair_cargo_validation(
         if capture_repair_manifest(root, &targets, &items)? != reviewed_manifest {
             return Err("Source changed since Cargo plan review.".into());
         }
-        let changed = db.connection().execute(
+        let tx = db.connection().unchecked_transaction().map_err(|e| e.to_string())?;
+        let changed = tx.execute(
             "UPDATE repair_cargo_validations SET status='running',approved_at=CURRENT_TIMESTAMP
              WHERE application_id=?1 AND action=?2 AND status='planned' AND manifest_sha256=?3",
             rusqlite::params![application_id, action.as_str(), reviewed_manifest],
@@ -627,6 +631,12 @@ pub(crate) async fn run_repair_cargo_validation(
         if changed != 1 {
             return Err("Cargo stage approval was already consumed.".into());
         }
+        tx.execute(
+            "INSERT INTO repair_cargo_rollbacks(application_id,action,authorized,status) VALUES(?1,?2,?3,?4)",
+            rusqlite::params![application_id, action.as_str(), if rollback_on_nonpass {1} else {0},
+                if rollback_on_nonpass {"pending"} else {"not_requested"}],
+        ).map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())?;
         plan.sandbox.status = qa_execution::ExecutionPlanStatus::Approved;
         let (status, result, detail) = match qa_execution::build_lint::execute_cargo_action(&plan, root, &targets, &QA_EXECUTION_CANCELLED) {
             Ok(outcome) => {
@@ -647,6 +657,28 @@ pub(crate) async fn run_repair_cargo_validation(
              WHERE application_id=?1 AND action=?2 AND status='running'",
             rusqlite::params![application_id, action.as_str(), status, result, detail],
         ).map_err(|e| e.to_string())?;
+        if rollback_on_nonpass {
+            let (rollback_status, rollback_detail) = if status == "passed" {
+                ("not_needed", "Passing command; no rollback needed.".to_string())
+            } else {
+                let backup_root = database_path.parent().ok_or("Database parent missing.")?.join("repair-backups");
+                match codetwin_core::RepairApplicationService::new(&db).rollback_application(&application_id, &backup_root) {
+                    Ok(run) if run.status == "rolled_back" => {
+                        let sync = codetwin_core::GuidedSecurityStore::new(&db).sync_repair_application_state(&application.repair_id);
+                        ("rolled_back", match sync {
+                            Ok(_) => "Verified original bytes restored.".to_string(),
+                            Err(e) => format!("Original bytes restored; guided lifecycle synchronization needs review: {e}"),
+                        })
+                    }
+                    Ok(run) => ("rollback_failed", format!("Rollback did not complete: {}. Manual review required.", run.status)),
+                    Err(e) => ("rollback_failed", format!("Rollback refused or failed: {e}. Manual review required.")),
+                }
+            };
+            db.connection().execute(
+                "UPDATE repair_cargo_rollbacks SET status=?3,detail=?4 WHERE application_id=?1 AND action=?2 AND status='pending'",
+                rusqlite::params![application_id, action.as_str(), rollback_status, rollback_detail],
+            ).map_err(|e| e.to_string())?;
+        }
         cargo_receipts(&db, &application.repair_id)?.into_iter().find(|r| r.application_id == application_id && r.action == action.as_str())
             .ok_or_else(|| "Cargo validation receipt unavailable.".into())
     }).await.map_err(|e| e.to_string())?

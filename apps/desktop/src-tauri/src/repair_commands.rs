@@ -404,6 +404,13 @@ pub(crate) async fn rollback_repair_application(
                    AND rollback_status!='rolled_back'",
                 [&run.id],
             ).map_err(|e| e.to_string())?;
+            database.connection().execute(
+                "UPDATE repair_cargo_rollbacks
+                 SET status='rolled_back', detail='Operator restored verified backups.'
+                 WHERE application_id=?1 AND status IN ('not_requested','pending','rollback_failed')
+                 AND action IN (SELECT action FROM repair_cargo_validations WHERE application_id=?1 AND status IN ('failed','inconclusive'))",
+                [&run.id],
+            ).map_err(|e| e.to_string())?;
             if let Some(attempt) = security_fix.as_ref() {
                 finalize_security_fix_rollback(&database, &attempt.id, &run.repair_id, &run)?;
             } else {
