@@ -1,0 +1,216 @@
+//! Allowlisted Cargo build/lint actions transported through the existing strict
+//! detached-project sandbox. These are command outcomes, never test verdicts.
+use std::{path::Path, sync::atomic::AtomicBool};
+
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    current_backend_info, missing_capabilities, strict_execution_policy,
+    validate_request, BackendExecutionError, ExecutionCommand, ExecutionInputSnapshot,
+    ExecutionPlanStatus, ExecutionRunStatus, PlanError, RawExecutionOutcome,
+    SandboxCapabilities, SandboxPolicy, TestExecutionPlan, TestExecutionRequest,
+    TestRunnerKind, TrustedToolchain,
+};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CargoAction {
+    Build,
+    Lint,
+}
+
+impl CargoAction {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Build => "build",
+            Self::Lint => "lint",
+        }
+    }
+
+    fn args(self) -> Vec<String> {
+        let mut args = vec![
+            match self {
+                Self::Build => "build",
+                Self::Lint => "clippy",
+            }.to_owned(),
+            "--offline".to_owned(),
+            "--locked".to_owned(),
+            "--manifest-path".to_owned(),
+            "Cargo.toml".to_owned(),
+        ];
+        if self == Self::Lint {
+            args.extend(["--".to_owned(), "-D".to_owned(), "warnings".to_owned()]);
+        }
+        args
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CargoValidationPlan {
+    pub action: CargoAction,
+    // Internal transport only: the existing sandbox expects this plan shape.
+    // RustCargoTest identifies the Cargo toolchain family, not a test claim.
+    pub sandbox: TestExecutionPlan,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CargoValidationOutcome {
+    pub action: CargoAction,
+    pub status: ExecutionRunStatus,
+    pub exit_code: Option<i32>,
+    pub command_passed: Option<bool>,
+    pub stdout: crate::BoundedOutput,
+    pub stderr: crate::BoundedOutput,
+    pub duration_ms: u64,
+    pub backend: crate::ExecutionBackendInfo,
+}
+
+pub fn plan_cargo_action(
+    action: CargoAction,
+    toolchain: TrustedToolchain,
+    policy: SandboxPolicy,
+    capabilities: SandboxCapabilities,
+) -> Result<CargoValidationPlan, PlanError> {
+    let request = TestExecutionRequest {
+        runner: TestRunnerKind::RustCargoTest,
+        targets: vec!["Cargo.toml".into(), "Cargo.lock".into()],
+        discovery_run_id: None,
+    };
+    validate_request(&request, &toolchain, &policy)?;
+    let executable = Path::new(&toolchain.executable_path);
+    let valid_name = executable.file_name().and_then(|n| n.to_str())
+        .is_some_and(|n| n.eq_ignore_ascii_case("cargo.exe") || n == "cargo");
+    if !valid_name || !strict_execution_policy(&policy)
+        || toolchain.sha256.as_deref().is_none_or(|h| h.len() != 64 || !h.bytes().all(|b| b.is_ascii_hexdigit()))
+    {
+        return Err(PlanError::InvalidPolicy("Cargo action requires a hash-pinned Cargo executable and the strict sandbox policy".into()));
+    }
+    let blocking_reasons = missing_capabilities(&policy, &capabilities);
+    let status = if blocking_reasons.is_empty() {
+        ExecutionPlanStatus::Planned
+    } else {
+        ExecutionPlanStatus::Blocked
+    };
+    let command = ExecutionCommand {
+        program: toolchain.executable_path.clone(),
+        args: action.args(),
+        uses_shell: false,
+    };
+    let sandbox = TestExecutionPlan {
+        status,
+        blocking_reasons,
+        request,
+        toolchain,
+        policy,
+        capabilities,
+        command,
+        approved_project_manifest_sha256: None,
+        approved_external_read_surface: None,
+    };
+    Ok(CargoValidationPlan { action, sandbox })
+}
+
+pub fn execute_cargo_action(
+    plan: &CargoValidationPlan,
+    project_root: &Path,
+    snapshots: &[ExecutionInputSnapshot],
+    cancelled: &AtomicBool,
+) -> Result<CargoValidationOutcome, BackendExecutionError> {
+    let backend = current_backend_info();
+    let rebuilt = plan_cargo_action(
+        plan.action,
+        plan.sandbox.toolchain.clone(),
+        plan.sandbox.policy.clone(),
+        backend.capabilities.clone(),
+    ).map_err(|e| BackendExecutionError::InvalidToolchain(e.to_string()))?;
+    if plan.sandbox.status != ExecutionPlanStatus::Approved
+        || !backend.execution_available
+        || rebuilt.sandbox.status != ExecutionPlanStatus::Planned
+        || !plan.sandbox.blocking_reasons.is_empty()
+        || plan.sandbox.capabilities != SandboxCapabilities::fully_enforced()
+        || rebuilt.sandbox.command != plan.sandbox.command
+        || rebuilt.sandbox.request != plan.sandbox.request
+        || rebuilt.sandbox.capabilities != plan.sandbox.capabilities
+        || plan.sandbox.approved_project_manifest_sha256.is_none()
+        || plan.sandbox.approved_external_read_surface.is_none()
+    {
+        return Err(BackendExecutionError::PlanBlocked);
+    }
+    crate::verify_execution_inputs(project_root, &plan.sandbox.request.targets, snapshots)?;
+    #[cfg(windows)]
+    let raw = crate::windows_project_mirror::execute_approved_plan(
+        &plan.sandbox, project_root, snapshots, cancelled,
+    )?;
+    #[cfg(not(windows))]
+    let raw = crate::backend::execute_approved_plan(
+        &plan.sandbox, project_root, snapshots, cancelled,
+    )?;
+    Ok(command_outcome(plan.action, raw))
+}
+
+fn command_outcome(action: CargoAction, raw: RawExecutionOutcome) -> CargoValidationOutcome {
+    let command_passed = if raw.status == ExecutionRunStatus::Completed {
+        raw.exit_code.map(|code| code == 0)
+    } else {
+        None
+    };
+    CargoValidationOutcome {
+        action,
+        status: raw.status,
+        exit_code: raw.exit_code,
+        command_passed,
+        stdout: raw.stdout,
+        stderr: raw.stderr,
+        duration_ms: raw.duration_ms,
+        backend: raw.backend,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cargo() -> TrustedToolchain {
+        TrustedToolchain {
+            runner: TestRunnerKind::RustCargoTest,
+            executable_path: if cfg!(windows) {
+                "C:/trusted/cargo.exe".into()
+            } else {
+                "/trusted/cargo".into()
+            },
+            version: "fixture".into(),
+            sha256: Some("a".repeat(64)),
+            trusted_by_user: true,
+            declared_external_read_roots: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn cargo_actions_are_fixed_offline_and_never_shell() {
+        for action in [CargoAction::Build, CargoAction::Lint] {
+            let plan = plan_cargo_action(action, cargo(), SandboxPolicy::default(), SandboxCapabilities::fully_enforced()).unwrap();
+            assert_eq!(plan.sandbox.status, ExecutionPlanStatus::Planned);
+            assert!(!plan.sandbox.command.uses_shell);
+            assert_eq!(plan.sandbox.command.args, action.args());
+            assert_eq!(plan.sandbox.request.targets, ["Cargo.toml", "Cargo.lock"]);
+        }
+    }
+
+    #[test]
+    fn rejects_untrusted_or_relaxed_policy_and_blocks_missing_backend() {
+        let mut untrusted = cargo();
+        untrusted.trusted_by_user = false;
+        assert!(plan_cargo_action(CargoAction::Build, untrusted, SandboxPolicy::default(), SandboxCapabilities::fully_enforced()).is_err());
+        let policy = SandboxPolicy { require_network_isolation: false, ..SandboxPolicy::default() };
+        assert!(plan_cargo_action(CargoAction::Build, cargo(), policy, SandboxCapabilities::fully_enforced()).is_err());
+        let plan = plan_cargo_action(CargoAction::Lint, cargo(), SandboxPolicy::default(), SandboxCapabilities::planning_only()).unwrap();
+        assert_eq!(plan.sandbox.status, ExecutionPlanStatus::Blocked);
+    }
+
+    #[test]
+    fn draft_cannot_execute() {
+        let plan = plan_cargo_action(CargoAction::Build, cargo(), SandboxPolicy::default(), SandboxCapabilities::fully_enforced()).unwrap();
+        let result = execute_cargo_action(&plan, Path::new("."), &[], &AtomicBool::new(false));
+        assert!(matches!(result, Err(BackendExecutionError::PlanBlocked)));
+    }
+}

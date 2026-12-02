@@ -1,4 +1,5 @@
 mod backend;
+pub mod build_lint;
 mod external_provenance;
 #[cfg(windows)]
 mod windows_project_mirror;
