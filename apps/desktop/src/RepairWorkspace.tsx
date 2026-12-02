@@ -161,6 +161,16 @@ export function RepairWorkspace() {
   const [fileId, setFileId] = useState("");
   const [source, setSource] = useState<RepairSourceSnapshot | null>(null);
   const [proposedContent, setProposedContent] = useState("");
+  const [aiFiles, setAiFiles] = useState<string[]>([]);
+  const [aiObjective, setAiObjective] = useState("");
+  const [aiConsent, setAiConsent] = useState(false);
+  const [reviewed, setReviewed] = useState(false);
+
+  useEffect(() => {
+    setAiFiles([]);
+    setAiConsent(false);
+  }, [projectId]);
+  useEffect(() => { setReviewed(false); }, [changes, selectedPlan?.id]);
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.hash.split("?")[1] ?? "");
@@ -286,6 +296,28 @@ export function RepairWorkspace() {
     }
   }
 
+  async function generateAiDraft() {
+    if (!projectId || !aiConsent || !aiObjective.trim() || !aiFiles.length) return;
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    setAiConsent(false);
+    try {
+      const plan = await invoke<RepairPlanRecord>("generate_ai_repair_draft", {
+        projectId, findingId: findingId || null, fileIds: aiFiles,
+        objective: aiObjective.trim(), consent: true,
+      });
+      setPlanFilter("all");
+      await loadProjectData(projectId, "all");
+      await selectPlan(plan);
+      setNotice("AI draft created. Review every proposed replacement; nothing has been applied or tested.");
+    } catch (value) {
+      setError(String(value));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function createPlan() {
     if (!projectId || !title.trim() || !rationale.trim()) return;
     setBusy(true);
@@ -371,12 +403,12 @@ export function RepairWorkspace() {
   }
 
   async function approvePlan() {
-    if (!selectedPlan) return;
+    if (!selectedPlan || !reviewed || !changes.length) return;
     setBusy(true);
     setError(null);
     setNotice(null);
     try {
-      const plan = await invoke<RepairPlanRecord>("approve_repair_plan", { repairId: selectedPlan.id });
+      const plan = await invoke<RepairPlanRecord>("approve_reviewed_repair_plan", { repairId: selectedPlan.id, reviewedChanges: changes });
       setSelectedPlan(plan);
       if (projectId) await loadProjectData(projectId);
       setSelectedPlan(plan);
@@ -580,6 +612,24 @@ export function RepairWorkspace() {
                 </div>
               </section>
 
+              <section className="panel compact">
+                <h2>AI-assisted repair</h2>
+                <p>Choose up to four indexed files (8 KB total). The local model can propose replacements but cannot apply them.</p>
+                <label>Repair objective
+                  <textarea rows={4} maxLength={2000} value={aiObjective} disabled={busy} onChange={(e) => { setAiObjective(e.target.value); setAiConsent(false); }} />
+                </label>
+                <label>Source files (Ctrl/Shift to select)
+                  <select multiple size={5} value={aiFiles} disabled={busy} onChange={(e) => {
+                    setAiFiles(Array.from(e.target.selectedOptions, o => o.value));
+                    setAiConsent(false);
+                  }}>
+                    {files.filter(f => f.is_active).map(f => <option key={f.id} value={f.id}>{f.relative_path}</option>)}
+                  </select>
+                </label>
+                <label><input type="checkbox" checked={aiConsent} disabled={busy} onChange={e => setAiConsent(e.target.checked)} /> Allow the selected source to be sent to the configured local model for a draft only.</label>
+                <button disabled={busy || !aiConsent || !aiObjective.trim() || aiFiles.length === 0 || aiFiles.length > 4} onClick={() => void generateAiDraft()}>Generate AI repair draft</button>
+              </section>
+
               <details className="ws-tool-disclosure panel compact">
                 <summary>New draft</summary>
                 <label>
@@ -618,7 +668,8 @@ export function RepairWorkspace() {
                     <p>{selectedPlan.rationale}</p>
                     {selectedPlan.finding_id && <p className="mono">Finding {selectedPlan.finding_id}</p>}
                     <div className="repair-actions">
-                      <button onClick={() => void approvePlan()} disabled={busy || !editable || changes.length === 0}>Approve with base-hash check</button>
+                      {editable && changes.length > 0 && <label><input type="checkbox" checked={reviewed} disabled={busy} onChange={e => setReviewed(e.target.checked)} /> I reviewed every full proposed replacement below and approve these exact bytes.</label>}
+                      <button onClick={() => void approvePlan()} disabled={busy || !editable || !reviewed || changes.length === 0}>Approve reviewed replacements</button>
                       {selectedPlan.status === "approved" && <button onClick={() => void applyPlan()} disabled={busy}>Apply approved repair</button>}
                       <button className="secondary" onClick={() => void rejectPlan()} disabled={busy || !["draft", "approved", "applied"].includes(selectedPlan.status)}>Reject</button>
                       <button onClick={() => void verifyPlan(true)} disabled={busy || !verifiable}>Re-index, scan & verify</button>
@@ -679,7 +730,8 @@ export function RepairWorkspace() {
                     <article key={change.id} className="result-item static-item">
                       <strong>{change.relative_path}</strong>
                       <span>{change.proposed_byte_size.toLocaleString()} bytes</span>
-                      <small className="mono">base {change.base_content_hash.slice(0, 16)}… → proposed {change.proposed_content_hash.slice(0, 16)}…</small>
+                      <small className="mono">base {change.base_content_hash} → proposed {change.proposed_content_hash}</small>
+                      <details><summary>Review complete proposed source</summary><pre style={{whiteSpace: "pre-wrap", overflowWrap: "anywhere"}}>{change.proposed_content}</pre></details>
                     </article>
                   ))}
                   {!changes.length && <p className="empty">No replacements have been proposed.</p>}

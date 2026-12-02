@@ -169,6 +169,29 @@ pub(crate) fn approve_repair_plan(
     })
 }
 
+/// Atomically bind explicit review to the exact persisted replacements.
+#[tauri::command]
+pub(crate) fn approve_reviewed_repair_plan(
+    repair_id: String,
+    reviewed_changes: Vec<RepairChangeRecord>,
+    state: tauri::State<'_, AppState>,
+) -> Result<RepairPlanRecord, String> {
+    with_database(&state, |database| {
+        let tx = rusqlite::Transaction::new_unchecked(
+            database.connection(), rusqlite::TransactionBehavior::Immediate,
+        ).map_err(|e| e.to_string())?;
+        reject_generic_security_fix_plan_mutation(database, &repair_id, "approved")?;
+        let service = VerifiedRepairService::new(database);
+        let current = service.list_changes(&repair_id, 500).map_err(|e| e.to_string())?;
+        if current.is_empty() || current != reviewed_changes {
+            return Err("Repair contents changed since review; reload and review every replacement.".into());
+        }
+        let plan = service.approve_plan(&repair_id).map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(plan)
+    })
+}
+
 #[tauri::command]
 pub(crate) fn reject_repair_plan(
     repair_id: String,

@@ -21,6 +21,7 @@ mod platform_commands;
 mod privacy_consent;
 mod qa_commands;
 mod repair_commands;
+mod ai_repair_commands;
 mod research_report_commands;
 mod runtime_commands;
 mod security_campaign_commands;
@@ -123,12 +124,13 @@ use qa_commands::{
     list_qa_execution_plans, list_qa_execution_runs, list_qa_frameworks, qa_discovery_history,
     qa_execution_availability, qa_toolchain_sha256, run_qa_discovery, run_qa_execution_plan,
 };
+use ai_repair_commands::generate_ai_repair_draft;
 use repair_commands::{
     add_repair_file_replacement, apply_repair_plan, approve_repair_plan, create_repair_plan,
     list_repair_application_items, list_repair_candidate_findings, list_repair_changes,
     list_repair_plans, list_repair_verification_items, read_repair_source, reject_repair_plan,
     repair_application_history, repair_verification_history, rollback_repair_application,
-    verify_repair_plan,
+    verify_repair_plan, approve_reviewed_repair_plan,
 };
 use runtime_commands::{
     list_runtime_artifacts, list_runtime_evidence, list_runtime_findings, list_runtime_rules,
@@ -2088,6 +2090,8 @@ fn main() {
             link_ml_finding,
             list_ml_finding_links,
             create_repair_plan,
+            generate_ai_repair_draft,
+            approve_reviewed_repair_plan,
             add_repair_file_replacement,
             approve_repair_plan,
             reject_repair_plan,
