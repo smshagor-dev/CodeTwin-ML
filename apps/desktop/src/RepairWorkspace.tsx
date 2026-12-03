@@ -179,6 +179,7 @@ export function RepairWorkspace() {
   const [source, setSource] = useState<RepairSourceSnapshot | null>(null);
   const [proposedContent, setProposedContent] = useState("");
   const [aiFiles, setAiFiles] = useState<string[]>([]);
+  const [editWindows, setEditWindows] = useState<Record<string, { start_line: number; end_line: number }>>({});
   const [contextCandidates, setContextCandidates] = useState<RepairContextCandidate[]>([]);
   const [referenceFiles, setReferenceFiles] = useState<string[]>([]);
   const [aiObjective, setAiObjective] = useState("");
@@ -194,6 +195,7 @@ export function RepairWorkspace() {
 
   useEffect(() => {
     setAiFiles([]);
+    setEditWindows({});
     setReferenceFiles([]);
     setContextCandidates([]);
     setAiConsent(false);
@@ -341,9 +343,10 @@ export function RepairWorkspace() {
 
   const selectableAiFiles = [...files.filter(f => f.is_active).map(f => ({ id: f.id, relative_path: f.relative_path, content_hash: f.content_hash, byte_size: f.byte_size })), ...contextCandidates.filter(c => !files.some(f => f.id === c.file_id)).map(c => ({ id: c.file_id, relative_path: c.relative_path, content_hash: c.content_hash, byte_size: c.byte_size }))];
   const scopeIds = [...aiFiles, ...referenceFiles];
-  const scopeFingerprint = JSON.stringify(scopeIds.map(id => [id, aiFiles.includes(id), selectableAiFiles.find(f => f.id === id)?.content_hash]));
+  const reviewedWindows = Object.fromEntries(aiFiles.filter(id => editWindows[id]).map(id => [id, editWindows[id]]));
+  const scopeFingerprint = JSON.stringify(scopeIds.map(id => [id, aiFiles.includes(id), selectableAiFiles.find(f => f.id === id)?.content_hash, reviewedWindows[id]]));
   useEffect(() => { setAiConsent(false); }, [scopeFingerprint, findingId]);
-  const scopeValid = aiFiles.length > 0 && aiFiles.length <= 4 && referenceFiles.length <= 4 && new Set(scopeIds).size === scopeIds.length && scopeIds.every(id => selectableAiFiles.some(f => f.id === id)) && aiFiles.reduce((sum, id) => sum + (selectableAiFiles.find(f => f.id === id)?.byte_size ?? 8001), 0) <= 8000;
+  const scopeValid = aiFiles.length > 0 && aiFiles.length <= 4 && referenceFiles.length <= 4 && new Set(scopeIds).size === scopeIds.length && scopeIds.every(id => selectableAiFiles.some(f => f.id === id)) && aiFiles.every(id => { const f = selectableAiFiles.find(file => file.id === id); const w = reviewedWindows[id]; return !!f && f.byte_size <= MAX_PROPOSED_BYTES && (w ? Number.isSafeInteger(w.start_line) && Number.isSafeInteger(w.end_line) && w.start_line >= 1 && w.end_line >= w.start_line : f.byte_size <= 8000); }) && aiFiles.filter(id => !reviewedWindows[id]).reduce((sum, id) => sum + (selectableAiFiles.find(f => f.id === id)?.byte_size ?? 8001), 0) <= 8000;
 
   async function generateAiDraft() {
     if (!projectId || !aiConsent || !aiObjective.trim() || !scopeValid) return;
@@ -355,6 +358,7 @@ export function RepairWorkspace() {
       const plan = await invoke<RepairPlanRecord>("generate_ai_repair_draft", {
         projectId, findingId: findingId || null, fileIds: aiFiles, referenceFileIds: referenceFiles,
         reviewedHashes: Object.fromEntries(selectableAiFiles.filter(f => scopeIds.includes(f.id)).map(f => [f.id, f.content_hash])),
+        editWindows: reviewedWindows,
         objective: aiObjective.trim(), consent: true,
       });
       setPlanFilter("all");
@@ -726,7 +730,7 @@ export function RepairWorkspace() {
 
               <section className="panel compact">
                 <h2>AI-assisted repair</h2>
-                <p>Choose up to four editable files (8 KB total) and four optional reference-only files (up to 1 KB excerpt each). The local model cannot modify reference files or apply a patch.</p>
+                <p>Choose up to four editable files, using complete files or explicit inclusive line windows in files up to 1 MiB. The model receives at most 8 KB of editable source in total, plus up to four 1 KB reference excerpts. Only reviewed lines can change in window mode.</p>
                 <label>Repair objective
                   <textarea rows={4} maxLength={2000} value={aiObjective} disabled={busy} onChange={(e) => { setAiObjective(e.target.value); setContextCandidates([]); setReferenceFiles([]); setAiConsent(false); }} />
                 </label>
@@ -737,7 +741,7 @@ export function RepairWorkspace() {
                     <strong>{candidate.relative_path}</strong>
                     <small>{candidate.language ?? "unknown"} · {candidate.byte_size} bytes · score {candidate.score}</small>
                     <small>{candidate.reasons.join("; ")}</small>
-                    <button disabled={busy || (!aiFiles.includes(candidate.file_id) && (referenceFiles.includes(candidate.file_id) || aiFiles.length >= 4 || candidate.byte_size > 8000))}
+                    <button disabled={busy || (!aiFiles.includes(candidate.file_id) && (referenceFiles.includes(candidate.file_id) || aiFiles.length >= 4 || candidate.byte_size > MAX_PROPOSED_BYTES))}
                       onClick={() => { setAiFiles(old => old.includes(candidate.file_id) ? old.filter(id => id !== candidate.file_id) : [...old, candidate.file_id]); setAiConsent(false); }}>
                       {aiFiles.includes(candidate.file_id) ? "Remove edit scope" : "Select for edit scope"}
                     </button>
@@ -755,8 +759,24 @@ export function RepairWorkspace() {
                     {contextCandidates.filter(c => !files.some(f => f.id === c.file_id)).map(c => <option key={c.file_id} value={c.file_id}>{c.relative_path}</option>)}
                   </select>
                 </label>
+                {aiFiles.map(id => {
+                  const f = selectableAiFiles.find(file => file.id === id);
+                  const window = reviewedWindows[id];
+                  return <div key={id} className="result-item static-item">
+                    <strong>{f?.relative_path ?? id}</strong>
+                    <label><input type="checkbox" checked={!!window} disabled={busy} onChange={e => {
+                      setEditWindows(old => { const next = {...old}; if (e.target.checked) next[id] = { start_line: 1, end_line: 1 }; else delete next[id]; return next; }); setAiConsent(false);
+                    }} /> Edit a specific line window only</label>
+                    {window && <div>
+                      <label>First line (inclusive)<input type="number" min={1} value={window.start_line} disabled={busy} onChange={e => { setEditWindows(old => ({ ...old, [id]: { ...window, start_line: Number(e.target.value) } })); setAiConsent(false); }} /></label>
+                      <label>Last line (inclusive)<input type="number" min={1} value={window.end_line} disabled={busy} onChange={e => { setEditWindows(old => ({ ...old, [id]: { ...window, end_line: Number(e.target.value) } })); setAiConsent(false); }} /></label>
+                      <p>All bytes outside the selected complete lines remain unchanged. The backend enforces the actual byte budget before inference.</p>
+                    </div>}
+                    {!window && (f?.byte_size ?? 0) > 8000 && <p role="status">Large source: choose a bounded line window to continue.</p>}
+                  </div>;
+                })}
                 <label>Reference-only files<select multiple size={5} value={referenceFiles} disabled={busy} onChange={e => { setReferenceFiles(Array.from(e.target.selectedOptions, o => o.value)); setAiConsent(false); }}>{selectableAiFiles.filter(f => !aiFiles.includes(f.id)).map(f => <option key={f.id} value={f.id}>{f.relative_path}</option>)}</select></label>
-                <details open><summary>Review exact inference scope</summary>{scopeIds.map(id => { const f = selectableAiFiles.find(file => file.id === id); return <p key={id}>{f?.relative_path ?? "Missing indexed file"} · {aiFiles.includes(id) ? "editable" : "reference only"}<small className="mono"> {f?.content_hash}</small></p>; })}</details>
+                <details open><summary>Review exact inference scope</summary>{scopeIds.map(id => { const f = selectableAiFiles.find(file => file.id === id); return <p key={id}>{f?.relative_path ?? "Missing indexed file"} · {aiFiles.includes(id) ? (reviewedWindows[id] ? "editable lines " + reviewedWindows[id].start_line + "–" + reviewedWindows[id].end_line : "editable full file") : "reference only"}<small className="mono"> {f?.content_hash}</small></p>; })}</details>
                 <label><input type="checkbox" checked={aiConsent} disabled={busy || !scopeValid} onChange={e => setAiConsent(e.target.checked)} /> Allow these exact indexed source hashes and roles to be sent to the configured local model for a draft only.</label>
                 <button disabled={busy || !aiConsent || !aiObjective.trim() || !scopeValid} onClick={() => void generateAiDraft()}>Generate AI repair draft</button>
               </section>

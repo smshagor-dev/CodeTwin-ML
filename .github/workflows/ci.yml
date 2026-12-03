@@ -32,6 +32,8 @@ jobs:
         run: cargo test --locked -p qa-execution
       - name: Run repair lifecycle and context regression tests
         run: cargo test --locked -p codetwin-core --test verified_repair_workflow --test repair_application
+      - name: Test large source editing boundaries
+        run: cargo test --locked -p codetwin-core --lib repair_edit_window::tests
 
   rust:
     env:
