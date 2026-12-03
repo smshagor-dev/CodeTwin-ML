@@ -1816,6 +1816,10 @@ fn main() {
             RepairApplicationService::new(&database)
                 .recover_interrupted_applications(&repair_backup_root)
                 .map_err(|error| std::io::Error::other(error.to_string()))?;
+            // Filesystem recovery may complete an already-authorized rollback.
+            // Reconcile those validation receipts now, rather than a restart later.
+            codetwin_core::startup_recovery::reconcile_repair_qa(&database)
+                .map_err(std::io::Error::other)?;
             // Reconcile interrupted workflow runs: stale leases are released,
             // uncertain side effects blocked and running runs paused.
             workflow_commands::recover_workflows(&database_path).map_err(std::io::Error::other)?;

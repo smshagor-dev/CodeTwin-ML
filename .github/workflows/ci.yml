@@ -62,7 +62,7 @@ jobs:
       - name: Compile and test typed validation planner
         run: cargo test --locked -p qa-execution
       - name: Run repair lifecycle and context regression tests
-        run: cargo test --locked -p codetwin-core --test verified_repair_workflow
+        run: cargo test --locked -p codetwin-core --test verified_repair_workflow --test repair_application
 
   rust:
     env:

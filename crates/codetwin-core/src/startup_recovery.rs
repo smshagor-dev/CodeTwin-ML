@@ -89,6 +89,10 @@ pub fn recover_all(db: &Database, now: u64) -> Result<StartupRecovery, String> {
 }
 
 /// A restarted process cannot certify an interrupted sandbox or replay commands.
+pub fn reconcile_repair_qa(db: &Database) -> Result<usize, String> {
+    recover_repair_qa(db)
+}
+
 fn recover_repair_qa(db: &Database) -> Result<usize, String> {
     let tx = db.connection().unchecked_transaction().map_err(|e| e.to_string())?;
     // Only reconcile QA runs belonging to the interrupted repair validation.

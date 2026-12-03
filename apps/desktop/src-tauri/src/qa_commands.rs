@@ -376,7 +376,7 @@ pub(crate) async fn validate_applied_repair(
         QA_EXECUTION_RUNNING.store(false, Ordering::SeqCst);
         return Err("Another repair application or rollback is running.".into());
     }
-    QA_EXECUTION_CANCELLED.store(false, Ordering::SeqCst);
+    QA_EXECUTION_CANCELLED.store(REPAIR_SEQUENCE_RUNNING.load(Ordering::SeqCst) && REPAIR_SEQUENCE_CANCELLED.load(Ordering::SeqCst), Ordering::SeqCst);
     let guard = RepairQaGuard;
     let database_path = state.database_path.clone();
     tauri::async_runtime::spawn_blocking(move || {
@@ -399,6 +399,7 @@ pub(crate) async fn validate_applied_repair(
         {
             return Err("Use the existing Guided Security Fix & Verify workflow for security-fix plans.".into());
         }
+        refuse_pending_rollback(&db, &application_id)?;
         let items = apps.application_items(&application_id, 501).map_err(|e| e.to_string())?;
         if items.len() != application.changes_total || items.iter().any(|item| item.state != "applied") {
             return Err("Incomplete application evidence.".into());
@@ -530,6 +531,15 @@ pub(crate) fn list_repair_cargo_validations(repair_id: String, state: tauri::Sta
     crate::with_database(&state, |db| cargo_receipts(db, &repair_id))
 }
 
+fn refuse_pending_rollback(db: &Database, application_id: &str) -> Result<(), String> {
+    let blocked: bool = db.connection().query_row(
+        "SELECT EXISTS(SELECT 1 FROM repair_rollback_intents WHERE application_id=?1 AND status IN ('pending','conflict'))",
+        [application_id], |r| r.get(0),
+    ).map_err(|e| e.to_string())?;
+    if blocked { return Err("An interrupted or conflicting rollback requires recovery before validation.".into()); }
+    Ok(())
+}
+
 fn cargo_application(db: &Database, application_id: &str) -> Result<(codetwin_core::RepairApplicationRunRecord, String, Vec<codetwin_core::RepairApplicationItemRecord>), String> {
     let apps = codetwin_core::RepairApplicationService::new(db);
     let application = apps.get_run(application_id).map_err(|e| e.to_string())?.ok_or("Unknown application.")?;
@@ -546,6 +556,7 @@ fn cargo_application(db: &Database, application_id: &str) -> Result<(codetwin_co
     {
         return Err("Use Guided Security Fix for security-linked repair plans.".into());
     }
+    refuse_pending_rollback(db, application_id)?;
     let items = apps.application_items(application_id, 501).map_err(|e| e.to_string())?;
     if items.len() != application.changes_total || items.iter().any(|item| item.state != "applied") {
         return Err("Incomplete application evidence.".into());
@@ -598,7 +609,7 @@ fn acquire_cargo_guard() -> Result<RepairQaGuard, String> {
         QA_EXECUTION_RUNNING.store(false, Ordering::SeqCst);
         return Err("Another repair application or rollback is running.".into());
     }
-    QA_EXECUTION_CANCELLED.store(false, Ordering::SeqCst);
+    QA_EXECUTION_CANCELLED.store(REPAIR_SEQUENCE_RUNNING.load(Ordering::SeqCst) && REPAIR_SEQUENCE_CANCELLED.load(Ordering::SeqCst), Ordering::SeqCst);
     Ok(RepairQaGuard)
 }
 
