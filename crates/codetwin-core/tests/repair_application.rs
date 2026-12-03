@@ -359,3 +359,32 @@ fn pending_rollback_preserves_unknown_manual_edits() {
     assert_eq!(service.get_run(&applied.id).unwrap().unwrap().status, "rollback_failed");
     assert_eq!(service.recover_interrupted_applications(fixture.backups.path()).unwrap(), 0);
 }
+
+
+#[test]
+fn large_window_repair_applies_and_restores_exact_repository_bytes() {
+    use codetwin_core::repair_edit_window::EditWindow;
+
+    let fixture = fixture();
+    let target = fixture.repository.path().join("src/main.rs");
+    let prefix = "// unchanged prefix\r\n".repeat(9000);
+    let suffix = "// unchanged suffix\r\n".repeat(9000);
+    let original = format!("{prefix}let bad = 0;\r\n{suffix}");
+    fs::write(&target, original.as_bytes()).expect("large fixture source");
+    fixture.db.connection().execute(
+        "UPDATE files SET content_hash=?2,byte_size=?3 WHERE id=?1",
+        rusqlite::params![fixture.file_id, hash(original.as_bytes()), original.len()],
+    ).unwrap();
+    let window = EditWindow { start_line: 9001, end_line: 9001 };
+    let proposed = window.replace(&original, "let fixed = 1;\r\n").unwrap();
+    let workflow = VerifiedRepairService::new(&fixture.db);
+    let plan = workflow.create_plan(&fixture.project_id, None, "Window repair", "Reviewed line only").unwrap();
+    workflow.add_file_replacement(&plan.id, &fixture.file_id, &proposed).unwrap();
+    workflow.approve_plan(&plan.id).unwrap();
+    let service = RepairApplicationService::new(&fixture.db);
+    let applied = service.apply_plan(&plan.id, fixture.backups.path()).unwrap();
+    assert_eq!(applied.status, "applied");
+    assert_eq!(fs::read(&target).unwrap(), format!("{prefix}let fixed = 1;\r\n{suffix}").as_bytes());
+    assert_eq!(service.rollback_application(&applied.id, fixture.backups.path()).unwrap().status, "rolled_back");
+    assert_eq!(fs::read(&target).unwrap(), original.as_bytes());
+}
