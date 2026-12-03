@@ -2091,6 +2091,7 @@ fn main() {
             qa_commands::preview_repair_sequence,
             qa_commands::run_reviewed_repair_sequence,
             qa_commands::cancel_repair_sequence,
+            qa_commands::list_repair_sequence_history,
             cancel_qa_execution,
             ml_sidecar_identity,
             ml_sidecar_health,

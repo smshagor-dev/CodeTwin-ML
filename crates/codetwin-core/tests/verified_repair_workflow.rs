@@ -444,3 +444,40 @@ fn repository_context_ranks_active_project_symbols_and_hash_bound_edges() {
     assert!(!candidates.iter().any(|c| ["stale", "inactive", "outside-file"].contains(&c.file_id.as_str())));
     assert!(discover_repair_context(&db, &project_id, "repair_target", None, &["outside-file".into()]).is_err());
 }
+
+
+#[test]
+fn sequence_journal_never_certifies_partial_or_interrupted_execution() {
+    use codetwin_core::repair_sequence_journal::RepairSequenceJournal;
+    let db = Database::open_in_memory().expect("db");
+    let (project_id, _) = seed_project(&db);
+    let plan = VerifiedRepairService::new(&db).create_plan(&project_id, None, "Repair", "Sequence fixture").unwrap();
+    let conn = db.connection();
+    conn.execute(
+        "INSERT INTO repair_application_runs(id,repair_id,project_id,status,backup_dir_name)
+         VALUES('seq-app',?1,?2,'applied','backup')", rusqlite::params![plan.id, project_id],
+    ).unwrap();
+    conn.execute(
+        "INSERT INTO qa_execution_plans(id,project_id,runner_kind,status,request_json,toolchain_json,
+         policy_json,capabilities_json,command_json,provenance_json)
+         VALUES('seq-qa',?1,'pytest','planned','{}','{}','{}','{}','{}','{}')", [&project_id],
+    ).unwrap();
+    let journal = RepairSequenceJournal(&db);
+    let digest = "a".repeat(64);
+    let id = journal.start("seq-app", "seq-qa", &digest, "{}", true, 3).unwrap();
+    assert!(journal.start("seq-app", "seq-qa", &digest, "{}", false, 1).is_err());
+    assert!(journal.finish(id, "passed", "test", "premature").is_err());
+    assert!(journal.progress(id, 2, "lint").is_err());
+    journal.progress(id, 1, "build").unwrap();
+    assert!(conn.execute("UPDATE repair_sequence_journal SET rollback_authorized=0 WHERE id=?1", [id]).is_err());
+    codetwin_core::startup_recovery::recover_all(&db, 1).unwrap();
+    let rows = journal.list("seq-app").unwrap();
+    assert_eq!(rows[0].status, "interrupted");
+    assert_eq!(rows[0].completed_steps, 1);
+    assert!(journal.progress(id, 2, "lint").is_err());
+    assert!(journal.finish(id, "passed", "test", "replay").is_err());
+    let next = journal.start("seq-app", "seq-qa", &digest, "{}", false, 1).unwrap();
+    journal.progress(next, 1, "test").unwrap();
+    journal.finish(next, "passed", "test", "fixture").unwrap();
+    assert_eq!(journal.list("seq-app").unwrap()[0].status, "passed");
+}

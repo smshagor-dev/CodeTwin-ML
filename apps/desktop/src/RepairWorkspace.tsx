@@ -3,7 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 
 import { useWorkspace } from "./workspace/WorkspaceContext";
 import { CargoRepairChecks } from "./CargoRepairChecks";
-import { RepairValidationSequence } from "./RepairValidationSequence";
+import { RepairValidationSequence, RepairSequenceHistory } from "./RepairValidationSequence";
 
 type AnalysisStatus = "queued" | "running" | "completed" | "failed" | "cancelled" | "interrupted";
 type PlanFilter = "all" | "draft" | "approved" | "applied" | "verified" | "rejected" | "superseded";
@@ -932,6 +932,7 @@ export function RepairWorkspace() {
                             onBusyChange={setBusy} onUpdated={async () => { await loadPlanDetails(run.repair_id); if (projectId) await loadProjectData(projectId, "all"); }} />
                         </section>
                       )}
+                      <RepairSequenceHistory applicationId={run.id} busy={busy} />
                       {qaEvidence.filter(e => e.application_id === run.id).map(e => <section key={e.application_id}>
                         <strong>Sandbox outcome: {e.outcome}</strong>
                         <p>{e.detail}</p><small>QA run: {e.qa_run_id ?? "none"} · Rollback: {e.rollback_status}</small>

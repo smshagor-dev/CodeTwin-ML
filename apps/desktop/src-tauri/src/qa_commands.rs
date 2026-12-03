@@ -885,27 +885,75 @@ pub(crate) async fn run_reviewed_repair_sequence(
     if preview.digest != reviewed_digest {
         return Err("Validation sequence changed after review. Load and review it again.".into());
     }
-    for stage in preview.stages {
+    let database_path = state.database_path.clone();
+    let preview_json = serde_json::to_string(&preview).map_err(|e| e.to_string())?;
+    let total = preview.stages.len() + 1;
+    let (app_id, test_id, digest) = (application_id.clone(), qa_plan_id.clone(), reviewed_digest.clone());
+    let journal_id = sequence_write(database_path.clone(), move |db| {
+        codetwin_core::repair_sequence_journal::RepairSequenceJournal(db)
+            .start(&app_id, &test_id, &digest, &preview_json, rollback_on_nonpass, total)
+    }).await?;
+    let mut completed = 0usize;
+    let mut current = "approved".to_owned();
+    let outcome: Result<RepairSequenceResult, String> = async {
+        for stage in preview.stages {
+            current = stage.action.clone();
+            sequence_progress(database_path.clone(), journal_id, completed, current.clone()).await?;
+            if REPAIR_SEQUENCE_CANCELLED.load(Ordering::SeqCst) {
+                return Ok(RepairSequenceResult { outcome: "cancelled".into(), stopped_stage: current.clone(), detail: "Cancelled before the next stage. Review existing receipts.".into() });
+            }
+            if stage.status != "passed" {
+                let action: CargoAction = serde_json::from_value(serde_json::Value::String(stage.action.clone())).map_err(|e| e.to_string())?;
+                let receipt = run_repair_cargo_validation(application_id.clone(), action,
+                    preview.manifest_sha256.clone(), true, rollback_on_nonpass, state.clone()).await?;
+                if receipt.status != "passed" {
+                    return Ok(RepairSequenceResult { outcome: receipt.status, stopped_stage: current.clone(),
+                        detail: format!("{} Rollback: {}", receipt.detail, receipt.rollback_status.as_deref().unwrap_or("not recorded")) });
+                }
+            }
+            completed += 1;
+            sequence_progress(database_path.clone(), journal_id, completed, current.clone()).await?;
+        }
+        current = "test".into();
+        sequence_progress(database_path.clone(), journal_id, completed, current.clone()).await?;
         if REPAIR_SEQUENCE_CANCELLED.load(Ordering::SeqCst) {
-            return Ok(RepairSequenceResult { outcome: "cancelled".into(), stopped_stage: stage.action, detail: "Cancelled before the next stage. Review existing receipts.".into() });
+            return Ok(RepairSequenceResult { outcome: "cancelled".into(), stopped_stage: current.clone(), detail: "Cancelled before tests. No final verification claim.".into() });
         }
-        if stage.status == "passed" { continue; }
-        let action: CargoAction = serde_json::from_value(serde_json::Value::String(stage.action.clone())).map_err(|e| e.to_string())?;
-        // Each existing command revalidates the application, exact immutable
-        // plan, project manifest and runtime before launching the sandbox.
-        let receipt = run_repair_cargo_validation(application_id.clone(), action,
-            preview.manifest_sha256.clone(), true, rollback_on_nonpass, state.clone()).await?;
-        if receipt.status != "passed" {
-            return Ok(RepairSequenceResult { outcome: receipt.status, stopped_stage: stage.action,
-                detail: format!("{} Rollback: {}", receipt.detail, receipt.rollback_status.as_deref().unwrap_or("not recorded")) });
+        let result = validate_applied_repair(application_id, qa_plan_id, true, rollback_on_nonpass, state).await?;
+        if result.outcome == "passed" {
+            completed += 1;
+            sequence_progress(database_path.clone(), journal_id, completed, current.clone()).await?;
         }
-    }
-    if REPAIR_SEQUENCE_CANCELLED.load(Ordering::SeqCst) {
-        return Ok(RepairSequenceResult { outcome: "cancelled".into(), stopped_stage: "test".into(), detail: "Cancelled before tests. No final verification claim.".into() });
-    }
-    let result = validate_applied_repair(application_id, qa_plan_id, true, rollback_on_nonpass, state).await?;
-    Ok(RepairSequenceResult { outcome: result.outcome, stopped_stage: "test".into(), detail: result.detail })
+        Ok(RepairSequenceResult { outcome: result.outcome, stopped_stage: current.clone(), detail: result.detail })
+    }.await;
+    let (status, stage, detail) = match &outcome {
+        Ok(result) => (result.outcome.clone(), result.stopped_stage.clone(), result.detail.clone()),
+        Err(error) => ("blocked".into(), current, error.clone()),
+    };
+    sequence_write(database_path, move |db| {
+        codetwin_core::repair_sequence_journal::RepairSequenceJournal(db).finish(journal_id, &status, &stage, &detail)
+    }).await?;
+    outcome
 }
+
+async fn sequence_write<T: Send + 'static>(
+    database_path: std::path::PathBuf, action: impl FnOnce(&Database) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let db = Database::open(database_path).map_err(|e| e.to_string())?;
+        action(&db)
+    }).await.map_err(|e| e.to_string())?
+}
+
+async fn sequence_progress(database_path: std::path::PathBuf, id: i64, completed: usize, stage: String) -> Result<(), String> {
+    sequence_write(database_path, move |db| codetwin_core::repair_sequence_journal::RepairSequenceJournal(db).progress(id, completed, &stage)).await
+}
+
+#[tauri::command]
+pub(crate) fn list_repair_sequence_history(application_id: String, state: tauri::State<'_, crate::AppState>) -> Result<Vec<codetwin_core::repair_sequence_journal::RepairSequenceJournalRecord>, String> {
+    crate::with_database(&state, |db| codetwin_core::repair_sequence_journal::RepairSequenceJournal(db).list(&application_id))
+}
+
 
 #[cfg(test)]
 mod repair_sequence_tests {

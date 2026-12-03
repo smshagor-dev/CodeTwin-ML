@@ -174,10 +174,11 @@ const DOWN_MIGRATIONS: &[(i64, &str)] = &[
     (94, include_str!("../migrations/0094_repair_language_validation.down.sql")),
     (95, include_str!("../migrations/0095_repair_web_validation.down.sql")),
     (96, include_str!("../migrations/0096_repair_rollback_intents.down.sql")),
+    (97, include_str!("../migrations/0097_repair_sequence_journal.down.sql")),
 ];
 
 /// Highest schema version this build applies.
-pub const LATEST_SCHEMA_VERSION: i64 = 96;
+pub const LATEST_SCHEMA_VERSION: i64 = 97;
 /// Pre-migration backups retained next to the database file.
 const MIGRATION_BACKUPS_KEPT: usize = 3;
 
@@ -539,6 +540,7 @@ impl Database {
         self.apply_migration(94, include_str!("../migrations/0094_repair_language_validation.sql"))?;
         self.apply_migration(95, include_str!("../migrations/0095_repair_web_validation.sql"))?;
         self.apply_migration(96, include_str!("../migrations/0096_repair_rollback_intents.sql"))?;
+        self.apply_migration(97, include_str!("../migrations/0097_repair_sequence_journal.sql"))?;
         Ok(())
     }
 

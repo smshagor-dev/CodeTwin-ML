@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 
 type Command = { program: string; args: string[]; uses_shell: boolean };
@@ -75,4 +75,36 @@ export function RepairValidationSequence({ applicationId, qaPlanId, busy, onBusy
     {message && <p role="status">{message}</p>}
     {error && <p role="alert" className="error banner">{error}</p>}
   </section>;
+}
+
+type JournalRecord = {
+  id: number; status: string; total_steps: number; completed_steps: number; current_stage: string;
+  reviewed_digest: string; detail: string; rollback_authorized: boolean; created_at: string; finished_at: string | null;
+  preview_json: string;
+};
+
+export function RepairSequenceHistory({ applicationId, busy }: { applicationId: string; busy: boolean }) {
+  const [records, setRecords] = useState<JournalRecord[]>([]);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    let active = true;
+    if (!busy) {
+      invoke<JournalRecord[]>("list_repair_sequence_history", { applicationId })
+        .then(rows => { if (active) { setRecords(rows); setError(""); } })
+        .catch(value => { if (active) setError(String(value)); });
+    }
+    return () => { active = false; };
+  }, [applicationId, busy]);
+  return <details>
+    <summary>Durable sequence history ({records.length})</summary>
+    {error && <p role="alert">{error}</p>}
+    {records.map(row => <div key={row.id} className="result-item static-item">
+      <strong>#{row.id} · {row.status}</strong>
+      <p>{row.completed_steps}/{row.total_steps} stages passed or previously passed · {row.current_stage}</p>
+      <p>{row.detail}</p>
+      <small>Rollback authorized: {row.rollback_authorized ? "yes" : "no"} · {row.created_at}</small>
+      <small className="mono">Review SHA-256: {row.reviewed_digest}</small>
+      <details><summary>Reviewed command evidence</summary><pre style={{whiteSpace: "pre-wrap", overflowWrap: "anywhere"}}>{row.preview_json}</pre></details>
+    </div>)}
+  </details>;
 }

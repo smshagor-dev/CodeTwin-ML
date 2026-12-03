@@ -196,8 +196,13 @@ fn recover_repair_qa(db: &Database) -> Result<usize, String> {
           WHERE c.application_id=repair_web_rollbacks.application_id AND c.action=repair_web_rollbacks.action AND c.status='passed')",
         [],
     ).map_err(|e| e.to_string())?;
+    let sequence_interrupted = tx.execute(
+        "UPDATE repair_sequence_journal SET status='interrupted',finished_at=CURRENT_TIMESTAMP,
+         detail='Process interrupted; no sequence replay or final verification claim. Review individual receipts.' WHERE status='running'",
+        [],
+    ).map_err(|e| e.to_string())?;
     tx.commit().map_err(|e| e.to_string())?;
-    Ok(interrupted + restored + unsafe_state + cargo_interrupted + cargo_restored + cargo_not_needed
+    Ok(sequence_interrupted + interrupted + restored + unsafe_state + cargo_interrupted + cargo_restored + cargo_not_needed
         + language_interrupted + language_restored + language_not_needed + web_interrupted + web_restored + web_not_needed)
 }
 
