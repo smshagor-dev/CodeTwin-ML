@@ -309,6 +309,11 @@ fn require_cargo_checks(db: &Database, application_id: &str, root: &Path, manife
             }
         }
     }
+    let unsupported_jsx: bool = db.connection().query_row(
+        "SELECT EXISTS(SELECT 1 FROM repair_application_items WHERE run_id=?1 AND lower(substr(relative_path,-4))='.jsx')",
+        [application_id], |row| row.get(0),
+    ).map_err(|e| e.to_string())?;
+    if unsupported_jsx { return Err("JSX validation is not supported; no complete repair verification claim is available.".into()); }
     // Do not let a test pass stand in for the required changed-language checks.
     for (extensions, actions) in [
         (&["js", "mjs", "cjs"][..], &["javascript_syntax", "javascript_lint"][..]),

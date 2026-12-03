@@ -96,7 +96,7 @@ impl CargoAction {
                     Self::TypeScriptTypecheck => "const path=require('node:path');const ts=require(path.join(path.dirname(process.execPath),'node_modules','typescript','lib','typescript.js'));const cfg=ts.readConfigFile('tsconfig.json',ts.sys.readFile);if(cfg.error){console.error(ts.flattenDiagnosticMessageText(cfg.error.messageText,' '));process.exit(1);}const parsed=ts.parseJsonConfigFileContent(cfg.config,ts.sys,process.cwd());const prog=ts.createProgram({rootNames:parsed.fileNames,options:{...parsed.options,noEmit:true},projectReferences:parsed.projectReferences});for(const p of process.argv.slice(1)){if(p==='tsconfig.json')continue;if(!prog.getSourceFile(path.resolve(p))){console.error('Changed file outside compiler project: '+p);process.exit(1);}}const ds=[...parsed.errors,...ts.getPreEmitDiagnostics(prog)];for(const d of ds){console.error((d.file?d.file.fileName+': ':'')+ts.flattenDiagnosticMessageText(d.messageText,' '));}process.exit(ds.length?1:0);",
                     _ => unreachable!(),
                 };
-                let mut args = vec!["-e".into(), script.into(), "--".into()];
+                let mut args = vec!["--input-type=commonjs".into(), "-e".into(), script.into(), "--".into()];
                 args.extend(targets.iter().cloned());
                 return args;
             }
@@ -266,13 +266,17 @@ pub fn execute_cargo_action(
     // Older PHP versions can silently lint only the first file. Require an
     // exact success line for every requested target, otherwise no pass.
     if plan.action == CargoAction::PhpLint && outcome.command_passed == Some(true) {
-        let complete = !outcome.stdout.truncated && plan.sandbox.request.targets.iter().all(|target| {
-            let expected = format!("No syntax errors detected in {target}");
-            outcome.stdout.text.lines().any(|line| line.trim_end_matches('\\r') == expected)
-        });
+        let complete = php_lint_complete(&outcome.stdout, &plan.sandbox.request.targets);
         if !complete { outcome.command_passed = None; }
     }
     Ok(outcome)
+}
+
+fn php_lint_complete(output: &crate::BoundedOutput, targets: &[String]) -> bool {
+    !output.truncated && !targets.is_empty() && targets.iter().all(|target| {
+        let expected = format!("No syntax errors detected in {target}");
+        output.text.lines().any(|line| line.trim_end_matches('\r') == expected)
+    })
 }
 
 fn command_outcome(action: CargoAction, raw: RawExecutionOutcome) -> CargoValidationOutcome {
@@ -341,6 +345,11 @@ mod tests {
             (CargoAction::PythonLint, TestRunnerKind::Pytest, "ruff", vec!["src/app.py"]),
             (CargoAction::GoBuild, TestRunnerKind::GoTest, "go", vec!["go.mod", "main.go"]),
             (CargoAction::GoVet, TestRunnerKind::GoTest, "go", vec!["go.mod", "main.go"]),
+            (CargoAction::JavaScriptSyntax, TestRunnerKind::Vitest, "node", vec!["src/app.mjs", "src/util.cjs"]),
+            (CargoAction::JavaScriptLint, TestRunnerKind::Vitest, "node", vec!["src/app.js"]),
+            (CargoAction::TypeScriptSyntax, TestRunnerKind::Vitest, "node", vec!["src/app.tsx"]),
+            (CargoAction::TypeScriptTypecheck, TestRunnerKind::Vitest, "node", vec!["src/app.ts", "tsconfig.json"]),
+            (CargoAction::PhpLint, TestRunnerKind::PhpUnit, "php", vec!["src/app.php", "src/util.php"]),
         ];
         for (action, runner, name, targets) in cases {
             let mut trusted = cargo();
@@ -355,7 +364,7 @@ mod tests {
                 SandboxPolicy::default(), SandboxCapabilities::fully_enforced()).unwrap();
             assert!(!plan.sandbox.command.uses_shell);
             assert_eq!(plan.sandbox.status, ExecutionPlanStatus::Planned);
-            for invalid in ["../outside.py", "--help.py", "C:/outside.py", "src/a.py:stream"] {
+            for invalid in ["../outside.py", "--help.py", "C:/outside.py", "src/a.py:stream", "../outside.js", "--help.ts", "C:/outside.php"] {
                 let mut bad = targets.clone();
                 bad.push(invalid.into());
                 assert!(plan_repair_action(action, bad, trusted.clone(),

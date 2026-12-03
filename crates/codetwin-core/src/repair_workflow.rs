@@ -258,6 +258,7 @@ impl<'a> VerifiedRepairService<'a> {
                       AND q.status='completed' AND q.parser_completed=1
                       AND q.tests_passed=1 AND q.exit_code=0
                       AND q.project_manifest_sha256=v.manifest_sha256
+                      AND NOT EXISTS (SELECT 1 FROM repair_application_items i WHERE i.run_id=a.id AND lower(substr(i.relative_path,-4))='.jsx')
                       AND (
                         NOT EXISTS (SELECT 1 FROM repair_application_items i WHERE i.run_id=a.id AND (lower(substr(i.relative_path,-3)) IN ('.js','.mjs','.cjs') OR lower(substr(i.relative_path,-4)) IN ('.js','.mjs','.cjs')))
                         OR 2=(SELECT COUNT(*) FROM repair_web_validations c WHERE c.application_id=a.id AND c.status='passed'
