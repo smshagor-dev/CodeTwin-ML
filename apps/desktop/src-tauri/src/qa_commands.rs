@@ -19,6 +19,8 @@ use crate::data_dir::DataDirExt;
 static QA_DISCOVERY_RUNNING: AtomicBool = AtomicBool::new(false);
 static QA_EXECUTION_RUNNING: AtomicBool = AtomicBool::new(false);
 static QA_EXECUTION_CANCELLED: AtomicBool = AtomicBool::new(false);
+static REPAIR_SEQUENCE_RUNNING: AtomicBool = AtomicBool::new(false);
+static REPAIR_SEQUENCE_CANCELLED: AtomicBool = AtomicBool::new(false);
 
 fn hash_trusted_toolchain(value: &str) -> Result<String, String> {
     let path = Path::new(value);
@@ -292,59 +294,36 @@ fn check_repair_manifest(
 
 /// Cargo projects require both build and lint on the exact manifest used by
 /// the sandbox tests. Non-Cargo projects do not acquire a Cargo requirement.
+fn required_repair_actions(root_has_cargo: bool, paths: &[String]) -> Result<Vec<CargoAction>, String> {
+    use CargoAction::*;
+    let has = |ext: &str| paths.iter().any(|path| Path::new(path).extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case(ext)));
+    if has("jsx") { return Err("JSX validation is not supported; no complete repair verification claim is available.".into()); }
+    if has("rs") && !root_has_cargo { return Err("Rust repairs require a root Cargo manifest.".into()); }
+    let mut actions = Vec::new();
+    if root_has_cargo { actions.extend([Build, Lint]); }
+    if has("py") { actions.extend([PythonSyntax, PythonLint]); }
+    if has("go") { actions.extend([GoBuild, GoVet]); }
+    if ["js", "mjs", "cjs"].iter().any(|ext| has(ext)) { actions.extend([JavaScriptSyntax, JavaScriptLint]); }
+    if ["ts", "tsx", "mts", "cts"].iter().any(|ext| has(ext)) { actions.extend([TypeScriptSyntax, TypeScriptTypecheck]); }
+    if has("php") { actions.push(PhpLint); }
+    Ok(actions)
+}
+
+fn required_actions_for_application(db: &Database, application_id: &str, root: &Path) -> Result<Vec<CargoAction>, String> {
+    let mut stmt = db.connection().prepare("SELECT relative_path FROM repair_application_items WHERE run_id=?1 ORDER BY relative_path").map_err(|e| e.to_string())?;
+    let paths = stmt.query_map([application_id], |r| r.get::<_, String>(0)).map_err(|e| e.to_string())?
+        .collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?;
+    if paths.is_empty() { return Err("Missing application item evidence.".into()); }
+    required_repair_actions(root.join("Cargo.toml").try_exists().map_err(|e| e.to_string())?, &paths)
+}
+
 fn require_cargo_checks(db: &Database, application_id: &str, root: &Path, manifest: &str) -> Result<(), String> {
-    for (extension, first, second) in [(".py", "python_syntax", "python_lint"), (".go", "go_build", "go_vet")] {
-        let needed: bool = db.connection().query_row(
-            "SELECT EXISTS(SELECT 1 FROM repair_application_items WHERE run_id=?1 AND lower(substr(relative_path,-length(?2)))=?2)",
-            rusqlite::params![application_id, extension], |row| row.get(0),
+    for action in required_actions_for_application(db, application_id, root)? {
+        let passed: bool = db.connection().query_row(
+            "SELECT EXISTS(SELECT 1 FROM repair_all_validation_receipts WHERE application_id=?1 AND manifest_sha256=?2 AND action=?3 AND status='passed')",
+            rusqlite::params![application_id, manifest, action.as_str()], |row| row.get(0),
         ).map_err(|e| e.to_string())?;
-        if needed {
-            let count: i64 = db.connection().query_row(
-                "SELECT COUNT(*) FROM repair_language_validations WHERE application_id=?1 AND manifest_sha256=?2
-                 AND status='passed' AND action IN (?3,?4)",
-                rusqlite::params![application_id, manifest, first, second], |row| row.get(0),
-            ).map_err(|e| e.to_string())?;
-            if count != 2 {
-                return Err(format!("Repair requires passing {first} and {second} receipts on the same project manifest."));
-            }
-        }
-    }
-    let unsupported_jsx: bool = db.connection().query_row(
-        "SELECT EXISTS(SELECT 1 FROM repair_application_items WHERE run_id=?1 AND lower(substr(relative_path,-4))='.jsx')",
-        [application_id], |row| row.get(0),
-    ).map_err(|e| e.to_string())?;
-    if unsupported_jsx { return Err("JSX validation is not supported; no complete repair verification claim is available.".into()); }
-    // Do not let a test pass stand in for the required changed-language checks.
-    for (extensions, actions) in [
-        (&["js", "mjs", "cjs"][..], &["javascript_syntax", "javascript_lint"][..]),
-        (&["ts", "tsx", "mts", "cts"][..], &["typescript_syntax", "typescript_typecheck"][..]),
-        (&["php"][..], &["php_lint"][..]),
-    ] {
-        let paths: Vec<String> = {
-            let mut stmt = db.connection().prepare("SELECT relative_path FROM repair_application_items WHERE run_id=?1").map_err(|e| e.to_string())?;
-            let rows = stmt.query_map([application_id], |row| row.get::<_, String>(0)).map_err(|e| e.to_string())?;
-            rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?
-        };
-        if !paths.iter().any(|p| extensions.contains(&Path::new(p).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase().as_str())) { continue; }
-        for action in actions {
-            let passed: bool = db.connection().query_row(
-                "SELECT EXISTS(SELECT 1 FROM repair_web_validations WHERE application_id=?1 AND manifest_sha256=?2 AND action=?3 AND status='passed')",
-                rusqlite::params![application_id, manifest, action], |row| row.get(0),
-            ).map_err(|e| e.to_string())?;
-            if !passed { return Err(format!("Repair requires passing {action} on the same project manifest.")); }
-        }
-    }
-    if !root.join("Cargo.toml").try_exists().map_err(|e| e.to_string())? {
-        return Ok(());
-    }
-    let count: i64 = db.connection().query_row(
-        "SELECT COUNT(*) FROM repair_cargo_validations
-         WHERE application_id=?1 AND manifest_sha256=?2 AND status='passed'",
-        rusqlite::params![application_id, manifest],
-        |row| row.get(0),
-    ).map_err(|e| e.to_string())?;
-    if count != 2 {
-        return Err("Cargo repairs require passing sandbox build and lint receipts on the same approved project manifest before tests or final verification.".into());
+        if !passed { return Err(format!("Repair requires passing {} on the same project manifest.", action.as_str())); }
     }
     Ok(())
 }
@@ -763,4 +742,173 @@ pub(crate) async fn run_repair_cargo_validation(
         cargo_receipts(&db, &application.repair_id)?.into_iter().find(|r| r.application_id == application_id && r.action == action.as_str())
             .ok_or_else(|| "Cargo validation receipt unavailable.".into())
     }).await.map_err(|e| e.to_string())?
+}
+
+
+// A reviewed sequence coordinates only already prepared, immutable command
+// receipts. Every stage still enters its original strict execution boundary.
+// The sequence does not grant source mutation or model inference permission.
+#[derive(Debug, Clone, serde::Serialize)]
+pub(crate) struct RepairSequenceStage {
+    action: String,
+    status: String,
+    command: qa_execution::ExecutionCommand,
+    toolchain_sha256: String,
+    external_sha256: String,
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub(crate) struct RepairSequencePreview {
+    application_id: String,
+    qa_plan_id: String,
+    manifest_sha256: String,
+    stages: Vec<RepairSequenceStage>,
+    test_command: qa_execution::ExecutionCommand,
+    test_toolchain_sha256: String,
+    test_external_sha256: String,
+    digest: String,
+}
+
+fn sequence_preview(db: &Database, application_id: &str, qa_plan_id: &str) -> Result<RepairSequencePreview, String> {
+    let (application, root, items) = cargo_application(db, application_id)?;
+    let root = Path::new(&root);
+    let qa = QaExecutionService::new(db);
+    if !qa.availability().execution_enabled {
+        return Err("Strict sandbox unavailable; sequence cannot execute.".into());
+    }
+    let plan = qa.get_plan(qa_plan_id).map_err(|e| e.to_string())?.ok_or("Unknown QA plan.")?;
+    if plan.project_id != application.project_id
+        || plan.status != qa_execution::ExecutionPlanStatus::Approved
+        || plan.superseded_at.is_some() || !plan.blocking_reasons.is_empty()
+        || !plan.toolchain.trusted_by_user || plan.command.uses_shell
+        || plan.capabilities != qa_execution::SandboxCapabilities::fully_enforced() {
+        return Err("Select an active, strict, user-approved QA plan for this application.".into());
+    }
+    if read_repair_validations(db, &application.repair_id)?.iter().any(|v| v.application_id == application_id) {
+        return Err("This application already has a test receipt. Review existing evidence; never replay it.".into());
+    }
+    let manifest = plan.approved_project_manifest.as_ref().ok_or("QA manifest missing.")?.sha256.clone();
+    let test_external_sha256 = plan.approved_external_read_surface.as_ref().ok_or("QA runtime provenance missing.")?.sha256.clone();
+    let test_toolchain_sha256 = plan.toolchain.sha256.clone().ok_or("QA toolchain hash missing.")?;
+    check_repair_manifest(root, &plan, &items, &manifest)?;
+    let required = required_actions_for_application(db, application_id, root)?;
+    let receipts = cargo_receipts(db, &application.repair_id)?;
+    let mut stages = Vec::new();
+    let mut exact_plans = Vec::new();
+    for action in required {
+        let receipt = receipts.iter().find(|r| r.application_id == application_id && r.action == action.as_str())
+            .ok_or_else(|| format!("Prepare {} before reviewing the sequence.", action.as_str()))?;
+        if receipt.plan.action != action || receipt.manifest_sha256 != manifest
+            || receipt.plan.sandbox.approved_project_manifest_sha256.as_deref() != Some(manifest.as_str())
+            || receipt.plan.sandbox.request.targets != action_targets(action, root, &items)?
+            || !matches!(receipt.status.as_str(), "planned" | "passed") {
+            return Err(format!("{} is stale, incomplete or not eligible for execution.", action.as_str()));
+        }
+        if receipt.status == "passed" && !receipt.result.as_ref().is_some_and(|result| result.action == action && result.command_passed == Some(true) && result.exit_code == Some(0)) {
+            return Err(format!("{} has no passing command evidence.", action.as_str()));
+        }
+        if receipt.plan.sandbox.command.uses_shell || !receipt.plan.sandbox.toolchain.trusted_by_user
+            || receipt.plan.sandbox.capabilities != qa_execution::SandboxCapabilities::fully_enforced() {
+            return Err("Sequence includes an untrusted or non-strict command.".into());
+        }
+        stages.push(RepairSequenceStage {
+            action: action.as_str().into(),
+            status: receipt.status.clone(),
+            command: receipt.plan.sandbox.command.clone(),
+            toolchain_sha256: receipt.plan.sandbox.toolchain.sha256.clone().ok_or("Stage toolchain hash missing.")?,
+            external_sha256: receipt.plan.sandbox.approved_external_read_surface.as_ref().ok_or("Stage runtime provenance missing.")?.sha256.clone(),
+        });
+        exact_plans.push((&receipt.plan, &receipt.status));
+    }
+    let digest_payload = serde_json::to_vec(&(application_id, qa_plan_id, &manifest, &exact_plans, &plan))
+        .map_err(|e| e.to_string())?;
+    Ok(RepairSequencePreview {
+        application_id: application_id.into(), qa_plan_id: qa_plan_id.into(), manifest_sha256: manifest,
+        stages, test_command: plan.command, test_toolchain_sha256, test_external_sha256,
+        digest: format!("{:x}", Sha256::digest(digest_payload)),
+    })
+}
+
+#[tauri::command]
+pub(crate) async fn preview_repair_sequence(application_id: String, qa_plan_id: String, state: tauri::State<'_, crate::AppState>) -> Result<RepairSequencePreview, String> {
+    let database_path = state.database_path.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let db = Database::open(database_path).map_err(|e| e.to_string())?;
+        sequence_preview(&db, &application_id, &qa_plan_id)
+    }).await.map_err(|e| e.to_string())?
+}
+
+struct SequenceGuard;
+impl Drop for SequenceGuard {
+    fn drop(&mut self) {
+        REPAIR_SEQUENCE_CANCELLED.store(false, Ordering::SeqCst);
+        REPAIR_SEQUENCE_RUNNING.store(false, Ordering::SeqCst);
+    }
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub(crate) struct RepairSequenceResult {
+    outcome: String,
+    stopped_stage: String,
+    detail: String,
+}
+
+#[tauri::command]
+pub(crate) fn cancel_repair_sequence() -> bool {
+    if !REPAIR_SEQUENCE_RUNNING.load(Ordering::SeqCst) { return false; }
+    REPAIR_SEQUENCE_CANCELLED.store(true, Ordering::SeqCst);
+    cancel_qa_execution();
+    true
+}
+
+#[tauri::command]
+pub(crate) async fn run_reviewed_repair_sequence(
+    application_id: String, qa_plan_id: String, reviewed_digest: String,
+    consent: bool, rollback_on_nonpass: bool, state: tauri::State<'_, crate::AppState>,
+) -> Result<RepairSequenceResult, String> {
+    if !consent { return Err("Explicit approval of the reviewed validation sequence is required.".into()); }
+    if REPAIR_SEQUENCE_RUNNING.swap(true, Ordering::SeqCst) { return Err("Another repair sequence is running.".into()); }
+    let _guard = SequenceGuard;
+    REPAIR_SEQUENCE_CANCELLED.store(false, Ordering::SeqCst);
+    let preview = preview_repair_sequence(application_id.clone(), qa_plan_id.clone(), state.clone()).await?;
+    if preview.digest != reviewed_digest {
+        return Err("Validation sequence changed after review. Load and review it again.".into());
+    }
+    for stage in preview.stages {
+        if REPAIR_SEQUENCE_CANCELLED.load(Ordering::SeqCst) {
+            return Ok(RepairSequenceResult { outcome: "cancelled".into(), stopped_stage: stage.action, detail: "Cancelled before the next stage. Review existing receipts.".into() });
+        }
+        if stage.status == "passed" { continue; }
+        let action: CargoAction = serde_json::from_value(serde_json::Value::String(stage.action.clone())).map_err(|e| e.to_string())?;
+        // Each existing command revalidates the application, exact immutable
+        // plan, project manifest and runtime before launching the sandbox.
+        let receipt = run_repair_cargo_validation(application_id.clone(), action,
+            preview.manifest_sha256.clone(), true, rollback_on_nonpass, state.clone()).await?;
+        if receipt.status != "passed" {
+            return Ok(RepairSequenceResult { outcome: receipt.status, stopped_stage: stage.action,
+                detail: format!("{} Rollback: {}", receipt.detail, receipt.rollback_status.as_deref().unwrap_or("not recorded")) });
+        }
+    }
+    if REPAIR_SEQUENCE_CANCELLED.load(Ordering::SeqCst) {
+        return Ok(RepairSequenceResult { outcome: "cancelled".into(), stopped_stage: "test".into(), detail: "Cancelled before tests. No final verification claim.".into() });
+    }
+    let result = validate_applied_repair(application_id, qa_plan_id, true, rollback_on_nonpass, state).await?;
+    Ok(RepairSequenceResult { outcome: result.outcome, stopped_stage: "test".into(), detail: result.detail })
+}
+
+#[cfg(test)]
+mod repair_sequence_tests {
+    use super::*;
+    #[test]
+    fn required_actions_are_ordered_and_deduplicated() {
+        let paths = ["src/lib.rs", "src/a.PY", "src/b.py", "src/main.go", "src/a.mjs", "src/b.cjs", "src/a.tsx", "src/b.mts", "src/a.php"].map(str::to_owned);
+        let actions = required_repair_actions(true, &paths).unwrap();
+        assert_eq!(actions, [CargoAction::Build, CargoAction::Lint, CargoAction::PythonSyntax, CargoAction::PythonLint, CargoAction::GoBuild, CargoAction::GoVet, CargoAction::JavaScriptSyntax, CargoAction::JavaScriptLint, CargoAction::TypeScriptSyntax, CargoAction::TypeScriptTypecheck, CargoAction::PhpLint]);
+    }
+    #[test]
+    fn unsupported_jsx_and_missing_rust_manifest_block_sequence() {
+        assert!(required_repair_actions(false, &["a.jsx".into()]).is_err());
+        assert!(required_repair_actions(false, &["a.rs".into()]).is_err());
+        assert!(required_repair_actions(false, &["README.md".into()]).unwrap().is_empty());
+    }
 }

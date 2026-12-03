@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 
 import { useWorkspace } from "./workspace/WorkspaceContext";
 import { CargoRepairChecks } from "./CargoRepairChecks";
+import { RepairValidationSequence } from "./RepairValidationSequence";
 
 type AnalysisStatus = "queued" | "running" | "completed" | "failed" | "cancelled" | "interrupted";
 type PlanFilter = "all" | "draft" | "approved" | "applied" | "verified" | "rejected" | "superseded";
@@ -907,6 +908,8 @@ export function RepairWorkspace() {
                           <label><input type="checkbox" checked={qaConsent} disabled={busy || !qaPlanId} onChange={e => setQaConsent(e.target.checked)} /> Permit execution of this approved sandbox test plan.</label>
                           <label><input type="checkbox" checked={rollbackConsent} disabled={busy || !qaPlanId} onChange={e => setRollbackConsent(e.target.checked)} /> Restore verified backups automatically if no passing verdict is obtained.</label>
                           <button disabled={busy || !qaConsent || !qaPlanId} onClick={() => void validateRepair(run.id)}>Validate applied repair</button>
+                          <RepairValidationSequence key={run.id + ":" + qaPlanId} applicationId={run.id} qaPlanId={qaPlanId} busy={busy}
+                            onBusyChange={setBusy} onUpdated={async () => { await loadPlanDetails(run.repair_id); if (projectId) await loadProjectData(projectId, "all"); }} />
                         </section>
                       )}
                       {qaEvidence.filter(e => e.application_id === run.id).map(e => <section key={e.application_id}>
