@@ -15,6 +15,37 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  repair-lockfile-proposal:
+    # Temporary read-only recovery job. The ordinary npm ci gates still run
+    # against the committed lockfile; this job only proposes a replacement.
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+      - name: Regenerate npm lock from manifests
+        run: npm install --package-lock-only --ignore-scripts --no-audit --no-fund
+      - name: Verify proposed lock with clean install
+        run: npm ci --ignore-scripts
+      - name: Publish proposed lock bytes for review
+        run: |
+          node --input-type=module -e '
+            import fs from "node:fs";
+            import crypto from "node:crypto";
+            const bytes = fs.readFileSync("package-lock.json");
+            const encoded = bytes.toString("base64");
+            console.log("REPAIR_LOCK_SHA256:" + crypto.createHash("sha256").update(bytes).digest("hex"));
+            console.log("REPAIR_LOCK_SIZE:" + bytes.length);
+            for (let i=0; i<encoded.length; i+=1024) console.log("REPAIR_LOCK_CHUNK:" + String(i/1024).padStart(6,"0") + ":" + encoded.slice(i,i+1024));
+          '
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: repair-lockfile-proposal
+          path: package-lock.json
+          if-no-files-found: error
+
   repair-agent:
     # Independent focused compilation; existing full CI stays mandatory.
     runs-on: ubuntu-latest
