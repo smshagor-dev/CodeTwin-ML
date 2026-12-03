@@ -309,6 +309,26 @@ fn require_cargo_checks(db: &Database, application_id: &str, root: &Path, manife
             }
         }
     }
+    // Do not let a test pass stand in for the required changed-language checks.
+    for (extensions, actions) in [
+        (&["js", "mjs", "cjs"][..], &["javascript_syntax", "javascript_lint"][..]),
+        (&["ts", "tsx", "mts", "cts"][..], &["typescript_syntax", "typescript_typecheck"][..]),
+        (&["php"][..], &["php_lint"][..]),
+    ] {
+        let paths: Vec<String> = {
+            let mut stmt = db.connection().prepare("SELECT relative_path FROM repair_application_items WHERE run_id=?1").map_err(|e| e.to_string())?;
+            let rows = stmt.query_map([application_id], |row| row.get::<_, String>(0)).map_err(|e| e.to_string())?;
+            rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?
+        };
+        if !paths.iter().any(|p| extensions.contains(&Path::new(p).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase().as_str())) { continue; }
+        for action in actions {
+            let passed: bool = db.connection().query_row(
+                "SELECT EXISTS(SELECT 1 FROM repair_web_validations WHERE application_id=?1 AND manifest_sha256=?2 AND action=?3 AND status='passed')",
+                rusqlite::params![application_id, manifest, action], |row| row.get(0),
+            ).map_err(|e| e.to_string())?;
+            if !passed { return Err(format!("Repair requires passing {action} on the same project manifest.")); }
+        }
+    }
     if !root.join("Cargo.toml").try_exists().map_err(|e| e.to_string())? {
         return Ok(());
     }
@@ -555,13 +575,14 @@ fn cargo_application(db: &Database, application_id: &str) -> Result<(codetwin_co
 // originate in model output or user-provided strings.
 fn validation_tables(action: CargoAction) -> (&'static str, &'static str) {
     if action.is_cargo() { ("repair_cargo_validations", "repair_cargo_rollbacks") }
+    else if action.is_web() { ("repair_web_validations", "repair_web_rollbacks") }
     else { ("repair_language_validations", "repair_language_rollbacks") }
 }
 
 fn action_targets(action: CargoAction, root: &Path, items: &[codetwin_core::RepairApplicationItemRecord]) -> Result<Vec<String>, String> {
     if action.is_cargo() { return Ok(vec!["Cargo.toml".into(), "Cargo.lock".into()]); }
     let mut targets: Vec<String> = items.iter()
-        .filter(|item| Path::new(&item.relative_path).extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref() == action.extension())
+        .filter(|item| action.matches_source(&item.relative_path))
         .map(|item| item.relative_path.replace('\\', "/")).collect();
     if targets.is_empty() { return Err("No applied file matches this validation language.".into()); }
     if action.extension() == Some("go") {
@@ -579,6 +600,7 @@ fn action_targets(action: CargoAction, root: &Path, items: &[codetwin_core::Repa
         }
         targets.push("go.mod".into());
     }
+    if action == CargoAction::TypeScriptTypecheck { targets.push("tsconfig.json".into()); }
     targets.sort();
     targets.dedup();
     Ok(targets)

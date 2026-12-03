@@ -259,6 +259,21 @@ impl<'a> VerifiedRepairService<'a> {
                       AND q.tests_passed=1 AND q.exit_code=0
                       AND q.project_manifest_sha256=v.manifest_sha256
                       AND (
+                        NOT EXISTS (SELECT 1 FROM repair_application_items i WHERE i.run_id=a.id AND (lower(substr(i.relative_path,-3)) IN ('.js','.mjs','.cjs') OR lower(substr(i.relative_path,-4)) IN ('.js','.mjs','.cjs')))
+                        OR 2=(SELECT COUNT(*) FROM repair_web_validations c WHERE c.application_id=a.id AND c.status='passed'
+                              AND c.manifest_sha256=v.manifest_sha256 AND c.action IN ('javascript_syntax','javascript_lint'))
+                      )
+                      AND (
+                        NOT EXISTS (SELECT 1 FROM repair_application_items i WHERE i.run_id=a.id AND (lower(substr(i.relative_path,-3)) IN ('.ts','.tsx','.mts','.cts') OR lower(substr(i.relative_path,-4)) IN ('.ts','.tsx','.mts','.cts')))
+                        OR 2=(SELECT COUNT(*) FROM repair_web_validations c WHERE c.application_id=a.id AND c.status='passed'
+                              AND c.manifest_sha256=v.manifest_sha256 AND c.action IN ('typescript_syntax','typescript_typecheck'))
+                      )
+                      AND (
+                        NOT EXISTS (SELECT 1 FROM repair_application_items i WHERE i.run_id=a.id AND (lower(substr(i.relative_path,-3)) IN ('.php') OR lower(substr(i.relative_path,-4)) IN ('.php')))
+                        OR 1=(SELECT COUNT(*) FROM repair_web_validations c WHERE c.application_id=a.id AND c.status='passed'
+                              AND c.manifest_sha256=v.manifest_sha256 AND c.action IN ('php_lint'))
+                      )
+                      AND (
                         NOT EXISTS (SELECT 1 FROM repair_application_items i WHERE i.run_id=a.id AND lower(substr(i.relative_path,-3))='.py')
                         OR 2=(SELECT COUNT(*) FROM repair_language_validations c WHERE c.application_id=a.id AND c.status='passed'
                               AND c.manifest_sha256=v.manifest_sha256 AND c.action IN ('python_syntax','python_lint'))

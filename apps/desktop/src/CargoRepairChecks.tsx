@@ -1,8 +1,8 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 
-type Action = "build" | "lint" | "python_syntax" | "python_lint" | "go_build" | "go_vet";
-const LABELS: Record<Action, string> = { build: "Cargo build", lint: "Clippy lint", python_syntax: "Python syntax", python_lint: "Ruff lint", go_build: "Go build", go_vet: "Go vet" };
+type Action = "build" | "lint" | "python_syntax" | "python_lint" | "go_build" | "go_vet" | "javascript_syntax" | "javascript_lint" | "typescript_syntax" | "typescript_typecheck" | "php_lint";
+const LABELS: Record<Action, string> = { build: "Cargo build", lint: "Clippy lint", python_syntax: "Python syntax", python_lint: "Ruff lint", go_build: "Go build", go_vet: "Go vet", javascript_syntax: "JavaScript syntax", javascript_lint: "ESLint (fixed rules)", typescript_syntax: "TypeScript syntax", typescript_typecheck: "TypeScript compiler check", php_lint: "PHP syntax lint" };
 type CargoReceipt = {
   application_id: string;
   action: Action;
@@ -64,7 +64,7 @@ export function CargoRepairChecks({ applicationId, repairId, applied, changedPat
       update(await invoke<CargoReceipt>("prepare_repair_cargo_validation", {
         applicationId, action, consent: true,
         toolchain: {
-          runner: action.startsWith("python_") ? "pytest" : action.startsWith("go_") ? "go_test" : "rust_cargo_test", executable_path: executable.trim(), version: version.trim(),
+          runner: action.startsWith("python_") ? "pytest" : action.startsWith("go_") ? "go_test" : action === "php_lint" ? "php_unit" : action.startsWith("javascript_") || action.startsWith("typescript_") ? "vitest" : "rust_cargo_test", executable_path: executable.trim(), version: version.trim(),
           sha256: null, trusted_by_user: true,
           declared_external_read_roots: external.map((path, i) => ({ kind: i === 0 ? "runtime_root" : "toolchain_support", path })),
         },
@@ -97,15 +97,18 @@ export function CargoRepairChecks({ applicationId, repairId, applied, changedPat
   const actions: Action[] = ["build", "lint"];
   if (changedPaths.some(path => path.toLowerCase().endsWith(".py"))) actions.push("python_syntax", "python_lint");
   if (changedPaths.some(path => path.toLowerCase().endsWith(".go"))) actions.push("go_build", "go_vet");
+  if (changedPaths.some(path => /\.(js|mjs|cjs)$/i.test(path))) actions.push("javascript_syntax", "javascript_lint");
+  if (changedPaths.some(path => /\.(ts|tsx|mts|cts)$/i.test(path))) actions.push("typescript_syntax", "typescript_typecheck");
+  if (changedPaths.some(path => /\.php$/i.test(path))) actions.push("php_lint");
   if (!applied && !receipts.length) return null;
   return (
     <details className="ws-tool-disclosure" open={applied}>
       <summary>Language-specific sandbox checks</summary>
-      <p>Cargo build/Clippy (root Cargo.toml and Cargo.lock), Python syntax/Ruff (changed .py files), Go build/vet (root go.mod). Required checks must pass on the same manifest. No shell, network or host fallback.</p>
+      <p>Cargo build/Clippy (root Cargo.toml and Cargo.lock), Python syntax/Ruff (changed .py files), Go build/vet (root go.mod), JavaScript syntax/fixed ESLint rules, TypeScript syntax/compiler check (root tsconfig.json), PHP syntax lint. Provision trusted Node with sibling node_modules/typescript and eslint when required. Required checks must pass on the same manifest. No shell, network or host fallback.</p>
       {error && <p role="alert" className="error banner">{error}</p>}
       {applied && actions.some(action => !receipts.some(r => r.action === action)) && (
         <div>
-          <label>Absolute executable path (Cargo, Python, Ruff or Go as appropriate)<input value={executable} disabled={disabled} onChange={e => { setExecutable(e.target.value); setTrusted(false); }} /></label>
+          <label>Absolute executable path (Cargo, Python, Ruff, Go, Node or PHP as appropriate)<input value={executable} disabled={disabled} onChange={e => { setExecutable(e.target.value); setTrusted(false); }} /></label>
           <label>Toolchain version<input value={version} disabled={disabled} onChange={e => { setVersion(e.target.value); setTrusted(false); }} /></label>
           <label>Explicit trusted runtime/support roots, one absolute directory per line
             <textarea rows={3} value={roots} disabled={disabled} onChange={e => { setRoots(e.target.value); setTrusted(false); }} />
