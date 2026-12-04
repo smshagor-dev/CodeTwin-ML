@@ -16,7 +16,7 @@ const origin = 'http://127.0.0.1:4174';
     browser = await chromium.launch({ headless: true, ...(process.env.CHROMIUM_EXECUTABLE ? { executablePath: process.env.CHROMIUM_EXECUTABLE } : {}), args: ['--no-sandbox'] });
     const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
     const errors = [];
-    page.on('pageerror', error => errors.push(error.message));
+    page.on('pageerror', error => { errors.push(error.message); console.error('Browser page error:', error.message); });
     await page.addInitScript(() => {
       window.fixture = {};
       const date = '2026-10-11T05:00:00Z';
@@ -24,6 +24,9 @@ const origin = 'http://127.0.0.1:4174';
       window.isTauri = true;
       window.__TAURI_INTERNALS__ = { invoke: async (command, args = {}) => {
         const f = window.fixture;
+        // Nullable backend records are not arrays: [] is truthy and would
+        // render a nonexistent checkpoint/deep scan with undefined counters.
+        if (command === 'project_index_checkpoint' || command === 'deep_scan_status') return null;
         if (command === 'discover_project') return { languages: ['typescript'], frameworks: [], package_managers: [], build_systems: [], test_frameworks: [], databases: [], ci_providers: [], project_kinds: [] };
         if (command === 'index_history') return [];
         if (command === 'git_review_status') {
