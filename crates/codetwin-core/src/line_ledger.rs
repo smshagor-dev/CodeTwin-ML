@@ -414,8 +414,8 @@ mod tests {
         let src = "class Account\n\n  # balance\n  def charge; system(\"x\"); end\nend\n";
         let scan = scan_lexical(src, &detection);
 
-        let written =
-            record_file_ledger(db.connection(), &ctx(detection.tier), &scan.ledger).expect("record");
+        let written = record_file_ledger(db.connection(), &ctx(detection.tier), &scan.ledger)
+            .expect("record");
         assert!(written >= 1);
 
         let coverage = coverage_for_run(db.connection(), "proj1", "run1").expect("coverage");
@@ -424,7 +424,10 @@ mod tests {
         assert!(coverage.is_fully_accounted());
         assert_eq!(coverage.blank_lines, scan.ledger.blank as u64);
         assert_eq!(coverage.comment_lines, scan.ledger.comment as u64);
-        assert_eq!(coverage.analyzed_lines, scan.ledger.lexically_analyzed as u64);
+        assert_eq!(
+            coverage.analyzed_lines,
+            scan.ledger.lexically_analyzed as u64
+        );
     }
 
     #[test]
@@ -535,7 +538,9 @@ mod tests {
         record_file_ledger(db.connection(), &ts, &ts_ledger).expect("ts");
 
         assert_eq!(
-            latest_run_id(db.connection(), "p").expect("latest").as_deref(),
+            latest_run_id(db.connection(), "p")
+                .expect("latest")
+                .as_deref(),
             Some("r1")
         );
 

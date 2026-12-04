@@ -150,9 +150,8 @@ mod tests {
     #[test]
     fn empty_findings_write_nothing() {
         let db = crate::db::Database::open_in_memory().expect("db");
-        let n =
-            persist_lexical_findings(db.connection(), "proj", "run", None, "x.rb", "hash", &[])
-                .expect("persist");
+        let n = persist_lexical_findings(db.connection(), "proj", "run", None, "x.rb", "hash", &[])
+            .expect("persist");
         assert_eq!(n, 0);
     }
 }

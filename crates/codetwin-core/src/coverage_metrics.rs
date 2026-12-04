@@ -107,8 +107,9 @@ fn count_findings_in_runs(
         .map(|i| format!("?{}", i + 2))
         .collect::<Vec<_>>()
         .join(",");
-    let sql =
-        format!("SELECT COUNT(*) FROM findings WHERE project_id = ?1 AND run_id IN ({placeholders})");
+    let sql = format!(
+        "SELECT COUNT(*) FROM findings WHERE project_id = ?1 AND run_id IN ({placeholders})"
+    );
     let mut args: Vec<&str> = Vec::with_capacity(run_ids.len() + 1);
     args.push(project_id);
     args.extend_from_slice(run_ids);
@@ -346,7 +347,11 @@ pub fn compute_scoped(
     )?;
 
     let (inventory_denominator, inventory_numerator, missing_files) = if acc.has_inventory {
-        (acc.inventory_files, acc.ledgered_files, acc.missing_from_ledger)
+        (
+            acc.inventory_files,
+            acc.ledgered_files,
+            acc.missing_from_ledger,
+        )
     } else {
         let denom = files_scanned.max(files_ledgered);
         (denom, files_ledgered, denom.saturating_sub(files_ledgered))
@@ -472,8 +477,7 @@ pub fn compute_scoped(
     // Run-scoped via the route snapshot: counts the routes in THIS index run's
     // source snapshot (incremental-safe — unchanged routes are included), not a
     // project-cumulative total that would mix other revisions' routes.
-    let routes_discovered =
-        crate::route_snapshot::route_count(connection, project_id, run_id)?;
+    let routes_discovered = crate::route_snapshot::route_count(connection, project_id, run_id)?;
     let route_breakdown =
         crate::route_snapshot::membership_breakdown(connection, project_id, run_id)?;
     let route_discovery = CoverageMetric {
@@ -662,7 +666,10 @@ mod tests {
                 denominator,
                 percentage,
             } => {
-                assert!(numerator < denominator, "missing file must lower line coverage");
+                assert!(
+                    numerator < denominator,
+                    "missing file must lower line coverage"
+                );
                 assert!(percentage < 100.0);
             }
             other => panic!("expected ratio against the independent inventory, got {other:?}"),
@@ -695,7 +702,12 @@ mod tests {
         // Latest verdict is false_positive; confirmed must be 0, verified counts once.
         assert_eq!(v.details["confirmed_vulnerabilities"].as_u64().unwrap(), 0);
         assert_eq!(v.details["false_positive"].as_u64().unwrap(), 1);
-        if let CoverageValue::Ratio { numerator, denominator, .. } = v.value {
+        if let CoverageValue::Ratio {
+            numerator,
+            denominator,
+            ..
+        } = v.value
+        {
             assert_eq!(numerator, 1, "counted once");
             assert!(numerator <= denominator, "verified never exceeds findings");
         } else {
@@ -712,7 +724,11 @@ mod tests {
             .index_project(dir.path())
             .expect("index");
         let metrics = compute(db.connection(), &summary.project_id, &summary.run_id).unwrap();
-        for id in ["file_inventory", "analyzer_execution", "vulnerability_verification"] {
+        for id in [
+            "file_inventory",
+            "analyzer_execution",
+            "vulnerability_verification",
+        ] {
             assert!(
                 matches!(metric(&metrics, id).value, CoverageValue::Unmeasured { .. }),
                 "{id} must be Unmeasured for an empty project, not 0%/100%"
@@ -773,7 +789,9 @@ mod tests {
             other => panic!("expected ratio, got {other:?}"),
         }
         assert_eq!(
-            verification.details["confirmed_vulnerabilities"].as_u64().unwrap(),
+            verification.details["confirmed_vulnerabilities"]
+                .as_u64()
+                .unwrap(),
             0
         );
     }
@@ -799,7 +817,10 @@ mod tests {
                 |r| r.get(0),
             )
             .unwrap();
-        assert_eq!(null_count, 1, "binary line count must be unknown (NULL), not 0");
+        assert_eq!(
+            null_count, 1,
+            "binary line count must be unknown (NULL), not 0"
+        );
 
         let metrics = compute(db.connection(), &summary.project_id, &summary.run_id).unwrap();
         let lines = metric(&metrics, "source_line_accounting");
@@ -827,7 +848,10 @@ mod tests {
                 |r| r.get(0),
             )
             .unwrap();
-        assert_eq!(completed, 0, "incomplete coverage must never be marked completed");
+        assert_eq!(
+            completed, 0,
+            "incomplete coverage must never be marked completed"
+        );
     }
 
     #[test]
@@ -848,7 +872,10 @@ mod tests {
                 |r| r.get(0),
             )
             .unwrap();
-        assert!(unchanged >= 1, "unchanged files must be inventoried on rescan");
+        assert!(
+            unchanged >= 1,
+            "unchanged files must be inventoried on rescan"
+        );
     }
 
     #[test]
@@ -997,12 +1024,20 @@ mod tests {
         // neither inherits the other's totals (no project-cumulative contamination).
         let ma = compute(db.connection(), &a.project_id, &a.run_id).unwrap();
         let va = metric(&ma, "vulnerability_verification");
-        assert_eq!(va.details["total_findings"].as_u64().unwrap(), 1, "A sees only its own finding");
+        assert_eq!(
+            va.details["total_findings"].as_u64().unwrap(),
+            1,
+            "A sees only its own finding"
+        );
         assert_eq!(va.details["confirmed_vulnerabilities"].as_u64().unwrap(), 1);
 
         let mb = compute(db.connection(), &b.project_id, &b.run_id).unwrap();
         let vb = metric(&mb, "vulnerability_verification");
-        assert_eq!(vb.details["total_findings"].as_u64().unwrap(), 1, "B does not inherit A's finding");
+        assert_eq!(
+            vb.details["total_findings"].as_u64().unwrap(),
+            1,
+            "B does not inherit A's finding"
+        );
         assert_eq!(
             vb.details["confirmed_vulnerabilities"].as_u64().unwrap(),
             0,

@@ -166,7 +166,8 @@ impl<'a> CodeQualityService<'a> {
         let symbol_count: i64 = self.database.connection().query_row(
             "SELECT COUNT(*) FROM symbols s JOIN files f ON f.id=s.file_id
              WHERE s.project_id=?1 AND s.is_active=1 AND f.is_active=1",
-            [project_id], |r| r.get(0),
+            [project_id],
+            |r| r.get(0),
         )?;
         let edge_count: i64 = self.database.connection().query_row(
             "SELECT COUNT(*) FROM import_references i
@@ -174,15 +175,22 @@ impl<'a> CodeQualityService<'a> {
              JOIN files target ON target.id=i.resolved_target_file_id
              WHERE i.project_id=?1 AND i.resolution_state='resolved_local'
                AND source.is_active=1 AND target.is_active=1",
-            [project_id], |r| r.get(0),
+            [project_id],
+            |r| r.get(0),
         )?;
-        if to_usize(symbol_count)>MAX_SYMBOLS || to_usize(edge_count)>MAX_IMPORT_EDGES {
+        if to_usize(symbol_count) > MAX_SYMBOLS || to_usize(edge_count) > MAX_IMPORT_EDGES {
             return spooled::analyze_large(
-                self.database.connection(), project_id, &run_id, started
-            ).inspect_err(|_| {
+                self.database.connection(),
+                project_id,
+                &run_id,
+                started,
+            )
+            .inspect_err(|_| {
                 let _ = finish_run(
-                    self.database.connection(), &run_id,
-                    AnalysisStatus::Failed, elapsed_ms(started),
+                    self.database.connection(),
+                    &run_id,
+                    AnalysisStatus::Failed,
+                    elapsed_ms(started),
                 );
             });
         }

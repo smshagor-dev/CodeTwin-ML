@@ -8,8 +8,8 @@ use std::{
 
 use rusqlite::{params, Connection, OptionalExtension, Params};
 use serde_json::{json, Value};
-use source_indexer::{IndexResult, IndexedFile, IndexedImportBinding, IndexedSymbol, ParseState};
 pub use source_indexer::IndexProgress;
+use source_indexer::{IndexResult, IndexedFile, IndexedImportBinding, IndexedSymbol, ParseState};
 use thiserror::Error;
 
 use crate::{
@@ -192,23 +192,32 @@ impl<'a> ProjectIndexService<'a> {
     }
 
     /// A persisted incomplete source import can resume with the same project path.
-    pub fn checkpoint(&self, project_id: &str) -> Result<Option<IndexCheckpoint>, IndexServiceError> {
-        self.database.connection().query_row(
-            "SELECT r.project_id, r.run_id, COUNT(f.relative_path_identity),
+    pub fn checkpoint(
+        &self,
+        project_id: &str,
+    ) -> Result<Option<IndexCheckpoint>, IndexServiceError> {
+        self.database
+            .connection()
+            .query_row(
+                "SELECT r.project_id, r.run_id, COUNT(f.relative_path_identity),
                     r.updated_at, r.status
              FROM source_index_stream_runs r
              LEFT JOIN source_index_stream_files f ON f.project_id = r.project_id
              WHERE r.project_id = ?1
              GROUP BY r.project_id, r.run_id, r.updated_at, r.status",
-            [project_id],
-            |row| Ok(IndexCheckpoint {
-                project_id: row.get(0)?,
-                run_id: row.get(1)?,
-                staged_files: to_usize(row.get::<_, i64>(2)?),
-                updated_at: row.get(3)?,
-                status: row.get(4)?,
-            }),
-        ).optional().map_err(Into::into)
+                [project_id],
+                |row| {
+                    Ok(IndexCheckpoint {
+                        project_id: row.get(0)?,
+                        run_id: row.get(1)?,
+                        staged_files: to_usize(row.get::<_, i64>(2)?),
+                        updated_at: row.get(3)?,
+                        status: row.get(4)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(Into::into)
     }
 
     pub fn open_project(&self, root: impl AsRef<Path>) -> Result<ProjectRecord, IndexServiceError> {
@@ -328,7 +337,11 @@ impl<'a> ProjectIndexService<'a> {
                 progress_seq.set(seq);
                 // Progress is observability: a write failure never fails the scan.
                 let _ = crate::scan_progress::record_indexer_event(
-                    conn, &project.id, &run_id, seq, &event,
+                    conn,
+                    &project.id,
+                    &run_id,
+                    seq,
+                    &event,
                 );
             };
             source_indexer::index_project_with_cancel_and_progress(
@@ -387,7 +400,13 @@ impl<'a> ProjectIndexService<'a> {
                     ($p:expr, $detail:expr) => {{
                         seq += 1;
                         let _ = crate::scan_progress::record_phase_event(
-                            conn, &project.id, &run_id, seq, $p, $detail, files,
+                            conn,
+                            &project.id,
+                            &run_id,
+                            seq,
+                            $p,
+                            $detail,
+                            files,
                         );
                     }};
                 }
@@ -694,26 +713,54 @@ fn build_scan_inventory(
     // write cannot be mistaken for complete coverage.
     for indexed in &result.indexed_files {
         record_inventory_entry(
-            connection, project, run_id, root, case_insensitive,
-            &indexed.relative_path, "indexed", Some(&indexed.content_hash), None,
+            connection,
+            project,
+            run_id,
+            root,
+            case_insensitive,
+            &indexed.relative_path,
+            "indexed",
+            Some(&indexed.content_hash),
+            None,
         )?;
     }
     for path in &result.unchanged_files {
         record_inventory_entry(
-            connection, project, run_id, root, case_insensitive,
-            path, "unchanged", None, None,
+            connection,
+            project,
+            run_id,
+            root,
+            case_insensitive,
+            path,
+            "unchanged",
+            None,
+            None,
         )?;
     }
     for entry in &result.inventoried_unparsed {
         record_inventory_entry(
-            connection, project, run_id, root, case_insensitive,
-            &entry.relative_path, "inventoried_unparsed", None, None,
+            connection,
+            project,
+            run_id,
+            root,
+            case_insensitive,
+            &entry.relative_path,
+            "inventoried_unparsed",
+            None,
+            None,
         )?;
     }
     for skipped in &result.skipped_files {
         record_inventory_entry(
-            connection, project, run_id, root, case_insensitive,
-            &skipped.relative_path, "skipped", None, Some(&skipped.reason),
+            connection,
+            project,
+            run_id,
+            root,
+            case_insensitive,
+            &skipped.relative_path,
+            "skipped",
+            None,
+            Some(&skipped.reason),
         )?;
     }
     Ok(())
@@ -810,12 +857,15 @@ fn record_inventory_entry(
                             status = "binary".to_string();
                         }
                     } else {
-                        line_count =
-                            Some(String::from_utf8_lossy(&bytes).lines().count() as i64);
+                        line_count = Some(String::from_utf8_lossy(&bytes).lines().count() as i64);
                     }
                     (metadata.len(), status, err)
                 }
-                Err(e) => (metadata.len(), "read_error".to_string(), Some(e.to_string())),
+                Err(e) => (
+                    metadata.len(),
+                    "read_error".to_string(),
+                    Some(e.to_string()),
+                ),
             },
             Err(e) => (0, "read_error".to_string(), Some(e.to_string())),
         }
@@ -891,12 +941,8 @@ fn record_coverage_ledger(
         } else {
             crate::lexical_scan::LineDisposition::StructurallyAnalyzed
         };
-        let ledger = crate::lexical_scan::classify_lines(
-            &source,
-            detection.comment_style,
-            false,
-            analyzed,
-        );
+        let ledger =
+            crate::lexical_scan::classify_lines(&source, detection.comment_style, false, analyzed);
         let context = crate::line_ledger::LedgerContext {
             project_id: project.id.clone(),
             run_id: run_id.to_string(),
@@ -993,8 +1039,12 @@ fn record_coverage_ledger(
             continue;
         };
         let file_identifier = file_id(&project.id, &identity);
-        let reusable =
-            crate::line_ledger::find_reusable_ledger(connection, &project.id, &file_identifier, run_id)?;
+        let reusable = crate::line_ledger::find_reusable_ledger(
+            connection,
+            &project.id,
+            &file_identifier,
+            run_id,
+        )?;
         let can_reuse = match (&reusable, known_hashes.get(path)) {
             (Some(prior), Some(current_hash)) => {
                 prior.content_hash == *current_hash
@@ -2573,12 +2623,14 @@ fn analyze_and_persist_ffi(
     }
     let files: Vec<crate::cross_language::SourceFile> = owned
         .iter()
-        .map(|(path, language, content, hash)| crate::cross_language::SourceFile {
-            relative_path: path,
-            language,
-            content,
-            content_hash: hash,
-        })
+        .map(
+            |(path, language, content, hash)| crate::cross_language::SourceFile {
+                relative_path: path,
+                language,
+                content,
+                content_hash: hash,
+            },
+        )
         .collect();
     let edges = crate::cross_language::analyze(&files);
 
@@ -2646,7 +2698,10 @@ fn ffi_language_for_path(relative_path: &str) -> Option<&'static str> {
         _ => {
             // Node native-build metadata is read as bounded metadata input (not
             // parsed as source), classified by basename.
-            match Path::new(relative_path).file_name().and_then(|n| n.to_str()) {
+            match Path::new(relative_path)
+                .file_name()
+                .and_then(|n| n.to_str())
+            {
                 Some("binding.gyp") => Some("NodeBuildMeta"),
                 Some("package.json") => Some("NodeBuildMeta"),
                 _ => None,
@@ -2769,21 +2824,35 @@ fn record_service_boundary_edges(
     }
     let files: Vec<crate::service_boundary::SourceFile> = owned
         .iter()
-        .map(|(path, language, content, hash)| crate::service_boundary::SourceFile {
-            relative_path: path,
-            language,
-            content,
-            content_hash: hash,
-        })
+        .map(
+            |(path, language, content, hash)| crate::service_boundary::SourceFile {
+                relative_path: path,
+                language,
+                content,
+                content_hash: hash,
+            },
+        )
         .collect();
     let routes = load_server_routes(connection, &project.id, run_id)?;
 
-    let is_rest =
-        |l: &str| matches!(l, "JavaScript" | "TypeScript" | "Python" | "Go" | "Rust" | "Java");
-    let is_grpc =
-        |l: &str| matches!(l, "Protobuf" | "JavaScript" | "TypeScript" | "Python" | "Go" | "Java");
-    let is_ipc =
-        |l: &str| matches!(l, "JavaScript" | "TypeScript" | "Python" | "Go" | "Rust" | "Java");
+    let is_rest = |l: &str| {
+        matches!(
+            l,
+            "JavaScript" | "TypeScript" | "Python" | "Go" | "Rust" | "Java"
+        )
+    };
+    let is_grpc = |l: &str| {
+        matches!(
+            l,
+            "Protobuf" | "JavaScript" | "TypeScript" | "Python" | "Go" | "Java"
+        )
+    };
+    let is_ipc = |l: &str| {
+        matches!(
+            l,
+            "JavaScript" | "TypeScript" | "Python" | "Go" | "Rust" | "Java"
+        )
+    };
     let has_rest = owned.iter().any(|(_, l, _, _)| is_rest(l));
     let has_grpc = owned.iter().any(|(_, l, _, _)| is_grpc(l));
     let has_ipc = owned.iter().any(|(_, l, _, _)| is_ipc(l));
@@ -2966,12 +3035,14 @@ fn analyze_and_persist_authz(
     }
     let files: Vec<crate::authz_analysis::SourceFile> = owned
         .iter()
-        .map(|(path, language, content)| crate::authz_analysis::SourceFile {
-            relative_path: path,
-            language,
-            content,
-            content_hash: pinned.get(path).map(String::as_str).unwrap_or(""),
-        })
+        .map(
+            |(path, language, content)| crate::authz_analysis::SourceFile {
+                relative_path: path,
+                language,
+                content,
+                content_hash: pinned.get(path).map(String::as_str).unwrap_or(""),
+            },
+        )
         .collect();
     let findings = crate::authz_analysis::analyze(&files);
     let (state, reason) = if skipped > 0 {
@@ -3071,7 +3142,10 @@ fn write_authz_findings_to_store(
                 fp,
             ],
         )?;
-        tx.execute("DELETE FROM finding_evidence WHERE finding_id = ?1", [&finding_id])?;
+        tx.execute(
+            "DELETE FROM finding_evidence WHERE finding_id = ?1",
+            [&finding_id],
+        )?;
         let ev_id = deterministic_id("authz-evidence", &[&finding_id, &f.relative_path]);
         let meta = serde_json::json!({
             "analyzer": "authz",
@@ -3088,7 +3162,15 @@ fn write_authz_findings_to_store(
             "INSERT INTO finding_evidence( \
                id, finding_id, evidence_type, uri, line_start, line_end, summary, metadata_json \
              ) VALUES (?1, ?2, 'source', ?3, ?4, ?5, ?6, ?7)",
-            params![ev_id, finding_id, f.relative_path, line, line, f.evidence, meta],
+            params![
+                ev_id,
+                finding_id,
+                f.relative_path,
+                line,
+                line,
+                f.evidence,
+                meta
+            ],
         )?;
     }
     tx.commit()?;
@@ -3177,12 +3259,14 @@ fn analyze_and_persist_security(
     }
     let files: Vec<crate::security_flow::SourceFile> = owned
         .iter()
-        .map(|(path, language, content)| crate::security_flow::SourceFile {
-            relative_path: path,
-            language,
-            content,
-            content_hash: pinned.get(path).map(String::as_str).unwrap_or(""),
-        })
+        .map(
+            |(path, language, content)| crate::security_flow::SourceFile {
+                relative_path: path,
+                language,
+                content,
+                content_hash: pinned.get(path).map(String::as_str).unwrap_or(""),
+            },
+        )
         .collect();
     // Each analyzer filters to its own languages; run all and combine. The
     // intra-procedural analyzers emit direct source→sink flows; the
@@ -3203,7 +3287,10 @@ fn analyze_and_persist_security(
     // so we read them back, keep only the resolved ones, and never infer a value
     // transfer from a structural / candidate / ambiguous / unresolved edge.
     let boundaries = resolved_boundaries_for_run(connection, &project.id, run_id);
-    flows.extend(crate::security_flow::cross_boundary_flows(&files, &boundaries));
+    flows.extend(crate::security_flow::cross_boundary_flows(
+        &files,
+        &boundaries,
+    ));
 
     let (state, reason) = if skipped > 0 {
         (
@@ -3782,7 +3869,10 @@ mod tests {
         assert!(coverage.files >= 1, "unparsed files should have a ledger");
         assert!(coverage.total_lines >= 5, "ruby file lines accounted");
         assert!(coverage.is_fully_accounted(), "every line accounted once");
-        assert!(coverage.analyzed_lines >= 1, "code lines lexically analyzed");
+        assert!(
+            coverage.analyzed_lines >= 1,
+            "code lines lexically analyzed"
+        );
         assert!(coverage.comment_lines >= 1, "comment line accounted");
     }
 
@@ -3810,7 +3900,10 @@ mod tests {
                 |row| row.get(0),
             )
             .expect("structural lines");
-        assert!(structural >= 1, "native code lines should be structurally analyzed");
+        assert!(
+            structural >= 1,
+            "native code lines should be structurally analyzed"
+        );
 
         let coverage = crate::line_ledger::coverage_for_run(
             database.connection(),
@@ -3861,7 +3954,10 @@ mod tests {
                 |row| row.get(0),
             )
             .expect("confidence");
-        assert!(confidence < 0.5, "lexical findings are potential (low confidence)");
+        assert!(
+            confidence < 0.5,
+            "lexical findings are potential (low confidence)"
+        );
     }
 
     #[test]
@@ -4573,7 +4669,12 @@ class UserController
 
         // Pin the Rust file to its real content, but pin the C file to a STALE
         // hash — i.e. the C file changed between indexing and FFI analysis.
-        pin_inventory(conn, "lib.rs", &crate::collaboration::sha256_hex(rust.as_bytes()), "Rust");
+        pin_inventory(
+            conn,
+            "lib.rs",
+            &crate::collaboration::sha256_hex(rust.as_bytes()),
+            "Rust",
+        );
         let stale = crate::collaboration::sha256_hex(b"int encrypt(int x){return x+1;}// old\n");
         pin_inventory(conn, "crypto.c", &stale, "C");
 
@@ -4586,10 +4687,22 @@ class UserController
 
         // The inconsistency is detected and reported honestly: the changed C file
         // is excluded (partial), and the Rust import cannot resolve to it.
-        let run = cross_language::load_run(conn, "p", "r").expect("load").expect("run");
-        assert_eq!(run.state, cross_language::RUN_PARTIAL, "a changed snapshot file yields partial");
-        assert_eq!(run.files_skipped, 1, "the stale C file is excluded from evidence");
-        assert_eq!(run.files_analyzed, 1, "only the validated Rust file is analyzed");
+        let run = cross_language::load_run(conn, "p", "r")
+            .expect("load")
+            .expect("run");
+        assert_eq!(
+            run.state,
+            cross_language::RUN_PARTIAL,
+            "a changed snapshot file yields partial"
+        );
+        assert_eq!(
+            run.files_skipped, 1,
+            "the stale C file is excluded from evidence"
+        );
+        assert_eq!(
+            run.files_analyzed, 1,
+            "only the validated Rust file is analyzed"
+        );
 
         let edges = cross_language::list_edges(conn, "p", "r").expect("edges");
         let import = edges
@@ -4619,8 +4732,18 @@ class UserController
         let database = Database::open_in_memory().expect("database");
         let conn = database.connection();
         let project = seed_ffi_project(&database, repository.path());
-        pin_inventory(conn, "lib.rs", &crate::collaboration::sha256_hex(rust.as_bytes()), "Rust");
-        pin_inventory(conn, "crypto.c", &crate::collaboration::sha256_hex(c_src.as_bytes()), "C");
+        pin_inventory(
+            conn,
+            "lib.rs",
+            &crate::collaboration::sha256_hex(rust.as_bytes()),
+            "Rust",
+        );
+        pin_inventory(
+            conn,
+            "crypto.c",
+            &crate::collaboration::sha256_hex(c_src.as_bytes()),
+            "C",
+        );
 
         let result = source_indexer::IndexResult {
             unchanged_files: vec!["lib.rs".to_string(), "crypto.c".to_string()],
@@ -4628,8 +4751,14 @@ class UserController
         };
         super::record_cross_language_edges(conn, &project, "r", &result).expect("ffi records");
 
-        let run = cross_language::load_run(conn, "p", "r").expect("load").expect("run");
-        assert_eq!(run.state, cross_language::RUN_COMPLETED, "all files validated → completed");
+        let run = cross_language::load_run(conn, "p", "r")
+            .expect("load")
+            .expect("run");
+        assert_eq!(
+            run.state,
+            cross_language::RUN_COMPLETED,
+            "all files validated → completed"
+        );
         assert_eq!(run.files_skipped, 0);
         assert_eq!(run.files_analyzed, 2);
         let edges = cross_language::list_edges(conn, "p", "r").expect("edges");
@@ -4656,8 +4785,18 @@ class UserController
         let database = Database::open_in_memory().expect("database");
         let conn = database.connection();
         let project = seed_ffi_project(&database, repository.path());
-        pin_inventory(conn, "index.js", &crate::collaboration::sha256_hex(js.as_bytes()), "JavaScript");
-        pin_inventory(conn, "src/secure.c", &crate::collaboration::sha256_hex(c.as_bytes()), "C");
+        pin_inventory(
+            conn,
+            "index.js",
+            &crate::collaboration::sha256_hex(js.as_bytes()),
+            "JavaScript",
+        );
+        pin_inventory(
+            conn,
+            "src/secure.c",
+            &crate::collaboration::sha256_hex(c.as_bytes()),
+            "C",
+        );
         // binding.gyp is pinned to a STALE hash: it changed after the snapshot.
         let stale = crate::collaboration::sha256_hex(b"{ \"targets\": [] } // old\n");
         pin_inventory(conn, "binding.gyp", &stale, "NodeBuildMeta");
@@ -4674,11 +4813,16 @@ class UserController
 
         // The changed metadata file is excluded → honest partial; the valid JS/C
         // files still resolve the native boundary.
-        let run = cross_language::load_run(conn, "p", "r").expect("load").expect("run");
+        let run = cross_language::load_run(conn, "p", "r")
+            .expect("load")
+            .expect("run");
         assert_eq!(run.state, cross_language::RUN_PARTIAL);
         assert_eq!(run.files_skipped, 1, "the changed binding.gyp is excluded");
         let edges = cross_language::list_edges(conn, "p", "r").expect("edges");
-        let node = edges.iter().find(|e| e.boundary_type == "node_native").expect("node edge");
+        let node = edges
+            .iter()
+            .find(|e| e.boundary_type == "node_native")
+            .expect("node edge");
         assert_eq!(node.resolution_state, cross_language::STATE_RESOLVED);
         assert_eq!(node.target_relative_path.as_deref(), Some("src/secure.c"));
     }
@@ -4697,7 +4841,9 @@ class UserController
             ..Default::default()
         };
         super::record_cross_language_edges(conn, &project, "r", &result).expect("ffi records");
-        let run = cross_language::load_run(conn, "p", "r").expect("load").expect("run");
+        let run = cross_language::load_run(conn, "p", "r")
+            .expect("load")
+            .expect("run");
         assert_eq!(run.state, cross_language::RUN_UNAVAILABLE);
     }
 
@@ -4716,7 +4862,10 @@ class UserController
         // Persisted selection reads back by id and by root path.
         let chosen = vec!["vendor".to_string(), "storage".to_string()];
         super::set_project_excluded_dirs(&database, &summary.project_id, &chosen).expect("save");
-        assert_eq!(super::project_excluded_dirs(&database, &summary.project_id), chosen);
+        assert_eq!(
+            super::project_excluded_dirs(&database, &summary.project_id),
+            chosen
+        );
 
         let root: String = database
             .connection()
@@ -4726,7 +4875,10 @@ class UserController
                 |r| r.get(0),
             )
             .expect("root");
-        assert_eq!(super::project_excluded_dirs_by_root(&database, &root), chosen);
+        assert_eq!(
+            super::project_excluded_dirs_by_root(&database, &root),
+            chosen
+        );
 
         // Unknown project / path returns empty, never errors.
         assert!(super::project_excluded_dirs(&database, "nope").is_empty());

@@ -81,12 +81,30 @@ fn sensitive_op_specs() -> Vec<(Regex, &'static str)> {
         (r"(?i)chargeback", "refund"),
         (r"(?i)cashback", "cashback"),
         (r"(?i)payout", "payment"),
-        (r"\b(?:process_payment|processPayment|capture_payment|capturePayment|charge_card|chargeCard|charge_customer|chargeCustomer)\b", "payment"),
-        (r"\b(?:transfer_funds|transferFunds|wire_transfer|wireTransfer|withdraw(?:al)?)\b", "payment"),
-        (r"\b(?:credit_account|creditAccount|debit_account|debitAccount)\b", "payment"),
-        (r"\b(?:make_admin|makeAdmin|grant_admin|grantAdmin|promote_to_admin|promoteToAdmin|add_admin|set_superuser|setSuperuser)\b", "admin_access"),
-        (r"\b(?:set_role|setRole|update_role|updateRole|assign_role|assignRole|grant_permission|grantPermission|revoke_permission|revokePermission)\b", "account_modification"),
-        (r"\b(?:delete_user|deleteUser|remove_user|removeUser|deactivate_account|deactivateAccount|disable_user|disableUser|reset_password|resetPassword|change_password|changePassword|update_email|updateEmail)\b", "account_modification"),
+        (
+            r"\b(?:process_payment|processPayment|capture_payment|capturePayment|charge_card|chargeCard|charge_customer|chargeCustomer)\b",
+            "payment",
+        ),
+        (
+            r"\b(?:transfer_funds|transferFunds|wire_transfer|wireTransfer|withdraw(?:al)?)\b",
+            "payment",
+        ),
+        (
+            r"\b(?:credit_account|creditAccount|debit_account|debitAccount)\b",
+            "payment",
+        ),
+        (
+            r"\b(?:make_admin|makeAdmin|grant_admin|grantAdmin|promote_to_admin|promoteToAdmin|add_admin|set_superuser|setSuperuser)\b",
+            "admin_access",
+        ),
+        (
+            r"\b(?:set_role|setRole|update_role|updateRole|assign_role|assignRole|grant_permission|grantPermission|revoke_permission|revokePermission)\b",
+            "account_modification",
+        ),
+        (
+            r"\b(?:delete_user|deleteUser|remove_user|removeUser|deactivate_account|deactivateAccount|disable_user|disableUser|reset_password|resetPassword|change_password|changePassword|update_email|updateEmail)\b",
+            "account_modification",
+        ),
     ];
     spec.iter()
         .map(|(p, c)| (Regex::new(p).expect("sensitive op re"), *c))
@@ -102,7 +120,12 @@ fn route_sensitivity(path: &str) -> Option<&'static str> {
         Some("refund")
     } else if p.contains("/cashback") {
         Some("cashback")
-    } else if p.contains("/payout") || p.contains("/payment") || p.contains("/charge") || p.contains("/transfer") || p.contains("/withdraw") {
+    } else if p.contains("/payout")
+        || p.contains("/payment")
+        || p.contains("/charge")
+        || p.contains("/transfer")
+        || p.contains("/withdraw")
+    {
         Some("payment")
     } else if p.contains("/role") || p.contains("/permission") || p.contains("/deactivate") {
         Some("account_modification")
@@ -133,9 +156,9 @@ fn decorator_guard_kind(name: &str, raw: &str) -> Option<GuardKind> {
     let names_role = raw_l.contains("role") || raw_l.contains("policy") || raw_l.contains("perm");
     match last.as_str() {
         // Authentication-only: establishes identity, not operation-level rights.
-        "login_required" | "requires_auth" | "auth_required" | "authenticated"
-        | "jwt_required" | "token_required" | "is_authenticated" | "isauthenticated"
-        | "authenticate" | "authenticate_user" => Some(GuardKind::Authentication),
+        "login_required" | "requires_auth" | "auth_required" | "authenticated" | "jwt_required"
+        | "token_required" | "is_authenticated" | "isauthenticated" | "authenticate"
+        | "authenticate_user" => Some(GuardKind::Authentication),
         // `[Authorize]` / `@Authorize` (ASP.NET, generic) is authentication unless
         // it names a role or policy, in which case it is operation authorization.
         "authorize" | "authorized" => {
@@ -146,11 +169,25 @@ fn decorator_guard_kind(name: &str, raw: &str) -> Option<GuardKind> {
             }
         }
         // Everything else recognized gates on a role / permission / policy.
-        "admin_required" | "require_admin" | "staff_member_required" | "permission_required"
-        | "permissions_required" | "roles_required" | "role_required" | "requires_role"
-        | "require_role" | "requires_permission" | "has_permission" | "has_role"
-        | "preauthorize" | "postauthorize" | "secured" | "rolesallowed" | "denyall"
-        | "useguards" | "roles" => Some(GuardKind::Authorization),
+        "admin_required"
+        | "require_admin"
+        | "staff_member_required"
+        | "permission_required"
+        | "permissions_required"
+        | "roles_required"
+        | "role_required"
+        | "requires_role"
+        | "require_role"
+        | "requires_permission"
+        | "has_permission"
+        | "has_role"
+        | "preauthorize"
+        | "postauthorize"
+        | "secured"
+        | "rolesallowed"
+        | "denyall"
+        | "useguards"
+        | "roles" => Some(GuardKind::Authorization),
         _ => None,
     }
 }
@@ -286,11 +323,14 @@ fn lang_family(language: &str) -> &'static str {
 fn python_units(lines: &[&str]) -> Vec<Unit> {
     let def_re = Regex::new(r"^(\s*)def\s+([A-Za-z_]\w*)\s*\(").expect("def re");
     let dec_re = Regex::new(r"^\s*@\s*([\w.]+)").expect("dec re");
-    let route_re = Regex::new(r#"@\s*[\w.]*\.?(route|get|post|put|delete|patch)\s*\(\s*['"]([^'"]+)['"]"#)
-        .expect("route re");
+    let route_re =
+        Regex::new(r#"@\s*[\w.]*\.?(route|get|post|put|delete|patch)\s*\(\s*['"]([^'"]+)['"]"#)
+            .expect("route re");
     let mut units = Vec::new();
     for (i, line) in lines.iter().enumerate() {
-        let Some(caps) = def_re.captures(line) else { continue };
+        let Some(caps) = def_re.captures(line) else {
+            continue;
+        };
         let def_indent = caps[1].len();
         let name = caps[2].to_string();
         let mut decorators = Vec::new();
@@ -359,9 +399,11 @@ fn brace_units(blanked: &str, lines: &[&str], language: &str) -> Vec<Unit> {
             Regex::new(r"^\s*(?:async\s+)?([A-Za-z_]\w*)\s*\([^)]*\)\s*\{").expect("js method"),
         ],
     };
-    let ann_re = Regex::new(r#"^\s*@\s*([\w.]+)(?:\s*\(\s*(?:value\s*=\s*)?['"]?([^'")]*)['"]?)?"#).expect("ann re");
+    let ann_re = Regex::new(r#"^\s*@\s*([\w.]+)(?:\s*\(\s*(?:value\s*=\s*)?['"]?([^'")]*)['"]?)?"#)
+        .expect("ann re");
     // C# attributes: `[Authorize]`, `[Authorize(Roles = "Admin")]`, `[HttpGet]`.
-    let attr_re = Regex::new(r#"^\s*\[\s*([\w.]+)(?:\s*\(\s*['"]?([^'")]*)['"]?)?"#).expect("attr re");
+    let attr_re =
+        Regex::new(r#"^\s*\[\s*([\w.]+)(?:\s*\(\s*['"]?([^'")]*)['"]?)?"#).expect("attr re");
     let line_starts = line_start_offsets(lines);
     let chars: Vec<char> = blanked.chars().collect();
     let mut units = Vec::new();
@@ -374,7 +416,10 @@ fn brace_units(blanked: &str, lines: &[&str], language: &str) -> Vec<Unit> {
             }
         }
         let Some(name) = name else { continue };
-        if matches!(name.as_str(), "if" | "for" | "while" | "switch" | "catch" | "return") {
+        if matches!(
+            name.as_str(),
+            "if" | "for" | "while" | "switch" | "catch" | "return"
+        ) {
             continue;
         }
         let from = line_starts[i];
@@ -418,7 +463,11 @@ fn brace_units(blanked: &str, lines: &[&str], language: &str) -> Vec<Unit> {
             }
             if let Some(a) = ann_re.captures(prev).or_else(|| attr_re.captures(prev)) {
                 let anno = a[1].to_string();
-                if let Some(path) = a.get(2).map(|m| m.as_str().to_string()).filter(|s| s.starts_with('/')) {
+                if let Some(path) = a
+                    .get(2)
+                    .map(|m| m.as_str().to_string())
+                    .filter(|s| s.starts_with('/'))
+                {
                     route_path = Some(path);
                     route_method = java_route_method(&anno);
                 }
@@ -511,7 +560,8 @@ pub fn analyze(files: &[SourceFile]) -> Vec<AuthzFinding> {
                 let mut found = false;
                 for (re, cat) in &op_specs {
                     if re.is_match(l) {
-                        sensitive = Some((cat, (unit.body_start + li + 1) as i64, l.trim().to_string()));
+                        sensitive =
+                            Some((cat, (unit.body_start + li + 1) as i64, l.trim().to_string()));
                         found = true;
                         break;
                     }
@@ -525,7 +575,9 @@ pub fn analyze(files: &[SourceFile]) -> Vec<AuthzFinding> {
             let reads_user_id = body.iter().any(|l| uid_re.is_match(l));
             // An object access keyed by an id — but NOT a `.get()`/`.query()` on the
             // request object itself (that is a source read, not an object lookup).
-            let object_access = body.iter().any(|l| obj_re.is_match(l) && !uid_re.is_match(l));
+            let object_access = body
+                .iter()
+                .any(|l| obj_re.is_match(l) && !uid_re.is_match(l));
 
             if sensitive.is_none() && !(reads_user_id && object_access) {
                 continue; // neither a sensitive operation nor an IDOR shape
@@ -636,7 +688,9 @@ pub fn analyze(files: &[SourceFile]) -> Vec<AuthzFinding> {
                         "dominates_operation": authz_before || authn_before,
                     }))
                     .ok();
-                    let (finding_class, evidence, resolution_detail) = if guard_state == "authenticated" {
+                    let (finding_class, evidence, resolution_detail) = if guard_state
+                        == "authenticated"
+                    {
                         (
                             "authentication_only",
                             format!(
@@ -686,7 +740,12 @@ pub fn analyze(files: &[SourceFile]) -> Vec<AuthzFinding> {
             &a.finding_class,
             &a.sensitive_operation,
         )
-            .cmp(&(&b.relative_path, b.handler_line, &b.finding_class, &b.sensitive_operation))
+            .cmp(&(
+                &b.relative_path,
+                b.handler_line,
+                &b.finding_class,
+                &b.sensitive_operation,
+            ))
     });
     findings.dedup();
     findings
@@ -776,7 +835,9 @@ fn ruby_guard_kind(name: &str) -> Option<GuardKind> {
 /// Extract `:symbol` tokens (Ruby symbols) from a fragment.
 fn ruby_symbols(fragment: &str) -> Vec<String> {
     let re = Regex::new(r":([A-Za-z_]\w*[!?]?)").expect("ruby symbol re");
-    re.captures_iter(fragment).map(|c| c[1].to_string()).collect()
+    re.captures_iter(fragment)
+        .map(|c| c[1].to_string())
+        .collect()
 }
 
 /// Parse the argument tail of a `before_action`/`skip_before_action` line into
@@ -798,7 +859,9 @@ fn parse_ruby_callbacks(tail: &str) -> Vec<RubyCallback> {
     let cb_seg = &tail[..first_kw.unwrap_or(tail.len())];
     let names = ruby_symbols(cb_seg);
     let only = only_pos.map(|p| ruby_symbols(&seg(p))).unwrap_or_default();
-    let except = except_pos.map(|p| ruby_symbols(&seg(p))).unwrap_or_default();
+    let except = except_pos
+        .map(|p| ruby_symbols(&seg(p)))
+        .unwrap_or_default();
     names
         .into_iter()
         .map(|name| RubyCallback {
@@ -813,18 +876,25 @@ fn parse_ruby_callbacks(tail: &str) -> Vec<RubyCallback> {
 /// file. Nesting is tracked lexically via `class`/`module`/`def`/block openers
 /// and `end`.
 fn parse_ruby_file(file_idx: usize, lines: &[&str]) -> Vec<RubyClass> {
-    let class_re = Regex::new(r"^\s*class\s+([A-Za-z_][\w:]*)(?:\s*<\s*([A-Za-z_][\w:]*))?").expect("class re");
+    let class_re = Regex::new(r"^\s*class\s+([A-Za-z_][\w:]*)(?:\s*<\s*([A-Za-z_][\w:]*))?")
+        .expect("class re");
     let def_re = Regex::new(r"^\s*def\s+(?:self\.)?([A-Za-z_]\w*[!?=]?)").expect("def re");
-    let before_re = Regex::new(r"^\s*(?:prepend_|append_)?before_(?:action|filter)\b(.*)$").expect("before re");
+    let before_re =
+        Regex::new(r"^\s*(?:prepend_|append_)?before_(?:action|filter)\b(.*)$").expect("before re");
     let skip_re = Regex::new(r"^\s*skip_before_(?:action|filter)\b(.*)$").expect("skip re");
-    let opener_re = Regex::new(r"^\s*(?:module|if|unless|while|until|for|case|begin)\b").expect("opener re");
+    let opener_re =
+        Regex::new(r"^\s*(?:module|if|unless|while|until|for|case|begin)\b").expect("opener re");
     let do_re = Regex::new(r"\bdo\b(\s*\|[^|]*\|)?\s*$").expect("do re");
     let end_re = Regex::new(r"^\s*end\b").expect("end re");
     let last = |s: &str| s.rsplit("::").next().unwrap_or(s).to_string();
 
     enum Frame {
         Class(usize),
-        Def { class_idx: Option<usize>, name: String, start: usize },
+        Def {
+            class_idx: Option<usize>,
+            name: String,
+            start: usize,
+        },
         Other,
     }
     let mut classes: Vec<RubyClass> = Vec::new();
@@ -849,7 +919,12 @@ fn parse_ruby_file(file_idx: usize, lines: &[&str]) -> Vec<RubyClass> {
         if end_re.is_match(line) {
             // Always pop the innermost frame; only a `def` with a known enclosing
             // class contributes a method.
-            if let Some(Frame::Def { class_idx: Some(ci), name, start }) = stack.pop() {
+            if let Some(Frame::Def {
+                class_idx: Some(ci),
+                name,
+                start,
+            }) = stack.pop()
+            {
                 classes[ci].methods.push(RubyMethod {
                     name,
                     decl_idx: start,
@@ -876,7 +951,9 @@ fn parse_ruby_file(file_idx: usize, lines: &[&str]) -> Vec<RubyClass> {
             let class_idx = nearest_class(&stack);
             let name = c[1].to_string();
             // One-line method (`def x; ...; end`) closes on the same line.
-            if end_re.is_match(line.trim_start_matches(|ch: char| ch != ';')) || line.trim_end().ends_with("end") {
+            if end_re.is_match(line.trim_start_matches(|ch: char| ch != ';'))
+                || line.trim_end().ends_with("end")
+            {
                 if let Some(ci) = class_idx {
                     classes[ci].methods.push(RubyMethod {
                         name,
@@ -886,7 +963,11 @@ fn parse_ruby_file(file_idx: usize, lines: &[&str]) -> Vec<RubyClass> {
                     });
                 }
             } else {
-                stack.push(Frame::Def { class_idx, name, start: i });
+                stack.push(Frame::Def {
+                    class_idx,
+                    name,
+                    start: i,
+                });
             }
             continue;
         }
@@ -1030,7 +1111,9 @@ fn analyze_ruby(
                     }
                 }
             }
-            let reads_user_id = body.iter().any(|l| params_re.is_match(l) || uid_re.is_match(l));
+            let reads_user_id = body
+                .iter()
+                .any(|l| params_re.is_match(l) || uid_re.is_match(l));
             let object_access = body
                 .iter()
                 .any(|l| obj_re.is_match(l) && !uid_re.is_match(l) && !params_re.is_match(l));
@@ -1048,8 +1131,12 @@ fn analyze_ruby(
 
             // Effective before_action callbacks (inheritance + only/except + skip).
             let effective = effective_ruby_callbacks(&classes, &by_name, class_idx, &method.name);
-            let cb_authz = effective.iter().any(|n| ruby_guard_kind(n) == Some(GuardKind::Authorization));
-            let cb_authn = effective.iter().any(|n| ruby_guard_kind(n) == Some(GuardKind::Authentication));
+            let cb_authz = effective
+                .iter()
+                .any(|n| ruby_guard_kind(n) == Some(GuardKind::Authorization));
+            let cb_authn = effective
+                .iter()
+                .any(|n| ruby_guard_kind(n) == Some(GuardKind::Authentication));
 
             // In-body checks (e.g. `authorize! :refund` / `head :forbidden unless admin?`).
             let (mut authz_before, mut authn_before) = (false, false);
@@ -1118,7 +1205,9 @@ fn analyze_ruby(
                         "authentication_check": authn_any,
                     }))
                     .ok();
-                    let (finding_class, evidence, resolution_detail) = if guard_state == "authenticated" {
+                    let (finding_class, evidence, resolution_detail) = if guard_state
+                        == "authenticated"
+                    {
                         (
                             "authentication_only",
                             format!(
@@ -1372,14 +1461,22 @@ mod tests {
     use super::*;
 
     fn file<'a>(path: &'a str, lang: &'a str, content: &'a str) -> SourceFile<'a> {
-        SourceFile { relative_path: path, language: lang, content, content_hash: "h" }
+        SourceFile {
+            relative_path: path,
+            language: lang,
+            content,
+            content_hash: "h",
+        }
     }
 
     #[test]
     fn missing_guard_on_a_refund_handler_is_a_cwe862_finding() {
         let py = "def refund_order(order_id):\n    amount = lookup(order_id)\n    process_refund(amount)\n";
         let f = analyze(&[file("pay.py", "Python", py)]);
-        let missing: Vec<_> = f.iter().filter(|x| x.finding_class == "missing_authorization").collect();
+        let missing: Vec<_> = f
+            .iter()
+            .filter(|x| x.finding_class == "missing_authorization")
+            .collect();
         assert_eq!(missing.len(), 1);
         assert_eq!(missing[0].cwe.as_deref(), Some("CWE-862"));
         assert_eq!(missing[0].sensitive_operation, "refund");
@@ -1401,8 +1498,18 @@ mod tests {
     fn a_guard_on_a_different_handler_does_not_protect_this_one() {
         let py = "@admin_required\ndef dashboard():\n    render()\n\ndef refund_order(order_id):\n    process_refund(order_id)\n";
         let f = analyze(&[file("pay.py", "Python", py)]);
-        let missing: Vec<_> = f.iter().filter(|x| x.finding_class == "missing_authorization" && x.function_name.as_deref() == Some("refund_order")).collect();
-        assert_eq!(missing.len(), 1, "the unguarded refund handler is still flagged");
+        let missing: Vec<_> = f
+            .iter()
+            .filter(|x| {
+                x.finding_class == "missing_authorization"
+                    && x.function_name.as_deref() == Some("refund_order")
+            })
+            .collect();
+        assert_eq!(
+            missing.len(),
+            1,
+            "the unguarded refund handler is still flagged"
+        );
     }
 
     #[test]
@@ -1423,14 +1530,20 @@ mod tests {
     fn java_preauthorize_annotation_is_enforced() {
         let java = "public class AdminController {\n  @PreAuthorize(\"hasRole('ADMIN')\")\n  public void makeAdmin(long id) {\n    grantAdmin(id);\n  }\n}\n";
         let f = analyze(&[file("A.java", "Java", java)]);
-        assert!(f.iter().all(|x| x.finding_class != "missing_authorization"), "@PreAuthorize wraps the method");
+        assert!(
+            f.iter().all(|x| x.finding_class != "missing_authorization"),
+            "@PreAuthorize wraps the method"
+        );
     }
 
     #[test]
     fn java_sensitive_method_without_annotation_is_flagged() {
         let java = "public class AdminController {\n  public void makeAdmin(long id) {\n    grantAdmin(id);\n  }\n}\n";
         let f = analyze(&[file("A.java", "Java", java)]);
-        let missing: Vec<_> = f.iter().filter(|x| x.finding_class == "missing_authorization").collect();
+        let missing: Vec<_> = f
+            .iter()
+            .filter(|x| x.finding_class == "missing_authorization")
+            .collect();
         assert_eq!(missing.len(), 1);
         assert_eq!(missing[0].sensitive_operation, "admin_access");
     }
@@ -1450,7 +1563,9 @@ mod tests {
         let ts = "class UsersController {\n  @Delete(':id')\n  remove(id) {\n    deleteUser(id);\n  }\n}\n";
         let f = analyze(&[file("c.ts", "TypeScript", ts)]);
         assert_eq!(
-            f.iter().filter(|x| x.finding_class == "missing_authorization").count(),
+            f.iter()
+                .filter(|x| x.finding_class == "missing_authorization")
+                .count(),
             1,
             "an unguarded account-modification handler is flagged"
         );
@@ -1471,7 +1586,9 @@ mod tests {
         let cs = "public class AdminController {\n  [HttpPost]\n  public void MakeAdmin(int id) {\n    grantAdmin(id);\n  }\n}\n";
         let f = analyze(&[file("A.cs", "C#", cs)]);
         assert_eq!(
-            f.iter().filter(|x| x.finding_class == "missing_authorization").count(),
+            f.iter()
+                .filter(|x| x.finding_class == "missing_authorization")
+                .count(),
             1,
             "an unguarded admin action is flagged"
         );
@@ -1490,7 +1607,10 @@ mod tests {
     fn idor_with_ownership_check_is_not_flagged() {
         let py = "def get_invoice():\n    iid = request.args.get('id')\n    invoice = Invoice.objects.get(iid)\n    if invoice.owner_id != current_user.id:\n        abort(403)\n    refund_order(invoice)\n";
         let f = analyze(&[file("inv.py", "Python", py)]);
-        assert!(f.iter().all(|x| x.finding_class != "idor"), "an ownership comparison defuses the IDOR");
+        assert!(
+            f.iter().all(|x| x.finding_class != "idor"),
+            "an ownership comparison defuses the IDOR"
+        );
     }
 
     // ---- authentication vs authorization distinction ----
@@ -1504,8 +1624,15 @@ mod tests {
             f.iter().all(|x| x.finding_class != "missing_authorization"),
             "authentication is present, so it is not 'missing'"
         );
-        let authn: Vec<_> = f.iter().filter(|x| x.finding_class == "authentication_only").collect();
-        assert_eq!(authn.len(), 1, "authenticated but not authorized is its own class");
+        let authn: Vec<_> = f
+            .iter()
+            .filter(|x| x.finding_class == "authentication_only")
+            .collect();
+        assert_eq!(
+            authn.len(),
+            1,
+            "authenticated but not authorized is its own class"
+        );
         assert_eq!(authn[0].guard_state, "authenticated");
         assert_eq!(authn[0].cwe.as_deref(), Some("CWE-862"));
     }
@@ -1515,7 +1642,9 @@ mod tests {
         let bare = "public class AdminController {\n  [HttpPost]\n  [Authorize]\n  public void MakeAdmin(int id) {\n    grantAdmin(id);\n  }\n}\n";
         let f = analyze(&[file("A.cs", "C#", bare)]);
         assert_eq!(
-            f.iter().filter(|x| x.finding_class == "authentication_only").count(),
+            f.iter()
+                .filter(|x| x.finding_class == "authentication_only")
+                .count(),
             1,
             "[Authorize] with no role is authentication only"
         );
@@ -1533,7 +1662,10 @@ mod tests {
     fn rails_unguarded_refund_action_is_missing_authorization() {
         let rb = "class PaymentsController < ApplicationController\n  def refund\n    process_refund(params[:id])\n  end\nend\n";
         let f = analyze(&[file("payments_controller.rb", "Ruby", rb)]);
-        let missing: Vec<_> = f.iter().filter(|x| x.finding_class == "missing_authorization").collect();
+        let missing: Vec<_> = f
+            .iter()
+            .filter(|x| x.finding_class == "missing_authorization")
+            .collect();
         assert_eq!(missing.len(), 1, "no before_action protects refund: {f:?}");
         assert_eq!(missing[0].sensitive_operation, "refund");
         assert_eq!(missing[0].function_name.as_deref(), Some("refund"));
@@ -1543,14 +1675,20 @@ mod tests {
     fn rails_before_action_admin_enforces_authorization() {
         let rb = "class PaymentsController < ApplicationController\n  before_action :require_admin\n  def refund\n    process_refund(params[:id])\n  end\nend\n";
         let f = analyze(&[file("payments_controller.rb", "Ruby", rb)]);
-        assert!(f.is_empty(), "require_admin before_action authorizes refund: {f:?}");
+        assert!(
+            f.is_empty(),
+            "require_admin before_action authorizes refund: {f:?}"
+        );
     }
 
     #[test]
     fn rails_before_action_authenticate_is_authentication_only() {
         let rb = "class PaymentsController < ApplicationController\n  before_action :authenticate_user!\n  def refund\n    process_refund(params[:id])\n  end\nend\n";
         let f = analyze(&[file("payments_controller.rb", "Ruby", rb)]);
-        let authn: Vec<_> = f.iter().filter(|x| x.finding_class == "authentication_only").collect();
+        let authn: Vec<_> = f
+            .iter()
+            .filter(|x| x.finding_class == "authentication_only")
+            .collect();
         assert_eq!(authn.len(), 1, "authenticated but not authorized: {f:?}");
     }
 
@@ -1560,11 +1698,14 @@ mod tests {
         let rb = "class PaymentsController < ApplicationController\n  before_action :require_admin, only: [:refund]\n  def refund\n    process_refund(params[:id])\n  end\n  def payout\n    issue_payout(params[:id])\n  end\nend\n";
         let f = analyze(&[file("payments_controller.rb", "Ruby", rb)]);
         assert!(
-            f.iter().all(|x| x.function_name.as_deref() != Some("refund")),
+            f.iter()
+                .all(|x| x.function_name.as_deref() != Some("refund")),
             "refund is covered by only: [:refund]: {f:?}"
         );
         assert_eq!(
-            f.iter().filter(|x| x.function_name.as_deref() == Some("payout")).count(),
+            f.iter()
+                .filter(|x| x.function_name.as_deref() == Some("payout"))
+                .count(),
             1,
             "payout is NOT in only: so it is unguarded: {f:?}"
         );
@@ -1575,7 +1716,9 @@ mod tests {
         let rb = "class PaymentsController < ApplicationController\n  before_action :require_admin, except: [:refund]\n  def refund\n    process_refund(params[:id])\n  end\nend\n";
         let f = analyze(&[file("payments_controller.rb", "Ruby", rb)]);
         assert_eq!(
-            f.iter().filter(|x| x.finding_class == "missing_authorization").count(),
+            f.iter()
+                .filter(|x| x.finding_class == "missing_authorization")
+                .count(),
             1,
             "refund is excluded from require_admin, so it is unguarded: {f:?}"
         );
@@ -1604,7 +1747,9 @@ mod tests {
             file("payments_controller.rb", "Ruby", child),
         ]);
         assert_eq!(
-            f.iter().filter(|x| x.finding_class == "missing_authorization").count(),
+            f.iter()
+                .filter(|x| x.finding_class == "missing_authorization")
+                .count(),
             1,
             "skip_before_action removes the inherited guard for refund: {f:?}"
         );

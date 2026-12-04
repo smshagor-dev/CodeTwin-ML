@@ -102,7 +102,10 @@ const DOWN_MIGRATIONS: &[(i64, &str)] = &[
         63,
         include_str!("../migrations/0063_adversarial_access.down.sql"),
     ),
-    (64, include_str!("../migrations/0064_streaming_source_index.down.sql")),
+    (
+        64,
+        include_str!("../migrations/0064_streaming_source_index.down.sql"),
+    ),
     (
         65,
         include_str!("../migrations/0065_source_line_ledger.down.sql"),
@@ -155,26 +158,86 @@ const DOWN_MIGRATIONS: &[(i64, &str)] = &[
         77,
         include_str!("../migrations/0077_authz_findings.down.sql"),
     ),
-    (78, include_str!("../migrations/0078_stream_unparsed_receipts.down.sql")),
-    (79, include_str!("../migrations/0079_deep_scan_queue.down.sql")),
-    (80, include_str!("../migrations/0080_deep_scan_secret_stage.down.sql")),
-    (81, include_str!("../migrations/0081_deep_scan_quality_stage.down.sql")),
-    (82, include_str!("../migrations/0082_web_scan_coverage.down.sql")),
-    (83, include_str!("../migrations/0083_web_discovery_queue.down.sql")),
-    (84, include_str!("../migrations/0084_performance_settings.down.sql")),
-    (85, include_str!("../migrations/0085_assessment_unbounded_scope.down.sql")),
-    (86, include_str!("../migrations/0086_project_excluded_dirs.down.sql")),
-    (87, include_str!("../migrations/0087_malware_analyses.down.sql")),
-    (88, include_str!("../migrations/0088_scan_authorizations.down.sql")),
-    (89, include_str!("../migrations/0089_ai_repair_validation.down.sql")),
-    (90, include_str!("../migrations/0090_ai_repair_attempt_guards.down.sql")),
-    (91, include_str!("../migrations/0091_repair_cargo_validation.down.sql")),
-    (92, include_str!("../migrations/0092_repair_cargo_rollback.down.sql")),
-    (93, include_str!("../migrations/0093_ai_repair_context.down.sql")),
-    (94, include_str!("../migrations/0094_repair_language_validation.down.sql")),
-    (95, include_str!("../migrations/0095_repair_web_validation.down.sql")),
-    (96, include_str!("../migrations/0096_repair_rollback_intents.down.sql")),
-    (97, include_str!("../migrations/0097_repair_sequence_journal.down.sql")),
+    (
+        78,
+        include_str!("../migrations/0078_stream_unparsed_receipts.down.sql"),
+    ),
+    (
+        79,
+        include_str!("../migrations/0079_deep_scan_queue.down.sql"),
+    ),
+    (
+        80,
+        include_str!("../migrations/0080_deep_scan_secret_stage.down.sql"),
+    ),
+    (
+        81,
+        include_str!("../migrations/0081_deep_scan_quality_stage.down.sql"),
+    ),
+    (
+        82,
+        include_str!("../migrations/0082_web_scan_coverage.down.sql"),
+    ),
+    (
+        83,
+        include_str!("../migrations/0083_web_discovery_queue.down.sql"),
+    ),
+    (
+        84,
+        include_str!("../migrations/0084_performance_settings.down.sql"),
+    ),
+    (
+        85,
+        include_str!("../migrations/0085_assessment_unbounded_scope.down.sql"),
+    ),
+    (
+        86,
+        include_str!("../migrations/0086_project_excluded_dirs.down.sql"),
+    ),
+    (
+        87,
+        include_str!("../migrations/0087_malware_analyses.down.sql"),
+    ),
+    (
+        88,
+        include_str!("../migrations/0088_scan_authorizations.down.sql"),
+    ),
+    (
+        89,
+        include_str!("../migrations/0089_ai_repair_validation.down.sql"),
+    ),
+    (
+        90,
+        include_str!("../migrations/0090_ai_repair_attempt_guards.down.sql"),
+    ),
+    (
+        91,
+        include_str!("../migrations/0091_repair_cargo_validation.down.sql"),
+    ),
+    (
+        92,
+        include_str!("../migrations/0092_repair_cargo_rollback.down.sql"),
+    ),
+    (
+        93,
+        include_str!("../migrations/0093_ai_repair_context.down.sql"),
+    ),
+    (
+        94,
+        include_str!("../migrations/0094_repair_language_validation.down.sql"),
+    ),
+    (
+        95,
+        include_str!("../migrations/0095_repair_web_validation.down.sql"),
+    ),
+    (
+        96,
+        include_str!("../migrations/0096_repair_rollback_intents.down.sql"),
+    ),
+    (
+        97,
+        include_str!("../migrations/0097_repair_sequence_journal.down.sql"),
+    ),
 ];
 
 /// Highest schema version this build applies.
@@ -507,10 +570,7 @@ impl Database {
             72,
             include_str!("../migrations/0072_cross_language_edges.sql"),
         )?;
-        self.apply_migration(
-            73,
-            include_str!("../migrations/0073_ffi_analysis_runs.sql"),
-        )?;
+        self.apply_migration(73, include_str!("../migrations/0073_ffi_analysis_runs.sql"))?;
         self.apply_migration(
             74,
             include_str!("../migrations/0074_service_boundary_edges.sql"),
@@ -521,26 +581,74 @@ impl Database {
         )?;
         self.apply_migration(76, include_str!("../migrations/0076_security_flows.sql"))?;
         self.apply_migration(77, include_str!("../migrations/0077_authz_findings.sql"))?;
-        self.apply_migration(78, include_str!("../migrations/0078_stream_unparsed_receipts.sql"))?;
+        self.apply_migration(
+            78,
+            include_str!("../migrations/0078_stream_unparsed_receipts.sql"),
+        )?;
         self.apply_migration(79, include_str!("../migrations/0079_deep_scan_queue.sql"))?;
-        self.apply_migration(80, include_str!("../migrations/0080_deep_scan_secret_stage.sql"))?;
-        self.apply_migration(81, include_str!("../migrations/0081_deep_scan_quality_stage.sql"))?;
+        self.apply_migration(
+            80,
+            include_str!("../migrations/0080_deep_scan_secret_stage.sql"),
+        )?;
+        self.apply_migration(
+            81,
+            include_str!("../migrations/0081_deep_scan_quality_stage.sql"),
+        )?;
         self.apply_migration(82, include_str!("../migrations/0082_web_scan_coverage.sql"))?;
-        self.apply_migration(83, include_str!("../migrations/0083_web_discovery_queue.sql"))?;
-        self.apply_migration(84, include_str!("../migrations/0084_performance_settings.sql"))?;
-        self.apply_migration(85, include_str!("../migrations/0085_assessment_unbounded_scope.sql"))?;
-        self.apply_migration(86, include_str!("../migrations/0086_project_excluded_dirs.sql"))?;
+        self.apply_migration(
+            83,
+            include_str!("../migrations/0083_web_discovery_queue.sql"),
+        )?;
+        self.apply_migration(
+            84,
+            include_str!("../migrations/0084_performance_settings.sql"),
+        )?;
+        self.apply_migration(
+            85,
+            include_str!("../migrations/0085_assessment_unbounded_scope.sql"),
+        )?;
+        self.apply_migration(
+            86,
+            include_str!("../migrations/0086_project_excluded_dirs.sql"),
+        )?;
         self.apply_migration(87, include_str!("../migrations/0087_malware_analyses.sql"))?;
-        self.apply_migration(88, include_str!("../migrations/0088_scan_authorizations.sql"))?;
-        self.apply_migration(89, include_str!("../migrations/0089_ai_repair_validation.sql"))?;
-        self.apply_migration(90, include_str!("../migrations/0090_ai_repair_attempt_guards.sql"))?;
-        self.apply_migration(91, include_str!("../migrations/0091_repair_cargo_validation.sql"))?;
-        self.apply_migration(92, include_str!("../migrations/0092_repair_cargo_rollback.sql"))?;
+        self.apply_migration(
+            88,
+            include_str!("../migrations/0088_scan_authorizations.sql"),
+        )?;
+        self.apply_migration(
+            89,
+            include_str!("../migrations/0089_ai_repair_validation.sql"),
+        )?;
+        self.apply_migration(
+            90,
+            include_str!("../migrations/0090_ai_repair_attempt_guards.sql"),
+        )?;
+        self.apply_migration(
+            91,
+            include_str!("../migrations/0091_repair_cargo_validation.sql"),
+        )?;
+        self.apply_migration(
+            92,
+            include_str!("../migrations/0092_repair_cargo_rollback.sql"),
+        )?;
         self.apply_migration(93, include_str!("../migrations/0093_ai_repair_context.sql"))?;
-        self.apply_migration(94, include_str!("../migrations/0094_repair_language_validation.sql"))?;
-        self.apply_migration(95, include_str!("../migrations/0095_repair_web_validation.sql"))?;
-        self.apply_migration(96, include_str!("../migrations/0096_repair_rollback_intents.sql"))?;
-        self.apply_migration(97, include_str!("../migrations/0097_repair_sequence_journal.sql"))?;
+        self.apply_migration(
+            94,
+            include_str!("../migrations/0094_repair_language_validation.sql"),
+        )?;
+        self.apply_migration(
+            95,
+            include_str!("../migrations/0095_repair_web_validation.sql"),
+        )?;
+        self.apply_migration(
+            96,
+            include_str!("../migrations/0096_repair_rollback_intents.sql"),
+        )?;
+        self.apply_migration(
+            97,
+            include_str!("../migrations/0097_repair_sequence_journal.sql"),
+        )?;
         Ok(())
     }
 
@@ -656,7 +764,10 @@ mod tests {
                     |r| r.get(0),
                 )
                 .unwrap();
-            assert!(orphan, "the v57 table is still present without its version row");
+            assert!(
+                orphan,
+                "the v57 table is still present without its version row"
+            );
         }
         // Reopen: must NOT crash on the existing v57 objects, and must self-heal.
         let db = Database::open(&path).expect("reopen self-heals instead of crashing");
