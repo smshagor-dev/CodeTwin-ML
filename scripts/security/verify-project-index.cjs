@@ -71,19 +71,23 @@ const origin = 'http://127.0.0.1:4174';
     assert.equal(await page.locator('dt').filter({ hasText: /^Added$/ }).locator('+ dd').innerText(), '2');
     await page.getByRole('button', { name: 'Re-index', exact: true }).click();
     await page.waitForFunction(() => window.fixture.indexCalls.length === 1);
-    await page.getByRole('status', { name: 'Project import status' }).waitFor({ state: 'hidden' });
+    // Both shell and page display progress; wait for every instance to disappear.
+    await page.waitForFunction(() => document.querySelectorAll('[role="status"][aria-label="Project import status"]').length === 0);
     assert.equal(await page.getByRole('button', { name: 'Full rebuild', exact: true }).isEnabled(), true);
     assert.equal(await page.evaluate(() => window.fixture.indexCalls[0].fullRebuild), false);
     await page.getByRole('button', { name: 'Full rebuild', exact: true }).click();
     await page.waitForFunction(() => window.fixture.indexCalls.length === 2);
-    await page.getByRole('status', { name: 'Project import status' }).waitFor({ state: 'hidden' });
+    // Both shell and page display progress; wait for every instance to disappear.
+    await page.waitForFunction(() => document.querySelectorAll('[role="status"][aria-label="Project import status"]').length === 0);
     assert.equal(await page.evaluate(() => window.fixture.indexCalls[1].fullRebuild), true);
     await page.evaluate(() => { window.fixture.pauseIndex = true; });
     await page.getByRole('button', { name: 'Re-index', exact: true }).click();
     await page.getByRole('button', { name: 'Secondary project', exact: false }).click();
+    await page.waitForFunction(() => typeof window.finishIndex === 'function');
     await page.getByRole('button', { name: 'Cancel indexing', exact: true }).click();
     await page.waitForFunction(() => window.fixture.cancelled === true);
-    await page.waitForTimeout(150);
+    await page.waitForFunction(() => document.querySelectorAll('[role="status"][aria-label="Project import status"]').length === 0);
+    await page.getByText('Unchanged content', { exact: true }).waitFor();
     assert.equal(await page.locator('dt').filter({ hasText: /^Added$/ }).locator('+ dd').innerText(), '9');
     await page.evaluate(() => { window.fixture.slow = true; });
     await page.getByRole('button', { name: 'Validation project', exact: false }).click();

@@ -24,6 +24,12 @@ const origin = 'http://127.0.0.1:4174';
       window.isTauri = true;
       window.__TAURI_INTERNALS__ = { invoke: async (command, args = {}) => {
         const f = window.fixture; f.calls.push({ command, args });
+        // No persisted scan/coverage exists for these focused UI fixtures.
+        if (command === 'latest_scan_run' || command === 'assessment_coverage_snapshot') return null;
+        if (command === 'security_graph') return {
+          project_id: args.projectId, run_id: '', nodes: [], edges: [], truncated: false,
+          summary: { node_count: 0, edge_count: 0, ffi_edges: 0, rest_edges: 0, grpc_edges: 0, ipc_edges: 0, taint_edges: 0, authz_findings: 0, resolved_edges: 0, unresolved_edges: 0 },
+        };
         if (command === 'list_projects') return projects;
         if (command === 'get_app_preferences') return { display_name: 'Developer', theme: f.theme, auto_run_security_on_import: false, auto_discover_tests_on_import: false };
         if (command === 'workspace_summary') return { project_count: 2, website_count: 0, active_agents: 0, security_scan_count: 0 };
