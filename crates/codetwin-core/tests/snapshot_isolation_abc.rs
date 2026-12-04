@@ -38,7 +38,12 @@ fn route_membership(db: &Database, project: &str, run: &str) -> Vec<(String, Str
     route_snapshot::route_members(db.connection(), project, run)
         .unwrap()
         .into_iter()
-        .map(|m| (format!("{} {}", m.http_method, m.path_template), m.membership))
+        .map(|m| {
+            (
+                format!("{} {}", m.http_method, m.path_template),
+                m.membership,
+            )
+        })
         .collect()
 }
 
@@ -75,9 +80,17 @@ fn abc_snapshot_isolation_routes_findings_reviews_and_coverage() {
     // ===== Scan A: login (vulnerable eval), admin, refund =====
     route(root, "login.js", "post", "/login", "eval(req.body.cmd);");
     route(root, "admin.js", "get", "/admin", "res.json({ok:true});");
-    route(root, "refund.js", "post", "/api/refund", "res.json({ok:true});");
+    route(
+        root,
+        "refund.js",
+        "post",
+        "/api/refund",
+        "res.json({ok:true});",
+    );
     let a = index.index_project(root).unwrap();
-    let job_a = jobs.execute(&jobs.create_plan(plan(&a.project_id)).unwrap().id).unwrap();
+    let job_a = jobs
+        .execute(&jobs.create_plan(plan(&a.project_id)).unwrap().id)
+        .unwrap();
     assert_eq!(job_a.status, "completed", "assessment A completes");
     let index_a = job_a.index_run_id.clone().unwrap();
     let sast_a = job_a.steps.iter().find_map(|s| s.run_id.clone()).unwrap();
@@ -118,7 +131,9 @@ fn abc_snapshot_isolation_routes_findings_reviews_and_coverage() {
     fs::remove_file(root.join("refund.js")).unwrap();
     route(root, "reports.js", "get", "/reports", "eval(req.query.q);"); // new vuln
     let b = index.index_project(root).unwrap();
-    let job_b = jobs.execute(&jobs.create_plan(plan(&b.project_id)).unwrap().id).unwrap();
+    let job_b = jobs
+        .execute(&jobs.create_plan(plan(&b.project_id)).unwrap().id)
+        .unwrap();
     assert_eq!(job_b.status, "completed");
     let index_b = job_b.index_run_id.clone().unwrap();
     let sast_b = job_b.steps.iter().find_map(|s| s.run_id.clone()).unwrap();
@@ -127,10 +142,22 @@ fn abc_snapshot_isolation_routes_findings_reviews_and_coverage() {
     // Route snapshot B: admin unchanged, login modified (source changed), reports
     // discovered, refund gone — but refund still present in A's history.
     let b_routes = route_membership(&db, &b.project_id, &b.run_id);
-    assert_eq!(member(&b_routes, "GET /admin").as_deref(), Some("unchanged"));
-    assert_eq!(member(&b_routes, "POST /login").as_deref(), Some("modified"));
-    assert_eq!(member(&b_routes, "GET /reports").as_deref(), Some("discovered"));
-    assert!(member(&b_routes, "POST /api/refund").is_none(), "refund gone from B");
+    assert_eq!(
+        member(&b_routes, "GET /admin").as_deref(),
+        Some("unchanged")
+    );
+    assert_eq!(
+        member(&b_routes, "POST /login").as_deref(),
+        Some("modified")
+    );
+    assert_eq!(
+        member(&b_routes, "GET /reports").as_deref(),
+        Some("discovered")
+    );
+    assert!(
+        member(&b_routes, "POST /api/refund").is_none(),
+        "refund gone from B"
+    );
     let a_routes_again = route_membership(&db, &a.project_id, &a.run_id);
     assert!(
         member(&a_routes_again, "POST /api/refund").is_some(),
@@ -158,7 +185,10 @@ fn abc_snapshot_isolation_routes_findings_reviews_and_coverage() {
             |r| r.get(0),
         )
         .unwrap();
-    assert_eq!(b_has_login_finding, 0, "A's login finding is not attributed to B's run");
+    assert_eq!(
+        b_has_login_finding, 0,
+        "A's login finding is not attributed to B's run"
+    );
 
     // The confirmed review IS correctly attributed to A's scope (live compute).
     let live_a = coverage_metrics::compute_scoped(
@@ -168,21 +198,34 @@ fn abc_snapshot_isolation_routes_findings_reviews_and_coverage() {
         &[index_a.as_str(), sast_a.as_str()],
     )
     .unwrap();
-    assert_eq!(confirmed(&live_a), 1, "A's scope still reflects its own confirmed review");
+    assert_eq!(
+        confirmed(&live_a),
+        1,
+        "A's scope still reflects its own confirmed review"
+    );
 
     // ===== Scan C: admin modified (adds a vuln) =====
     route(root, "admin.js", "get", "/admin", "eval(req.query.x);");
     let c = index.index_project(root).unwrap();
-    let job_c = jobs.execute(&jobs.create_plan(plan(&c.project_id)).unwrap().id).unwrap();
+    let job_c = jobs
+        .execute(&jobs.create_plan(plan(&c.project_id)).unwrap().id)
+        .unwrap();
     assert_eq!(job_c.status, "completed");
 
     // Route snapshot C: admin modified; login/reports carried unchanged.
     let c_routes = route_membership(&db, &c.project_id, &c.run_id);
     assert_eq!(member(&c_routes, "GET /admin").as_deref(), Some("modified"));
-    assert_eq!(member(&c_routes, "POST /login").as_deref(), Some("unchanged"));
+    assert_eq!(
+        member(&c_routes, "POST /login").as_deref(),
+        Some("unchanged")
+    );
     // A's admin history is intact (discovered), unchanged by C.
     assert_eq!(
-        member(&route_membership(&db, &a.project_id, &a.run_id), "GET /admin").as_deref(),
+        member(
+            &route_membership(&db, &a.project_id, &a.run_id),
+            "GET /admin"
+        )
+        .as_deref(),
         Some("discovered"),
         "A's admin membership is immutable"
     );

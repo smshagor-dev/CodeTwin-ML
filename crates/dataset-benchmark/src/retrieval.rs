@@ -137,8 +137,10 @@ pub fn retrieve_by_cwe(
                 continue;
             };
             let wanted = mapping.wanted();
-            let position =
-                |name: &Option<String>| name.as_ref().and_then(|n| wanted.iter().position(|w| w == n));
+            let position = |name: &Option<String>| {
+                name.as_ref()
+                    .and_then(|n| wanted.iter().position(|w| w == n))
+            };
             let code_i = position(&mapping.code);
             let cwe_i = position(&mapping.cwe);
             let lang_i = position(&mapping.language);
@@ -211,10 +213,9 @@ mod tests {
 
     #[test]
     fn missing_datasets_root_is_offline_graceful() {
-        let catalog = Catalog::parse(
-            &serde_json::json!({"schema_version": 1, "datasets": []}).to_string(),
-        )
-        .expect("catalog");
+        let catalog =
+            Catalog::parse(&serde_json::json!({"schema_version": 1, "datasets": []}).to_string())
+                .expect("catalog");
         let result = retrieve_by_cwe(&catalog, Path::new("/no/such/datasets"), "CWE-89", None, 5);
         assert!(!result.datasets_available);
         assert!(result.examples.is_empty());

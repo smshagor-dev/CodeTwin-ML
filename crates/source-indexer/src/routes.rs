@@ -3111,7 +3111,10 @@ fn annotation_name(annotation: &str) -> &str {
 }
 
 /// The enclosing class range that contains `method_start`, with its prefix.
-fn enclosing_prefix(classes: &[(usize, usize, String, String)], method_start: usize) -> (String, String) {
+fn enclosing_prefix(
+    classes: &[(usize, usize, String, String)],
+    method_start: usize,
+) -> (String, String) {
     classes
         .iter()
         .filter(|(start, end, _, _)| *start <= method_start && method_start < *end)
@@ -3123,7 +3126,10 @@ fn enclosing_prefix(classes: &[(usize, usize, String, String)], method_start: us
 /// Map a Spring mapping annotation to `(http_method, path)`. A method-level
 /// `@RequestMapping` without an explicit `method=` defaults to GET (documented).
 fn spring_mapping(annotation: &str) -> Option<(String, String)> {
-    let path = quoted_strings(annotation).into_iter().next().unwrap_or_default();
+    let path = quoted_strings(annotation)
+        .into_iter()
+        .next()
+        .unwrap_or_default();
     let method = match annotation_name(annotation) {
         "GetMapping" => "GET",
         "PostMapping" => "POST",
@@ -3185,9 +3191,7 @@ fn extract_spring_routes(
             return;
         }
         let annotations = leading_annotations(source, node);
-        let Some((http_method, path)) =
-            annotations.iter().find_map(|a| spring_mapping(a))
-        else {
+        let Some((http_method, path)) = annotations.iter().find_map(|a| spring_mapping(a)) else {
             return;
         };
         let handler_name = node
@@ -3232,7 +3236,10 @@ fn nest_mapping(decorator: &str) -> Option<(String, String)> {
         "All" => "GET",
         _ => return None,
     };
-    let path = quoted_strings(decorator).into_iter().next().unwrap_or_default();
+    let path = quoted_strings(decorator)
+        .into_iter()
+        .next()
+        .unwrap_or_default();
     Some((method.to_string(), path))
 }
 
@@ -3247,7 +3254,10 @@ fn extract_nestjs_routes(source: &str, root: Node<'_>) -> Vec<IndexedRoute> {
             return;
         }
         let annotations = leading_annotations(source, node);
-        if !annotations.iter().any(|a| annotation_name(a) == "Controller") {
+        if !annotations
+            .iter()
+            .any(|a| annotation_name(a) == "Controller")
+        {
             return;
         }
         let name = node
@@ -3333,7 +3343,10 @@ fn aspnet_mapping(attribute: &str) -> Option<(String, String)> {
         "HttpOptions" => "OPTIONS",
         _ => return None,
     };
-    let path = quoted_strings(attribute).into_iter().next().unwrap_or_default();
+    let path = quoted_strings(attribute)
+        .into_iter()
+        .next()
+        .unwrap_or_default();
     Some((method.to_string(), path))
 }
 
@@ -3399,7 +3412,10 @@ fn extract_aspnet_routes(
         let controller_token = aspnet_controller_token(class_name);
         let class_prefix = aspnet_substitute(class_route, &controller_token, &action);
         let method_path = aspnet_substitute(&method_path, &controller_token, &action);
-        let full_path = combine_paths((!class_prefix.is_empty()).then_some(class_prefix.as_str()), &method_path);
+        let full_path = combine_paths(
+            (!class_prefix.is_empty()).then_some(class_prefix.as_str()),
+            &method_path,
+        );
         let mut parameters = path_parameters(&full_path);
         normalize_parameters(&mut parameters);
         let start = node.start_position();
@@ -3424,10 +3440,14 @@ fn extract_aspnet_routes(
             if node.kind() != "invocation_expression" {
                 return;
             }
-            let Some(value) = text(source, node) else { return };
+            let Some(value) = text(source, node) else {
+                return;
+            };
             let Some(open) = value.find('(') else { return };
             let callee = value[..open].trim();
-            let Some((_, method_raw)) = callee.rsplit_once('.') else { return };
+            let Some((_, method_raw)) = callee.rsplit_once('.') else {
+                return;
+            };
             let http_method = match method_raw.trim() {
                 "MapGet" => "GET",
                 "MapPost" => "POST",
@@ -3436,7 +3456,9 @@ fn extract_aspnet_routes(
                 "MapPatch" => "PATCH",
                 _ => return,
             };
-            let Some(path) = quoted_strings(&value[open + 1..]).into_iter().next() else { return };
+            let Some(path) = quoted_strings(&value[open + 1..]).into_iter().next() else {
+                return;
+            };
             let mut parameters = path_parameters(&path);
             normalize_parameters(&mut parameters);
             let start = node.start_position();
@@ -3476,7 +3498,10 @@ fn ruby_first_symbol(value: &str) -> Option<String> {
     let bytes = value.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
-        if bytes[i] == b':' && i + 1 < bytes.len() && (bytes[i + 1].is_ascii_alphabetic() || bytes[i + 1] == b'_') {
+        if bytes[i] == b':'
+            && i + 1 < bytes.len()
+            && (bytes[i + 1].is_ascii_alphabetic() || bytes[i + 1] == b'_')
+        {
             let start = i + 1;
             let mut end = start;
             while end < bytes.len() && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_') {
@@ -3520,7 +3545,9 @@ fn extract_rails_routes(
         if node.kind() != "call" {
             return;
         }
-        let Some(value) = text(source, node) else { return };
+        let Some(value) = text(source, node) else {
+            return;
+        };
         let head = value.split(" do").next().unwrap_or(value);
         let prefix = match ruby_call_method(value) {
             "namespace" => ruby_first_symbol(head).map(|s| format!("/{s}")),
@@ -3576,13 +3603,16 @@ fn extract_rails_routes(
         if node.kind() != "call" {
             return;
         }
-        let Some(value) = text(source, node) else { return };
+        let Some(value) = text(source, node) else {
+            return;
+        };
         let method = ruby_call_method(value);
         let verb = method.to_ascii_uppercase();
         let prefix = enclosing_prefix(node.start_byte(), node.end_byte());
         match method {
             "resources" | "resource" => {
-                let Some(name) = ruby_first_symbol(value.split(" do").next().unwrap_or(value)) else {
+                let Some(name) = ruby_first_symbol(value.split(" do").next().unwrap_or(value))
+                else {
                     return;
                 };
                 let singular = method == "resource";
@@ -3591,15 +3621,22 @@ fn extract_rails_routes(
                     if singular && action == "index" {
                         continue;
                     }
-                    let suffix = if singular { suffix.replace("/:id", "") } else { suffix };
-                    let path = combine_paths((!prefix.is_empty()).then_some(prefix.as_str()), &suffix);
+                    let suffix = if singular {
+                        suffix.replace("/:id", "")
+                    } else {
+                        suffix
+                    };
+                    let path =
+                        combine_paths((!prefix.is_empty()).then_some(prefix.as_str()), &suffix);
                     push(m, path, Some(format!("{name}#{action}")), node);
                 }
             }
             "get" | "post" | "put" | "patch" | "delete" => {
                 let head = value.lines().next().unwrap_or(value);
                 let strings = quoted_strings(head);
-                let Some(path) = strings.first().cloned() else { return };
+                let Some(path) = strings.first().cloned() else {
+                    return;
+                };
                 if path.contains('#') {
                     return; // this was a `to:`/mapping string, not a path
                 }
@@ -9966,13 +10003,22 @@ public class UserController {
         assert_eq!(get.path_template, "/api/users/{id}");
         assert_eq!(get.router_name, "UserController");
         assert_eq!(get.handler_name.as_deref(), Some("get"));
-        assert!(get.parameters.iter().any(|p| p.name == "id" && p.location == "path"));
+        assert!(get
+            .parameters
+            .iter()
+            .any(|p| p.name == "id" && p.location == "path"));
 
-        let create = routes.iter().find(|r| r.handler_name.as_deref() == Some("create")).expect("create");
+        let create = routes
+            .iter()
+            .find(|r| r.handler_name.as_deref() == Some("create"))
+            .expect("create");
         assert_eq!(create.http_method, "POST");
         assert_eq!(create.path_template, "/api/users");
 
-        let search = routes.iter().find(|r| r.handler_name.as_deref() == Some("search")).expect("search");
+        let search = routes
+            .iter()
+            .find(|r| r.handler_name.as_deref() == Some("search"))
+            .expect("search");
         assert_eq!(search.http_method, "POST");
         assert_eq!(search.path_template, "/api/users/search");
     }
@@ -9984,7 +10030,10 @@ public class Helper {
     public void refund(Long id) {}
 }
 "#;
-        assert!(java_routes(source).is_empty(), "a non-controller class yields no routes");
+        assert!(
+            java_routes(source).is_empty(),
+            "a non-controller class yields no routes"
+        );
     }
 
     #[test]
@@ -10008,13 +10057,22 @@ export class UsersController {
         assert_eq!(get.path_template, "/users/:id");
         assert_eq!(get.router_name, "UsersController");
         assert_eq!(get.handler_name.as_deref(), Some("findOne"));
-        assert!(get.parameters.iter().any(|p| p.name == "id" && p.location == "path"));
+        assert!(get
+            .parameters
+            .iter()
+            .any(|p| p.name == "id" && p.location == "path"));
 
-        let create = routes.iter().find(|r| r.handler_name.as_deref() == Some("create")).expect("create");
+        let create = routes
+            .iter()
+            .find(|r| r.handler_name.as_deref() == Some("create"))
+            .expect("create");
         assert_eq!(create.http_method, "POST");
         assert_eq!(create.path_template, "/users");
 
-        let remove = routes.iter().find(|r| r.handler_name.as_deref() == Some("remove")).expect("remove");
+        let remove = routes
+            .iter()
+            .find(|r| r.handler_name.as_deref() == Some("remove"))
+            .expect("remove");
         assert_eq!(remove.http_method, "DELETE");
         assert_eq!(remove.path_template, "/users/:id");
     }
@@ -10026,7 +10084,10 @@ export class PlainService {
   doWork() { return 1; }
 }
 "#;
-        assert!(ts_routes(source).is_empty(), "a class without @Controller is not a route source");
+        assert!(
+            ts_routes(source).is_empty(),
+            "a class without @Controller is not a route source"
+        );
     }
 
     fn cs_routes(source: &str) -> Vec<crate::IndexedRoute> {
@@ -10057,9 +10118,15 @@ public class UsersController : ControllerBase {
         assert_eq!(get.path_template, "/api/users/{id}");
         assert_eq!(get.router_name, "UsersController");
         assert_eq!(get.handler_name.as_deref(), Some("Get"));
-        assert!(get.parameters.iter().any(|p| p.name == "id" && p.location == "path"));
+        assert!(get
+            .parameters
+            .iter()
+            .any(|p| p.name == "id" && p.location == "path"));
 
-        let create = routes.iter().find(|r| r.handler_name.as_deref() == Some("Create")).expect("create");
+        let create = routes
+            .iter()
+            .find(|r| r.handler_name.as_deref() == Some("Create"))
+            .expect("create");
         assert_eq!(create.http_method, "POST");
         assert_eq!(create.path_template, "/api/users");
     }
@@ -10073,8 +10140,12 @@ app.MapPost("/users", (User u) => Results.Ok());
 app.Run();
 "#;
         let routes = cs_routes(source);
-        assert!(routes.iter().any(|r| r.http_method == "GET" && r.path_template == "/health"));
-        assert!(routes.iter().any(|r| r.http_method == "POST" && r.path_template == "/users"));
+        assert!(routes
+            .iter()
+            .any(|r| r.http_method == "GET" && r.path_template == "/health"));
+        assert!(routes
+            .iter()
+            .any(|r| r.http_method == "POST" && r.path_template == "/users"));
     }
 
     #[test]
@@ -10084,7 +10155,10 @@ public class Helper {
     public int Add(int a, int b) { return a + b; }
 }
 "#;
-        assert!(cs_routes(source).is_empty(), "a non-controller class yields no routes");
+        assert!(
+            cs_routes(source).is_empty(),
+            "a non-controller class yields no routes"
+        );
     }
 
     fn rb_routes(source: &str) -> Vec<crate::IndexedRoute> {
@@ -10109,7 +10183,11 @@ Rails.application.routes.draw do
 end
 "#;
         let routes = rb_routes(source);
-        let has = |m: &str, p: &str| routes.iter().any(|r| r.http_method == m && r.path_template == p);
+        let has = |m: &str, p: &str| {
+            routes
+                .iter()
+                .any(|r| r.http_method == m && r.path_template == p)
+        };
         assert!(has("GET", "/users"), "index");
         assert!(has("POST", "/users"), "create");
         assert!(has("GET", "/users/:id"), "show");
@@ -10119,15 +10197,24 @@ end
         assert!(has("DELETE", "/admin/reports/:id"), "namespaced destroy");
         assert!(has("GET", "/login"), "verb route");
         assert!(has("GET", "/"), "root");
-        let show = routes.iter().find(|r| r.http_method == "GET" && r.path_template == "/users/:id").unwrap();
+        let show = routes
+            .iter()
+            .find(|r| r.http_method == "GET" && r.path_template == "/users/:id")
+            .unwrap();
         assert_eq!(show.handler_name.as_deref(), Some("users#show"));
-        assert!(show.parameters.iter().any(|p| p.name == "id" && p.location == "path"));
+        assert!(show
+            .parameters
+            .iter()
+            .any(|p| p.name == "id" && p.location == "path"));
     }
 
     #[test]
     fn rails_non_routes_ruby_file_yields_nothing() {
         // A plain Ruby file (no routes.draw) is not treated as a route source.
         let source = "class Widget\n  def price\n    get_total\n  end\nend\n";
-        assert!(rb_routes(source).is_empty(), "a non-routes .rb file yields no routes");
+        assert!(
+            rb_routes(source).is_empty(),
+            "a non-routes .rb file yields no routes"
+        );
     }
 }

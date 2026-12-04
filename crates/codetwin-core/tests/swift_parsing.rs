@@ -26,7 +26,9 @@ fn real_scan_parses_swift_natively_and_records_symbols() {
     .unwrap();
 
     let db = Database::open_in_memory().unwrap();
-    let run = ProjectIndexService::new(&db).index_project(dir.path()).unwrap();
+    let run = ProjectIndexService::new(&db)
+        .index_project(dir.path())
+        .unwrap();
 
     // The file is recorded with the Swift language (not dropped / unknown).
     let lang: Option<String> = db
@@ -37,7 +39,11 @@ fn real_scan_parses_swift_natively_and_records_symbols() {
             |r| r.get(0),
         )
         .unwrap();
-    assert_eq!(lang.as_deref(), Some("Swift"), "the .swift file is indexed as Swift");
+    assert_eq!(
+        lang.as_deref(),
+        Some("Swift"),
+        "the .swift file is indexed as Swift"
+    );
 
     // Native tree-sitter parsing extracted definition symbols.
     assert!(

@@ -119,8 +119,13 @@ fn retrieval_returns_examples_with_provenance_and_integrity() {
         serde_json::json!({"task": "vulnerability_detection"}),
     )]);
 
-    let result =
-        dataset_benchmark::retrieval::retrieve_by_cwe(&catalog, root.path(), "89", Some("python"), 5);
+    let result = dataset_benchmark::retrieval::retrieve_by_cwe(
+        &catalog,
+        root.path(),
+        "89",
+        Some("python"),
+        5,
+    );
     assert!(result.datasets_available);
     assert_eq!(result.query_cwe, "CWE-89");
     assert_eq!(result.examples.len(), 1, "one python CWE-89 example");
@@ -132,7 +137,9 @@ fn retrieval_returns_examples_with_provenance_and_integrity() {
     assert!(example.integrity_verified, "sha256 matched the catalog");
     assert!(example.code_excerpt.contains("SELECT"));
     assert!(result.integrity_failures.is_empty());
-    assert!(result.disclaimer.contains("NOT vulnerabilities found in your project"));
+    assert!(result
+        .disclaimer
+        .contains("NOT vulnerabilities found in your project"));
 }
 
 #[test]
@@ -165,9 +172,13 @@ fn retrieval_skips_files_failing_integrity() {
     )
     .unwrap();
 
-    let result = dataset_benchmark::retrieval::retrieve_by_cwe(&catalog, root.path(), "CWE-89", None, 5);
+    let result =
+        dataset_benchmark::retrieval::retrieve_by_cwe(&catalog, root.path(), "CWE-89", None, 5);
     assert!(result.datasets_available, "file present");
-    assert!(result.examples.is_empty(), "tampered file must not yield examples");
+    assert!(
+        result.examples.is_empty(),
+        "tampered file must not yield examples"
+    );
     assert_eq!(result.integrity_failures, vec!["vuln".to_string()]);
 }
 

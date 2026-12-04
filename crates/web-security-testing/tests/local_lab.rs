@@ -632,7 +632,12 @@ fn exhausted_budget_is_partial_and_accounts_for_unvisited_links() {
     assert!(result.coverage.pending_urls > 0);
     assert_eq!(result.coverage.failed_urls, 0);
     assert!(result.coverage.discovered_urls > result.coverage.visited_urls);
-    assert!(result.coverage.limitation_reason.as_deref().unwrap().contains("budget"));
+    assert!(result
+        .coverage
+        .limitation_reason
+        .as_deref()
+        .unwrap()
+        .contains("budget"));
 }
 
 #[test]

@@ -221,7 +221,10 @@ mod tests {
         }
         fs::write(nested.join("service.py"), "print('hello')").expect("source");
         let profile = discover_project(dir.path()).expect("discover");
-        assert!(profile.languages.iter().any(|language| language == "Python"));
+        assert!(profile
+            .languages
+            .iter()
+            .any(|language| language == "Python"));
     }
 
     #[test]
