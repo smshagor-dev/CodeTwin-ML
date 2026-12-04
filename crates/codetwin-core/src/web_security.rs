@@ -421,14 +421,13 @@ impl<'a> AuthorizedWebSecurityStore<'a> {
         coverage: &WebScanCoverageRecord,
     ) -> Result<(), WebSecurityStoreError> {
         if coverage.scan_id != scan_id
-            || (coverage.coverage_complete && (
-                !coverage.execution_finished
+            || (coverage.coverage_complete
+                && (!coverage.execution_finished
                     || coverage.failed_urls > 0
                     || coverage.skipped_urls > 0
                     || coverage.pending_urls > 0
                     || coverage.truncated_responses > 0
-                    || coverage.request_budget_exhausted
-            ))
+                    || coverage.request_budget_exhausted))
         {
             return Err(WebSecurityStoreError::InvalidConfig(
                 "inconsistent scan coverage receipt".into(),
@@ -481,27 +480,33 @@ impl<'a> AuthorizedWebSecurityStore<'a> {
         &self,
         scan_id: &str,
     ) -> Result<Option<WebScanCoverageRecord>, WebSecurityStoreError> {
-        self.database.connection().query_row(
-            "SELECT scan_id, execution_finished, coverage_complete,
+        self.database
+            .connection()
+            .query_row(
+                "SELECT scan_id, execution_finished, coverage_complete,
                     discovered_urls, visited_urls, failed_urls, skipped_urls,
                     pending_urls, truncated_responses, request_budget_exhausted,
                     limitation_reason
              FROM web_security_scan_coverage WHERE scan_id=?1",
-            [scan_id],
-            |row| Ok(WebScanCoverageRecord {
-                scan_id: row.get(0)?,
-                execution_finished: row.get::<_, i64>(1)? != 0,
-                coverage_complete: row.get::<_, i64>(2)? != 0,
-                discovered_urls: nonnegative(row.get(3)?),
-                visited_urls: nonnegative(row.get(4)?),
-                failed_urls: nonnegative(row.get(5)?),
-                skipped_urls: nonnegative(row.get(6)?),
-                pending_urls: nonnegative(row.get(7)?),
-                truncated_responses: nonnegative(row.get(8)?),
-                request_budget_exhausted: row.get::<_, i64>(9)? != 0,
-                limitation_reason: row.get(10)?,
-            }),
-        ).optional().map_err(Into::into)
+                [scan_id],
+                |row| {
+                    Ok(WebScanCoverageRecord {
+                        scan_id: row.get(0)?,
+                        execution_finished: row.get::<_, i64>(1)? != 0,
+                        coverage_complete: row.get::<_, i64>(2)? != 0,
+                        discovered_urls: nonnegative(row.get(3)?),
+                        visited_urls: nonnegative(row.get(4)?),
+                        failed_urls: nonnegative(row.get(5)?),
+                        skipped_urls: nonnegative(row.get(6)?),
+                        pending_urls: nonnegative(row.get(7)?),
+                        truncated_responses: nonnegative(row.get(8)?),
+                        request_budget_exhausted: row.get::<_, i64>(9)? != 0,
+                        limitation_reason: row.get(10)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(Into::into)
     }
 
     /// Commit coverage and terminal status atomically. A crash must never
@@ -521,7 +526,14 @@ impl<'a> AuthorizedWebSecurityStore<'a> {
         }
         let transaction = self.database.connection().unchecked_transaction()?;
         self.record_coverage(scan_id, coverage)?;
-        self.update_progress(scan_id, "completed", "completed", endpoints, requests, findings)?;
+        self.update_progress(
+            scan_id,
+            "completed",
+            "completed",
+            endpoints,
+            requests,
+            findings,
+        )?;
         transaction.commit()?;
         Ok(())
     }
@@ -2343,26 +2355,40 @@ mod tests {
             coverage_complete: true,
             ..receipt.clone()
         };
-        assert!(store.complete_with_coverage(&scan.id, 101, 100, 0, &bad_receipt).is_err());
+        assert!(store
+            .complete_with_coverage(&scan.id, 101, 100, 0, &bad_receipt)
+            .is_err());
         assert_eq!(store.get_scan(&scan.id).unwrap().unwrap().status, "queued");
         assert!(store.scan_coverage(&scan.id).unwrap().is_none());
 
-        store.complete_with_coverage(&scan.id, 101, 100, 0, &receipt)
+        store
+            .complete_with_coverage(&scan.id, 101, 100, 0, &receipt)
             .expect("atomic coverage and completion");
         assert_eq!(store.scan_coverage(&scan.id).unwrap(), Some(receipt));
 
-        let md = store.generate_report(&scan.id, "markdown").expect("markdown report");
+        let md = store
+            .generate_report(&scan.id, "markdown")
+            .expect("markdown report");
         assert!(md.contains("Partial Coverage"));
         assert!(md.contains("1_900") == false);
         assert!(md.contains("1900"));
         let json: serde_json::Value = serde_json::from_str(
-            &store.generate_report(&scan.id, "json").expect("json report")
-        ).expect("valid json");
+            &store
+                .generate_report(&scan.id, "json")
+                .expect("json report"),
+        )
+        .expect("valid json");
         assert_eq!(json["observed_scope_coverage"]["pending_urls"], 1_900);
         assert_eq!(json["observed_scope_coverage"]["coverage_complete"], false);
-        assert!(json["coverage_warning"].as_str().unwrap().contains("Partial"));
+        assert!(json["coverage_warning"]
+            .as_str()
+            .unwrap()
+            .contains("Partial"));
 
-        let invalid = super::WebScanCoverageRecord { coverage_complete: true, ..store.scan_coverage(&scan.id).unwrap().unwrap() };
+        let invalid = super::WebScanCoverageRecord {
+            coverage_complete: true,
+            ..store.scan_coverage(&scan.id).unwrap().unwrap()
+        };
         assert!(store.record_coverage(&scan.id, &invalid).is_err());
     }
 

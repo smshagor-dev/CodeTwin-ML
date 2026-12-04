@@ -103,7 +103,11 @@ struct RestCall {
 }
 
 fn line_of(text: &str, offset: usize) -> i64 {
-    (text[..offset.min(text.len())].bytes().filter(|&b| b == b'\n').count() + 1) as i64
+    (text[..offset.min(text.len())]
+        .bytes()
+        .filter(|&b| b == b'\n')
+        .count()
+        + 1) as i64
 }
 
 /// 1-based column (byte offset within the line) of a byte offset — a stable,
@@ -211,8 +215,8 @@ fn collect_rest_calls(files: &[SourceFile]) -> Vec<RestCall> {
         r#"\b(?:requests|httpx|session|client)\s*\.\s*(?P<m>get|post|put|delete|patch|head|options)\s*\(\s*['"](?P<url>[^'"]*)['"]"#,
     )
     .expect("py regex");
-    let go_simple =
-        Regex::new(r#"\bhttp\s*\.\s*(?P<m>Get|Post|Head)\s*\(\s*"(?P<url>[^"]*)""#).expect("go regex");
+    let go_simple = Regex::new(r#"\bhttp\s*\.\s*(?P<m>Get|Post|Head)\s*\(\s*"(?P<url>[^"]*)""#)
+        .expect("go regex");
     let go_newreq = Regex::new(
         r#"\bhttp\s*\.\s*NewRequest(?:WithContext)?\s*\([^)]*?"(?P<m>GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS)"\s*,\s*"(?P<url>[^"]*)""#,
     )
@@ -467,14 +471,23 @@ fn match_path(client: &[ClientSeg], template: &[TemplateSeg]) -> MatchKind {
 /// Resolve the detected REST calls against the run's server route snapshot.
 pub fn analyze_rest(files: &[SourceFile], routes: &[ServerRoute]) -> Vec<ServiceEdge> {
     let calls = collect_rest_calls(files);
-    let mut edges: Vec<ServiceEdge> = calls.iter().map(|call| resolve_rest(call, routes)).collect();
+    let mut edges: Vec<ServiceEdge> = calls
+        .iter()
+        .map(|call| resolve_rest(call, routes))
+        .collect();
     edges.sort_by(|a, b| {
-        (&a.source_relative_path, a.source_start_line, &a.source_symbol, &a.http_method).cmp(&(
-            &b.source_relative_path,
-            b.source_start_line,
-            &b.source_symbol,
-            &b.http_method,
-        ))
+        (
+            &a.source_relative_path,
+            a.source_start_line,
+            &a.source_symbol,
+            &a.http_method,
+        )
+            .cmp(&(
+                &b.source_relative_path,
+                b.source_start_line,
+                &b.source_symbol,
+                &b.http_method,
+            ))
     });
     edges
 }
@@ -514,14 +527,19 @@ fn resolve_rest(call: &RestCall, routes: &[ServerRoute]) -> ServiceEdge {
     match target {
         ClientTarget::Dynamic => make(
             STATE_CANDIDATE,
-            Some("runtime-constructed or non-literal URL; target not statically determinable".to_string()),
+            Some(
+                "runtime-constructed or non-literal URL; target not statically determinable"
+                    .to_string(),
+            ),
             0.3,
             "cross_service",
             None,
         ),
         ClientTarget::External(host) => make(
             STATE_UNRESOLVED,
-            Some(format!("external service URL (host `{host}`); target is not in this project")),
+            Some(format!(
+                "external service URL (host `{host}`); target is not in this project"
+            )),
             0.1,
             "external_service",
             None,
@@ -554,11 +572,20 @@ fn resolve_rest(call: &RestCall, routes: &[ServerRoute]) -> ServiceEdge {
                     .to_string(),
             };
             if exact.len() == 1 {
-                make(STATE_RESOLVED, Some(ownership), 0.75, "cross_service", Some(exact[0]))
+                make(
+                    STATE_RESOLVED,
+                    Some(ownership),
+                    0.75,
+                    "cross_service",
+                    Some(exact[0]),
+                )
             } else if exact.len() > 1 {
                 make(
                     STATE_AMBIGUOUS,
-                    Some(format!("{} server routes match this method+path", exact.len())),
+                    Some(format!(
+                        "{} server routes match this method+path",
+                        exact.len()
+                    )),
                     0.4,
                     "cross_service",
                     None,
@@ -566,7 +593,10 @@ fn resolve_rest(call: &RestCall, routes: &[ServerRoute]) -> ServiceEdge {
             } else if plausible.len() == 1 {
                 make(
                     STATE_CANDIDATE,
-                    Some("path matches a route only through a dynamic segment; not confirmed".to_string()),
+                    Some(
+                        "path matches a route only through a dynamic segment; not confirmed"
+                            .to_string(),
+                    ),
                     0.4,
                     "cross_service",
                     Some(plausible[0]),
@@ -582,7 +612,9 @@ fn resolve_rest(call: &RestCall, routes: &[ServerRoute]) -> ServiceEdge {
             } else {
                 make(
                     STATE_UNRESOLVED,
-                    Some("no server route in this snapshot matches the method and path".to_string()),
+                    Some(
+                        "no server route in this snapshot matches the method and path".to_string(),
+                    ),
                     0.0,
                     "cross_service",
                     None,
@@ -630,8 +662,10 @@ struct GrpcCall {
 /// Parse `.proto` service/rpc declarations. Comments and strings are blanked so
 /// `service`/`rpc` inside them are not matched; service bodies are brace-matched.
 fn collect_proto_services(files: &[SourceFile]) -> Vec<ProtoService> {
-    let package_re = Regex::new(r"(?m)^\s*package\s+(?P<pkg>[A-Za-z_][A-Za-z0-9_.]*)\s*;").expect("pkg");
-    let service_re = Regex::new(r"\bservice\s+(?P<name>[A-Za-z_][A-Za-z0-9_]*)\s*\{").expect("service");
+    let package_re =
+        Regex::new(r"(?m)^\s*package\s+(?P<pkg>[A-Za-z_][A-Za-z0-9_.]*)\s*;").expect("pkg");
+    let service_re =
+        Regex::new(r"\bservice\s+(?P<name>[A-Za-z_][A-Za-z0-9_]*)\s*\{").expect("service");
     let rpc_re = Regex::new(
         r"\brpc\s+(?P<name>[A-Za-z_][A-Za-z0-9_]*)\s*\(\s*(?P<cs>stream\s+)?[A-Za-z_][A-Za-z0-9_.]*\s*\)\s*returns\s*\(\s*(?P<ss>stream\s+)?[A-Za-z_][A-Za-z0-9_.]*\s*\)",
     )
@@ -648,7 +682,7 @@ fn collect_proto_services(files: &[SourceFile]) -> Vec<ProtoService> {
         for caps in service_re.captures_iter(&blanked) {
             let name = caps["name"].to_string();
             let open = caps.get(0).unwrap().end() - 1; // the `{`
-            // brace-match the service body
+                                                       // brace-match the service body
             let mut depth = 0usize;
             let mut close = blanked.len();
             for (idx, &b) in bytes[open..].iter().enumerate() {
@@ -691,7 +725,9 @@ fn collect_grpc_calls(files: &[SourceFile]) -> Vec<GrpcCall> {
     let py_stub = Regex::new(r"(?P<var>[A-Za-z_][A-Za-z0-9_]*)\s*=\s*(?P<pkg>[A-Za-z_][A-Za-z0-9_.]*\.)?(?P<svc>[A-Za-z_][A-Za-z0-9_]*?)Stub\s*\(").expect("py stub");
     let java_stub = Regex::new(r"(?P<var>[A-Za-z_][A-Za-z0-9_]*)\s*=\s*(?P<pkg>[A-Za-z_][A-Za-z0-9_.]*\.)?(?P<svc>[A-Za-z_][A-Za-z0-9_]*?)Grpc\s*\.\s*new[A-Za-z]*Stub\s*\(").expect("java stub");
     let js_stub = Regex::new(r"(?P<var>[A-Za-z_][A-Za-z0-9_]*)\s*=\s*new\s+(?P<pkg>[A-Za-z_][A-Za-z0-9_.]*\.)?(?P<svc>[A-Za-z_][A-Za-z0-9_]*?)Client\s*\(").expect("js stub");
-    let call_re = Regex::new(r"(?P<var>[A-Za-z_][A-Za-z0-9_]*)\s*\.\s*(?P<m>[A-Za-z_][A-Za-z0-9_]*)\s*\(").expect("call");
+    let call_re =
+        Regex::new(r"(?P<var>[A-Za-z_][A-Za-z0-9_]*)\s*\.\s*(?P<m>[A-Za-z_][A-Za-z0-9_]*)\s*\(")
+            .expect("call");
 
     let mut calls = Vec::new();
     for file in files {
@@ -733,7 +769,10 @@ fn collect_grpc_calls(files: &[SourceFile]) -> Vec<GrpcCall> {
             };
             let method = caps["m"].to_string();
             // Skip obvious non-RPC helpers on the stub.
-            if matches!(method.as_str(), "close" | "Close" | "WaitForReady" | "channel") {
+            if matches!(
+                method.as_str(),
+                "close" | "Close" | "WaitForReady" | "channel"
+            ) {
                 continue;
             }
             let off = caps.get(0).unwrap().start();
@@ -772,26 +811,26 @@ pub fn analyze_grpc(files: &[SourceFile]) -> Vec<ServiceEdge> {
         // pick the owning package. Two packages with the same service+RPC names
         // can therefore never falsely resolve — they narrow by package, or stay
         // ambiguous when the hint cannot disambiguate.
-        let svc_matches: Vec<&ProtoService> = if name_matches.len() > 1 && !call.package_hint.is_empty()
-        {
-            let ph = call.package_hint.to_ascii_lowercase();
-            let narrowed: Vec<&ProtoService> = name_matches
-                .iter()
-                .copied()
-                .filter(|s| {
-                    let full = s.package.to_ascii_lowercase();
-                    let last = full.rsplit('.').next().unwrap_or(&full).to_string();
-                    last == ph || full == ph
-                })
-                .collect();
-            if narrowed.len() == 1 {
-                narrowed
+        let svc_matches: Vec<&ProtoService> =
+            if name_matches.len() > 1 && !call.package_hint.is_empty() {
+                let ph = call.package_hint.to_ascii_lowercase();
+                let narrowed: Vec<&ProtoService> = name_matches
+                    .iter()
+                    .copied()
+                    .filter(|s| {
+                        let full = s.package.to_ascii_lowercase();
+                        let last = full.rsplit('.').next().unwrap_or(&full).to_string();
+                        last == ph || full == ph
+                    })
+                    .collect();
+                if narrowed.len() == 1 {
+                    narrowed
+                } else {
+                    name_matches
+                }
             } else {
                 name_matches
-            }
-        } else {
-            name_matches
-        };
+            };
         // Within matched services, those declaring an rpc of this method name
         // (case-insensitive to allow generated camelCasing).
         let mut hits: Vec<(&ProtoService, &ProtoRpc)> = Vec::new();
@@ -819,14 +858,25 @@ pub fn analyze_grpc(files: &[SourceFile]) -> Vec<ServiceEdge> {
             };
             (
                 STATE_RESOLVED,
-                Some(format!("resolved to in-project .proto service ({streaming} RPC)")),
+                Some(format!(
+                    "resolved to in-project .proto service ({streaming} RPC)"
+                )),
                 0.7,
-                Some((s.relative_path.clone(), fq, format!("{}.{}", s.package, s.name), m.name.clone())),
+                Some((
+                    s.relative_path.clone(),
+                    fq,
+                    format!("{}.{}", s.package, s.name),
+                    m.name.clone(),
+                )),
             )
         } else if hits.len() > 1 {
             (
                 STATE_AMBIGUOUS,
-                Some(format!("method `{}` matches {} in-project RPC definitions", call.method, hits.len())),
+                Some(format!(
+                    "method `{}` matches {} in-project RPC definitions",
+                    call.method,
+                    hits.len()
+                )),
                 0.4,
                 None,
             )
@@ -843,14 +893,20 @@ pub fn analyze_grpc(files: &[SourceFile]) -> Vec<ServiceEdge> {
         } else if have_proto {
             (
                 STATE_UNRESOLVED,
-                Some(format!("no in-project .proto service matches `{}`", call.service_hint)),
+                Some(format!(
+                    "no in-project .proto service matches `{}`",
+                    call.service_hint
+                )),
                 0.0,
                 None,
             )
         } else {
             (
                 STATE_CANDIDATE,
-                Some("generated gRPC client with no in-project .proto service definition".to_string()),
+                Some(
+                    "generated gRPC client with no in-project .proto service definition"
+                        .to_string(),
+                ),
                 0.3,
                 None,
             )
@@ -863,12 +919,7 @@ pub fn analyze_grpc(files: &[SourceFile]) -> Vec<ServiceEdge> {
                 Some(ident.clone()),
                 Some(method.clone()),
             ),
-            None => (
-                None,
-                None,
-                Some(call.service_hint.clone()),
-                None,
-            ),
+            None => (None, None, Some(call.service_hint.clone()), None),
         };
         edges.push(ServiceEdge {
             source_relative_path: call.relative_path.clone(),
@@ -897,12 +948,18 @@ pub fn analyze_grpc(files: &[SourceFile]) -> Vec<ServiceEdge> {
         });
     }
     edges.sort_by(|a, b| {
-        (&a.source_relative_path, a.source_start_line, a.source_col, &a.source_symbol).cmp(&(
-            &b.source_relative_path,
-            b.source_start_line,
-            b.source_col,
-            &b.source_symbol,
-        ))
+        (
+            &a.source_relative_path,
+            a.source_start_line,
+            a.source_col,
+            &a.source_symbol,
+        )
+            .cmp(&(
+                &b.source_relative_path,
+                b.source_start_line,
+                b.source_col,
+                &b.source_symbol,
+            ))
     });
     edges
 }
@@ -979,16 +1036,17 @@ fn resolve_fork_targets(sender_relative_path: &str, module: &str) -> Vec<String>
 /// to an in-project receiver by CHANNEL identity + endpoint evidence — never by a
 /// matching name alone, and never inventing a receiver handler.
 pub fn analyze_ipc(files: &[SourceFile]) -> Vec<ServiceEdge> {
-    let fork_re = Regex::new(r#"(?:child_process\s*\.\s*)?\bfork\s*\(\s*['"](?P<mod>[^'"]+)['"]"#).expect("fork");
-    let fork_dyn = Regex::new(r#"(?:child_process\s*\.\s*)?\bfork\s*\(\s*`(?P<mod>[^`]*)`"#).expect("fork dyn");
+    let fork_re = Regex::new(r#"(?:child_process\s*\.\s*)?\bfork\s*\(\s*['"](?P<mod>[^'"]+)['"]"#)
+        .expect("fork");
+    let fork_dyn = Regex::new(r#"(?:child_process\s*\.\s*)?\bfork\s*\(\s*`(?P<mod>[^`]*)`"#)
+        .expect("fork dyn");
     let connect_re = Regex::new(
         r#"(?:net\s*\.\s*)?(?:createConnection|connect)\s*\(\s*(?:\{[^}]*?path\s*:\s*)?['"](?P<path>[^'"]+)['"]"#,
     )
     .expect("connect");
-    let listen_re = Regex::new(
-        r#"\.\s*listen\s*\(\s*(?:\{[^}]*?path\s*:\s*)?['"](?P<path>[^'"]+)['"]"#,
-    )
-    .expect("listen");
+    let listen_re =
+        Regex::new(r#"\.\s*listen\s*\(\s*(?:\{[^}]*?path\s*:\s*)?['"](?P<path>[^'"]+)['"]"#)
+            .expect("listen");
     // A fork-IPC receiver is specifically `process.on('message', …)` (or
     // addListener/once) — NOT an arbitrary EventEmitter's `.on('message')` (e.g.
     // a WebSocket or custom emitter), which would be a false positive.
@@ -1077,7 +1135,10 @@ pub fn analyze_ipc(files: &[SourceFile]) -> Vec<ServiceEdge> {
         ) = if s.dynamic {
             (
                 STATE_CANDIDATE,
-                Some("runtime-constructed IPC endpoint; receiver not statically determinable".to_string()),
+                Some(
+                    "runtime-constructed IPC endpoint; receiver not statically determinable"
+                        .to_string(),
+                ),
                 0.3,
                 None,
             )
@@ -1096,19 +1157,26 @@ pub fn analyze_ipc(files: &[SourceFile]) -> Vec<ServiceEdge> {
             match hits.len() {
                 1 => (
                     STATE_RESOLVED,
-                    Some("forked worker module handles messages (process.on('message'))".to_string()),
+                    Some(
+                        "forked worker module handles messages (process.on('message'))".to_string(),
+                    ),
                     0.6,
                     Some((hits[0].clone(), None)),
                 ),
                 n if n > 1 => (
                     STATE_AMBIGUOUS,
-                    Some(format!("{n} in-project modules match the forked worker path")),
+                    Some(format!(
+                        "{n} in-project modules match the forked worker path"
+                    )),
                     0.4,
                     None,
                 ),
                 _ => (
                     STATE_UNRESOLVED,
-                    Some("no in-project module with a message handler matches the forked worker".to_string()),
+                    Some(
+                        "no in-project module with a message handler matches the forked worker"
+                            .to_string(),
+                    ),
                     0.0,
                     None,
                 ),
@@ -1168,12 +1236,18 @@ pub fn analyze_ipc(files: &[SourceFile]) -> Vec<ServiceEdge> {
         });
     }
     edges.sort_by(|a, b| {
-        (&a.source_relative_path, a.source_start_line, a.source_col, &a.source_symbol).cmp(&(
-            &b.source_relative_path,
-            b.source_start_line,
-            b.source_col,
-            &b.source_symbol,
-        ))
+        (
+            &a.source_relative_path,
+            a.source_start_line,
+            a.source_col,
+            &a.source_symbol,
+        )
+            .cmp(&(
+                &b.source_relative_path,
+                b.source_start_line,
+                b.source_col,
+                &b.source_symbol,
+            ))
     });
     edges
 }
@@ -1294,8 +1368,15 @@ pub fn record_run(
     reason: Option<&str>,
 ) -> Result<(), rusqlite::Error> {
     upsert_run(
-        connection, project_id, run_id, category, state, files_analyzed, files_skipped,
-        edges_found, reason,
+        connection,
+        project_id,
+        run_id,
+        category,
+        state,
+        files_analyzed,
+        files_skipped,
+        edges_found,
+        reason,
     )
 }
 
@@ -1320,8 +1401,15 @@ pub fn persist_with_record(
         insert_edge(&tx, project_id, run_id, edge)?;
     }
     upsert_run(
-        &tx, project_id, run_id, category, state, files_analyzed, files_skipped,
-        edges.len() as u64, reason,
+        &tx,
+        project_id,
+        run_id,
+        category,
+        state,
+        files_analyzed,
+        files_skipped,
+        edges.len() as u64,
+        reason,
     )?;
     tx.commit()?;
     Ok(())
@@ -1426,7 +1514,12 @@ mod tests {
     use crate::db::Database;
 
     fn file<'a>(path: &'a str, lang: &'a str, content: &'a str) -> SourceFile<'a> {
-        SourceFile { relative_path: path, language: lang, content, content_hash: "hash" }
+        SourceFile {
+            relative_path: path,
+            language: lang,
+            content,
+            content_hash: "hash",
+        }
     }
 
     fn route(method: &str, template: &str, path: &str, handler: &str) -> ServerRoute {
@@ -1451,7 +1544,10 @@ mod tests {
         assert_eq!(edges[0].route_template.as_deref(), Some("/users/{id}"));
         assert_eq!(edges[0].target_relative_path.as_deref(), Some("server.py"));
         assert_eq!(edges[0].target_symbol.as_deref(), Some("get_user"));
-        assert!(edges[0].confidence < 1.0, "structural only, never a confirmed vuln");
+        assert!(
+            edges[0].confidence < 1.0,
+            "structural only, never a confirmed vuln"
+        );
     }
 
     #[test]
@@ -1472,7 +1568,10 @@ mod tests {
         ];
         let edges = analyze_rest(&[file("c.ts", "TypeScript", ts)], &routes);
         assert_eq!(edges[0].resolution_state, STATE_AMBIGUOUS);
-        assert!(edges[0].target_symbol.is_none(), "ambiguous never guesses a target");
+        assert!(
+            edges[0].target_symbol.is_none(),
+            "ambiguous never guesses a target"
+        );
     }
 
     #[test]
@@ -1482,7 +1581,10 @@ mod tests {
         let edges = analyze_rest(&[file("s.py", "Python", py)], &routes);
         assert_eq!(edges[0].resolution_state, STATE_UNRESOLVED);
         assert_eq!(edges[0].trust_boundary, "external_service");
-        assert!(edges[0].target_relative_path.is_none(), "external target never invented");
+        assert!(
+            edges[0].target_relative_path.is_none(),
+            "external target never invented"
+        );
     }
 
     #[test]
@@ -1544,25 +1646,69 @@ mod tests {
         let ts = "fetch('/users');\n";
         let routes = vec![route("GET", "/users", "s.py", "list_users")];
         let edges = analyze_rest(&[file("c.ts", "TypeScript", ts)], &routes);
-        record_run(db.connection(), "p", "r", CATEGORY_REST, RUN_RUNNING, 0, 0, 0, None).unwrap();
-        persist_with_record(db.connection(), "p", "r", CATEGORY_REST, &edges, RUN_COMPLETED, 1, 0, None).unwrap();
+        record_run(
+            db.connection(),
+            "p",
+            "r",
+            CATEGORY_REST,
+            RUN_RUNNING,
+            0,
+            0,
+            0,
+            None,
+        )
+        .unwrap();
+        persist_with_record(
+            db.connection(),
+            "p",
+            "r",
+            CATEGORY_REST,
+            &edges,
+            RUN_COMPLETED,
+            1,
+            0,
+            None,
+        )
+        .unwrap();
 
         let listed = list_edges(db.connection(), "p", "r").unwrap();
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].resolution_state, STATE_RESOLVED);
-        let run = load_run(db.connection(), "p", "r", CATEGORY_REST).unwrap().unwrap();
+        let run = load_run(db.connection(), "p", "r", CATEGORY_REST)
+            .unwrap()
+            .unwrap();
         assert_eq!(run.state, RUN_COMPLETED);
         assert_eq!(run.edges_found, 1);
-        assert!(list_edges(db.connection(), "p", "other").unwrap().is_empty());
-        record_run(db.connection(), "p", "r", CATEGORY_GRPC, RUN_RUNNING, 0, 0, 0, None).unwrap();
+        assert!(list_edges(db.connection(), "p", "other")
+            .unwrap()
+            .is_empty());
+        record_run(
+            db.connection(),
+            "p",
+            "r",
+            CATEGORY_GRPC,
+            RUN_RUNNING,
+            0,
+            0,
+            0,
+            None,
+        )
+        .unwrap();
         assert_eq!(recover_interrupted(db.connection()).unwrap(), 1);
-        assert_eq!(load_run(db.connection(), "p", "r", CATEGORY_GRPC).unwrap().unwrap().state, RUN_FAILED);
+        assert_eq!(
+            load_run(db.connection(), "p", "r", CATEGORY_GRPC)
+                .unwrap()
+                .unwrap()
+                .state,
+            RUN_FAILED
+        );
     }
 
     #[test]
     fn two_calls_on_one_line_are_distinct_edges_with_port_evidence() {
         // Two HTTP calls on ONE line, to the same path on different ports.
-        let ts = "init(fetch('http://localhost:3000/users'), fetch('http://localhost:4000/users'));\n";
+        let ts =
+            "init(fetch('http://localhost:3000/users'), fetch('http://localhost:4000/users'));\n";
         let routes = vec![route("GET", "/users", "server.py", "list_users")];
         let edges = analyze_rest(&[file("c.ts", "TypeScript", ts)], &routes);
         assert_eq!(edges.len(), 2, "two call sites on one line are two edges");
@@ -1571,20 +1717,50 @@ mod tests {
         assert_ne!(edges[0].source_col, edges[1].source_col);
         // Both resolve structurally; each documents its own host:port ownership evidence.
         assert!(edges.iter().all(|e| e.resolution_state == STATE_RESOLVED));
-        assert!(edges
-            .iter()
-            .any(|e| e.resolution_detail.as_deref().unwrap_or("").contains("localhost:3000")));
-        assert!(edges
-            .iter()
-            .any(|e| e.resolution_detail.as_deref().unwrap_or("").contains("localhost:4000")));
+        assert!(edges.iter().any(|e| e
+            .resolution_detail
+            .as_deref()
+            .unwrap_or("")
+            .contains("localhost:3000")));
+        assert!(edges.iter().any(|e| e
+            .resolution_detail
+            .as_deref()
+            .unwrap_or("")
+            .contains("localhost:4000")));
 
         // The database keeps them distinct (no collision / overwrite).
         let db = Database::open_in_memory().unwrap();
         seed(&db);
-        persist_with_record(db.connection(), "p", "r", CATEGORY_REST, &edges, RUN_COMPLETED, 1, 0, None).unwrap();
+        persist_with_record(
+            db.connection(),
+            "p",
+            "r",
+            CATEGORY_REST,
+            &edges,
+            RUN_COMPLETED,
+            1,
+            0,
+            None,
+        )
+        .unwrap();
         // Idempotent re-persist does not change the count.
-        persist_with_record(db.connection(), "p", "r", CATEGORY_REST, &edges, RUN_COMPLETED, 1, 0, None).unwrap();
-        assert_eq!(list_edges(db.connection(), "p", "r").unwrap().len(), 2, "both rows persist distinctly");
+        persist_with_record(
+            db.connection(),
+            "p",
+            "r",
+            CATEGORY_REST,
+            &edges,
+            RUN_COMPLETED,
+            1,
+            0,
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            list_edges(db.connection(), "p", "r").unwrap().len(),
+            2,
+            "both rows persist distinctly"
+        );
     }
 
     #[test]
@@ -1594,7 +1770,11 @@ mod tests {
         let edges = analyze_rest(&[file("c.ts", "TypeScript", ts)], &routes);
         assert_eq!(edges[0].resolution_state, STATE_RESOLVED);
         assert!(
-            edges[0].resolution_detail.as_deref().unwrap().contains("same-origin"),
+            edges[0]
+                .resolution_detail
+                .as_deref()
+                .unwrap()
+                .contains("same-origin"),
             "the structural ownership assumption is documented, not silently asserted"
         );
     }
@@ -1606,8 +1786,14 @@ mod tests {
     #[test]
     fn grpc_go_client_resolves_to_proto_rpc() {
         let go = "func run(conn *grpc.ClientConn){\n  c := demo.NewGreeterClient(conn)\n  _, _ = c.SayHello(ctx, &demo.HelloReq{})\n}\n";
-        let edges = analyze_grpc(&[file("greeter.proto", "Protobuf", GREETER_PROTO), file("client.go", "Go", go)]);
-        let e = edges.iter().find(|e| e.source_symbol.as_deref() == Some("Greeter.SayHello")).expect("rpc edge");
+        let edges = analyze_grpc(&[
+            file("greeter.proto", "Protobuf", GREETER_PROTO),
+            file("client.go", "Go", go),
+        ]);
+        let e = edges
+            .iter()
+            .find(|e| e.source_symbol.as_deref() == Some("Greeter.SayHello"))
+            .expect("rpc edge");
         assert_eq!(e.resolution_state, STATE_RESOLVED);
         assert_eq!(e.category, "grpc");
         assert_eq!(e.target_relative_path.as_deref(), Some("greeter.proto"));
@@ -1619,19 +1805,35 @@ mod tests {
     #[test]
     fn grpc_streaming_metadata_is_recorded() {
         let py = "channel = grpc.insecure_channel('x')\nstub = demo_pb2_grpc.GreeterStub(channel)\nfor r in stub.StreamHellos(req):\n    pass\n";
-        let edges = analyze_grpc(&[file("g.proto", "Protobuf", GREETER_PROTO), file("c.py", "Python", py)]);
-        let e = edges.iter().find(|e| e.source_symbol.as_deref() == Some("Greeter.StreamHellos")).expect("edge");
+        let edges = analyze_grpc(&[
+            file("g.proto", "Protobuf", GREETER_PROTO),
+            file("c.py", "Python", py),
+        ]);
+        let e = edges
+            .iter()
+            .find(|e| e.source_symbol.as_deref() == Some("Greeter.StreamHellos"))
+            .expect("edge");
         assert_eq!(e.resolution_state, STATE_RESOLVED);
-        assert!(e.resolution_detail.as_deref().unwrap().contains("server streaming"));
+        assert!(e
+            .resolution_detail
+            .as_deref()
+            .unwrap()
+            .contains("server streaming"));
     }
 
     #[test]
     fn grpc_method_not_in_service_is_unresolved() {
         let go = "c := demo.NewGreeterClient(conn)\n_ = c.Nonexistent(ctx, req)\n";
-        let edges = analyze_grpc(&[file("g.proto", "Protobuf", GREETER_PROTO), file("c.go", "Go", go)]);
+        let edges = analyze_grpc(&[
+            file("g.proto", "Protobuf", GREETER_PROTO),
+            file("c.go", "Go", go),
+        ]);
         let e = &edges[0];
         assert_eq!(e.resolution_state, STATE_UNRESOLVED);
-        assert!(e.target_symbol.is_none(), "no invented target for a missing RPC");
+        assert!(
+            e.target_symbol.is_none(),
+            "no invented target for a missing RPC"
+        );
     }
 
     #[test]
@@ -1652,14 +1854,21 @@ mod tests {
         let go = "c := demo.NewGreeterClient(conn)\n_ = c.SayHello(ctx, req)\n";
         let edges = analyze_grpc(&[file("c.go", "Go", go)]);
         assert_eq!(edges[0].resolution_state, STATE_CANDIDATE);
-        assert!(edges[0].target_relative_path.is_none(), "no in-project proto → no invented target");
+        assert!(
+            edges[0].target_relative_path.is_none(),
+            "no in-project proto → no invented target"
+        );
     }
 
     #[test]
     fn grpc_method_name_alone_without_stub_is_not_matched() {
         // A bare `SayHello(...)` call with no client stub is never a gRPC edge.
         let go = "func f(){ SayHello(ctx, req) }\n";
-        assert!(analyze_grpc(&[file("g.proto", "Protobuf", GREETER_PROTO), file("c.go", "Go", go)]).is_empty());
+        assert!(analyze_grpc(&[
+            file("g.proto", "Protobuf", GREETER_PROTO),
+            file("c.go", "Go", go)
+        ])
+        .is_empty());
     }
 
     const DUP_PKGS_PROTO_A: &str =
@@ -1679,7 +1888,10 @@ mod tests {
         ]);
         assert_eq!(edges[0].resolution_state, STATE_RESOLVED);
         assert_eq!(edges[0].service_identity.as_deref(), Some("alpha.Greeter"));
-        assert_eq!(edges[0].route_template.as_deref(), Some("alpha.Greeter/SayHello"));
+        assert_eq!(
+            edges[0].route_template.as_deref(),
+            Some("alpha.Greeter/SayHello")
+        );
         assert_eq!(edges[0].target_relative_path.as_deref(), Some("a.proto"));
     }
 
@@ -1694,7 +1906,10 @@ mod tests {
             file("c.go", "Go", go),
         ]);
         assert_eq!(edges[0].resolution_state, STATE_AMBIGUOUS);
-        assert!(edges[0].target_relative_path.is_none(), "ambiguous never invents a target");
+        assert!(
+            edges[0].target_relative_path.is_none(),
+            "ambiguous never invents a target"
+        );
     }
 
     #[test]
@@ -1711,8 +1926,14 @@ mod tests {
     fn ipc_node_fork_resolves_to_worker_with_message_handler() {
         let parent = "const cp = require('child_process');\nconst child = cp.fork('./worker.js');\nchild.send({cmd:'go'});\n";
         let worker = "process.on('message', (m) => { doWork(m); });\n";
-        let edges = analyze_ipc(&[file("main.js", "JavaScript", parent), file("worker.js", "JavaScript", worker)]);
-        let e = edges.iter().find(|e| e.service_identity.as_deref() == Some("node_fork")).expect("fork edge");
+        let edges = analyze_ipc(&[
+            file("main.js", "JavaScript", parent),
+            file("worker.js", "JavaScript", worker),
+        ]);
+        let e = edges
+            .iter()
+            .find(|e| e.service_identity.as_deref() == Some("node_fork"))
+            .expect("fork edge");
         assert_eq!(e.resolution_state, STATE_RESOLVED);
         assert_eq!(e.category, "ipc");
         assert_eq!(e.target_relative_path.as_deref(), Some("worker.js"));
@@ -1724,9 +1945,15 @@ mod tests {
     fn ipc_node_fork_without_handler_is_unresolved() {
         let parent = "const child = require('child_process').fork('./silent.js');\n";
         let worker = "function f(){ return 1; }\n"; // no message handler
-        let edges = analyze_ipc(&[file("main.js", "JavaScript", parent), file("silent.js", "JavaScript", worker)]);
+        let edges = analyze_ipc(&[
+            file("main.js", "JavaScript", parent),
+            file("silent.js", "JavaScript", worker),
+        ]);
         assert_eq!(edges[0].resolution_state, STATE_UNRESOLVED);
-        assert!(edges[0].target_relative_path.is_none(), "no receiver handler → no invented target");
+        assert!(
+            edges[0].target_relative_path.is_none(),
+            "no receiver handler → no invented target"
+        );
     }
 
     #[test]
@@ -1738,10 +1965,17 @@ mod tests {
 
     #[test]
     fn ipc_unix_socket_connect_resolves_to_listener() {
-        let client = "const net = require('net');\nconst c = net.createConnection('/tmp/app.sock');\n";
+        let client =
+            "const net = require('net');\nconst c = net.createConnection('/tmp/app.sock');\n";
         let server = "const net = require('net');\nnet.createServer(h).listen('/tmp/app.sock');\n";
-        let edges = analyze_ipc(&[file("client.js", "JavaScript", client), file("server.js", "JavaScript", server)]);
-        let e = edges.iter().find(|e| e.service_identity.as_deref() == Some("unix_socket")).expect("socket edge");
+        let edges = analyze_ipc(&[
+            file("client.js", "JavaScript", client),
+            file("server.js", "JavaScript", server),
+        ]);
+        let e = edges
+            .iter()
+            .find(|e| e.service_identity.as_deref() == Some("unix_socket"))
+            .expect("socket edge");
         assert_eq!(e.resolution_state, STATE_RESOLVED);
         assert_eq!(e.target_relative_path.as_deref(), Some("server.js"));
         assert_eq!(e.route_template.as_deref(), Some("/tmp/app.sock"));
@@ -1759,9 +1993,18 @@ mod tests {
     fn ipc_mismatched_socket_paths_do_not_resolve() {
         let client = "const c = require('net').connect('/tmp/a.sock');\n";
         let server = "require('net').createServer(h).listen('/tmp/b.sock');\n";
-        let edges = analyze_ipc(&[file("client.js", "JavaScript", client), file("server.js", "JavaScript", server)]);
-        let e = edges.iter().find(|e| e.service_identity.as_deref() == Some("unix_socket")).unwrap();
-        assert_eq!(e.resolution_state, STATE_UNRESOLVED, "a matching name is required, not a near-miss");
+        let edges = analyze_ipc(&[
+            file("client.js", "JavaScript", client),
+            file("server.js", "JavaScript", server),
+        ]);
+        let e = edges
+            .iter()
+            .find(|e| e.service_identity.as_deref() == Some("unix_socket"))
+            .unwrap();
+        assert_eq!(
+            e.resolution_state, STATE_UNRESOLVED,
+            "a matching name is required, not a near-miss"
+        );
     }
 
     #[test]
@@ -1783,7 +2026,10 @@ mod tests {
             file("s2.js", "JavaScript", s2),
         ]);
         assert_eq!(edges[0].resolution_state, STATE_AMBIGUOUS);
-        assert!(edges[0].target_relative_path.is_none(), "ambiguous never guesses");
+        assert!(
+            edges[0].target_relative_path.is_none(),
+            "ambiguous never guesses"
+        );
     }
 
     #[test]
@@ -1791,8 +2037,14 @@ mod tests {
         // `ws.on('message')` is a WebSocket/EventEmitter handler, NOT process IPC.
         let parent = "require('child_process').fork('./ws.js');\n";
         let ws = "const ws = new WebSocket(url);\nws.on('message', (m) => handle(m));\n";
-        let edges = analyze_ipc(&[file("main.js", "JavaScript", parent), file("ws.js", "JavaScript", ws)]);
-        assert_eq!(edges[0].resolution_state, STATE_UNRESOLVED, "arbitrary .on('message') is not a fork receiver");
+        let edges = analyze_ipc(&[
+            file("main.js", "JavaScript", parent),
+            file("ws.js", "JavaScript", ws),
+        ]);
+        assert_eq!(
+            edges[0].resolution_state, STATE_UNRESOLVED,
+            "arbitrary .on('message') is not a fork receiver"
+        );
     }
 
     #[test]
@@ -1805,7 +2057,10 @@ mod tests {
             file("a/main.js", "JavaScript", main),
             file("b/worker.js", "JavaScript", other),
         ]);
-        assert_eq!(edges[0].resolution_state, STATE_UNRESOLVED, "basename in another dir is not the fork target");
+        assert_eq!(
+            edges[0].resolution_state, STATE_UNRESOLVED,
+            "basename in another dir is not the fork target"
+        );
 
         // The correctly-located receiver resolves.
         let edges2 = analyze_ipc(&[
@@ -1813,7 +2068,10 @@ mod tests {
             file("a/worker.js", "JavaScript", other),
         ]);
         assert_eq!(edges2[0].resolution_state, STATE_RESOLVED);
-        assert_eq!(edges2[0].target_relative_path.as_deref(), Some("a/worker.js"));
+        assert_eq!(
+            edges2[0].target_relative_path.as_deref(),
+            Some("a/worker.js")
+        );
     }
 
     #[test]

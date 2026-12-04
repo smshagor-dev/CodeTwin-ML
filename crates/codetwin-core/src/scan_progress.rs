@@ -255,11 +255,13 @@ mod tests {
     fn duplicate_sequence_is_detected_not_silently_ignored() {
         let db = Database::open_in_memory().unwrap();
         run_row(&db);
-        let first = record_phase_event(db.connection(), "p", "r", 1, PHASE_INVENTORY, None, 3).unwrap();
+        let first =
+            record_phase_event(db.connection(), "p", "r", 1, PHASE_INVENTORY, None, 3).unwrap();
         assert!(first, "first write at a sequence is inserted");
         // A second event re-using the same (run, seq) is a conflict — reported as
         // false, not silently applied over the existing row.
-        let second = record_phase_event(db.connection(), "p", "r", 1, PHASE_LEDGER, None, 3).unwrap();
+        let second =
+            record_phase_event(db.connection(), "p", "r", 1, PHASE_LEDGER, None, 3).unwrap();
         assert!(!second, "a sequence conflict is detected (returns false)");
         // The original row is preserved (the conflicting write did not overwrite it).
         let latest = latest(db.connection(), "p", "r").unwrap().unwrap();

@@ -101,7 +101,9 @@ pub fn persist_flow_findings(
             "A value from {} ({}) is tracked across the code into {}() in {}. \
              Verified data-flow (rung 4): the value reaches the sink without an applicable \
              sanitizer. Not independently confirmed (never rung 5).",
-            flow.source_symbol.as_deref().unwrap_or("an untrusted source"),
+            flow.source_symbol
+                .as_deref()
+                .unwrap_or("an untrusted source"),
             flow.source_relative_path,
             sink_symbol,
             flow.sink_relative_path,
@@ -146,8 +148,10 @@ pub fn persist_flow_findings(
             [&finding_id],
         )?;
         // Sink evidence (where the dangerous operation executes).
-        let sink_evidence_id =
-            deterministic_id("security-flow-evidence-sink", &[&finding_id, &flow.sink_relative_path]);
+        let sink_evidence_id = deterministic_id(
+            "security-flow-evidence-sink",
+            &[&finding_id, &flow.sink_relative_path],
+        );
         let sink_metadata = json!({
             "role": "sink",
             "analyzer": FLOW_ANALYZER_KEY,
@@ -178,7 +182,11 @@ pub fn persist_flow_findings(
         // the full source→sink chain is visible in reports and the UI.
         let source_evidence_id = deterministic_id(
             "security-flow-evidence-source",
-            &[&finding_id, &flow.source_relative_path, &flow.source_line.unwrap_or(0).to_string()],
+            &[
+                &finding_id,
+                &flow.source_relative_path,
+                &flow.source_line.unwrap_or(0).to_string(),
+            ],
         );
         let source_line = flow.source_line.unwrap_or(0);
         let source_metadata = json!({
@@ -319,9 +327,19 @@ mod tests {
 
     #[test]
     fn only_rung4_unsanitized_flows_become_findings() {
-        assert!(is_reportable(&flow(RUNG_VERIFIED_DATAFLOW, false, Some("CWE-78"))));
-        assert!(!is_reportable(&flow(RUNG_VERIFIED_DATAFLOW, true, Some("CWE-78"))), "sanitized is not a finding");
-        assert!(!is_reportable(&flow(3, false, None)), "rung-3 egress is not a finding");
+        assert!(is_reportable(&flow(
+            RUNG_VERIFIED_DATAFLOW,
+            false,
+            Some("CWE-78")
+        )));
+        assert!(
+            !is_reportable(&flow(RUNG_VERIFIED_DATAFLOW, true, Some("CWE-78"))),
+            "sanitized is not a finding"
+        );
+        assert!(
+            !is_reportable(&flow(3, false, None)),
+            "rung-3 egress is not a finding"
+        );
     }
 
     #[test]
@@ -355,7 +373,11 @@ mod tests {
         assert_eq!(cnt, 1);
         assert_eq!(sev, "critical");
         assert_eq!(cwe, "CWE-78");
-        assert_eq!(fid.as_deref(), Some("file-lib"), "anchored at the sink file");
+        assert_eq!(
+            fid.as_deref(),
+            Some("file-lib"),
+            "anchored at the sink file"
+        );
         assert_eq!(akey, "security_flow");
 
         let ev: i64 = db
@@ -369,7 +391,11 @@ mod tests {
         assert_eq!(n2, 1);
         let total: i64 = db
             .connection()
-            .query_row("SELECT COUNT(*) FROM findings WHERE project_id='p'", [], |r| r.get(0))
+            .query_row(
+                "SELECT COUNT(*) FROM findings WHERE project_id='p'",
+                [],
+                |r| r.get(0),
+            )
             .unwrap();
         assert_eq!(total, 1, "stable fingerprint dedups across rescans");
     }
@@ -377,8 +403,14 @@ mod tests {
     #[test]
     fn no_reportable_flows_writes_nothing() {
         let db = setup();
-        let n = persist_flow_findings(db.connection(), "p", "r", &[flow(3, false, None)], &BTreeMap::new())
-            .unwrap();
+        let n = persist_flow_findings(
+            db.connection(),
+            "p",
+            "r",
+            &[flow(3, false, None)],
+            &BTreeMap::new(),
+        )
+        .unwrap();
         assert_eq!(n, 0);
     }
 
@@ -415,9 +447,14 @@ mod tests {
         // Scan B: only A is still reported (B was fixed). Reconcile closes B, keeps A.
         persist_flow_findings(db.connection(), "p", "rB", std::slice::from_ref(&a), &map).unwrap();
         let resolved =
-            reconcile_resolved_flow_findings(db.connection(), "p", "rB", std::slice::from_ref(&a)).unwrap();
+            reconcile_resolved_flow_findings(db.connection(), "p", "rB", std::slice::from_ref(&a))
+                .unwrap();
         assert_eq!(resolved, 1, "exactly the disappeared finding is resolved");
-        assert_eq!(status_of(&db, &fa).0, "open", "still-present vuln stays open");
+        assert_eq!(
+            status_of(&db, &fa).0,
+            "open",
+            "still-present vuln stays open"
+        );
         let (status_b, resolved_at_b) = status_of(&db, &fb);
         assert_eq!(status_b, "resolved", "fixed vuln is closed");
         assert!(resolved_at_b.is_some(), "resolved_at is stamped");
@@ -432,11 +469,23 @@ mod tests {
         map.insert("lib.py".to_string(), "file-lib".to_string());
         let vuln = flow_at(3);
         let fp = fingerprint("p", &vuln);
-        persist_flow_findings(db.connection(), "p", "rA", std::slice::from_ref(&vuln), &map).unwrap();
+        persist_flow_findings(
+            db.connection(),
+            "p",
+            "rA",
+            std::slice::from_ref(&vuln),
+            &map,
+        )
+        .unwrap();
         assert_eq!(status_of(&db, &fp).0, "open");
         let sanitized = flow(RUNG_VERIFIED_DATAFLOW, true, Some("CWE-78")); // same fingerprint, sanitized
-        let resolved =
-            reconcile_resolved_flow_findings(db.connection(), "p", "rB", std::slice::from_ref(&sanitized)).unwrap();
+        let resolved = reconcile_resolved_flow_findings(
+            db.connection(),
+            "p",
+            "rB",
+            std::slice::from_ref(&sanitized),
+        )
+        .unwrap();
         assert_eq!(resolved, 1);
         assert_eq!(status_of(&db, &fp).0, "resolved");
     }
@@ -458,8 +507,15 @@ mod tests {
             .unwrap();
         // The flow is now gone, but a non-open (manual) state must NOT be touched.
         let resolved = reconcile_resolved_flow_findings(db.connection(), "p", "rB", &[]).unwrap();
-        assert_eq!(resolved, 0, "a manually-reviewed finding is never auto-resolved");
-        assert_eq!(status_of(&db, &fp).0, "false_positive", "manual state preserved");
+        assert_eq!(
+            resolved, 0,
+            "a manually-reviewed finding is never auto-resolved"
+        );
+        assert_eq!(
+            status_of(&db, &fp).0,
+            "false_positive",
+            "manual state preserved"
+        );
     }
 
     #[test]
@@ -479,7 +535,10 @@ mod tests {
             .connection()
             .query_row("SELECT COUNT(*) FROM finding_evidence", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(after, 2, "resolving a finding never deletes its historical evidence");
+        assert_eq!(
+            after, 2,
+            "resolving a finding never deletes its historical evidence"
+        );
     }
 
     #[test]

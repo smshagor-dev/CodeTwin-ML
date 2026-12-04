@@ -77,7 +77,6 @@ impl<'a> ProjectQueryService<'a> {
         Ok(records)
     }
 
-
     /// Traverse every indexed file with fixed-memory pages rather than a 500-file
     /// project-wide limit. The cursor is ordered by path and the stable file id.
     /// A changed index requires a new traversal; callers must not treat a page
@@ -525,7 +524,6 @@ mod tests {
         assert_eq!(filtered.files.len(), 1);
         assert_eq!(filtered.files[0].relative_path, "module_00516.ts");
     }
-
 
     #[test]
     fn bounded_queries_return_real_persisted_index_data() {

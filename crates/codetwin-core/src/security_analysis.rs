@@ -135,7 +135,6 @@ struct PersistedObservation {
     observation: SecurityObservation,
 }
 
-
 pub struct CodeSecurityService<'a> {
     database: &'a Database,
 }
@@ -187,12 +186,18 @@ impl<'a> CodeSecurityService<'a> {
         // selecting only the first 20,000 files. Findings and a run's metrics
         // remain atomic: failed scans never resolve prior findings.
         match paged::analyze_paged(
-            self.database.connection(), project_id, &canonical_root, &run_id, started,
+            self.database.connection(),
+            project_id,
+            &canonical_root,
+            &run_id,
+            started,
         ) {
             Ok(summary) => Ok(summary),
             Err(error) => {
                 let _ = finish_run(
-                    self.database.connection(), &run_id, AnalysisStatus::Failed,
+                    self.database.connection(),
+                    &run_id,
+                    AnalysisStatus::Failed,
                     elapsed_ms(started),
                 );
                 Err(error)

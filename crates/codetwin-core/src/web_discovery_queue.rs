@@ -3,10 +3,16 @@
 //! A GET may be repeated after an interruption: HTTP is at-least-once, never
 //! advertised as exactly-once across a process crash. No cookies/tokens stored.
 
-use crate::{web_security::{AuthorizedWebSecurityStore, WebScanCoverageRecord}, Database};
+use crate::{
+    web_security::{AuthorizedWebSecurityStore, WebScanCoverageRecord},
+    Database,
+};
 use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
-use std::{time::{SystemTime, UNIX_EPOCH}, convert::TryFrom};
+use std::{
+    convert::TryFrom,
+    time::{SystemTime, UNIX_EPOCH},
+};
 use url::Url;
 
 const LEASE_MS: i64 = 60_000;
@@ -14,12 +20,17 @@ const MAX_RETRIES: i64 = 2;
 const MAX_CHILD_LINKS: usize = 2048;
 
 fn now_ms() -> i64 {
-    SystemTime::now().duration_since(UNIX_EPOCH)
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
         .map(|d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
         .unwrap_or(0)
 }
-fn err(e: impl std::fmt::Display) -> String { e.to_string() }
-fn count(x: i64) -> u64 { u64::try_from(x).unwrap_or(0) }
+fn err(e: impl std::fmt::Display) -> String {
+    e.to_string()
+}
+fn count(x: i64) -> u64 {
+    u64::try_from(x).unwrap_or(0)
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct WebDiscoveryStatus {
@@ -43,10 +54,16 @@ impl WebDiscoveryStatus {
     pub fn known_urls(&self) -> u64 {
         self.queued + self.leased + self.completed + self.failed + self.skipped + self.omitted_links
     }
-    pub fn remaining(&self) -> u64 { self.queued + self.leased }
+    pub fn remaining(&self) -> u64 {
+        self.queued + self.leased
+    }
     pub fn coverage_complete(&self) -> bool {
-        self.status == "completed" && self.remaining() == 0 && self.failed == 0
-            && self.skipped == 0 && self.omitted_links == 0 && self.truncated == 0
+        self.status == "completed"
+            && self.remaining() == 0
+            && self.failed == 0
+            && self.skipped == 0
+            && self.omitted_links == 0
+            && self.truncated == 0
     }
 }
 
@@ -78,14 +95,20 @@ pub struct WebDiscoveryReceipt {
     pub omitted_links: usize,
 }
 
-pub struct WebDiscoveryQueue<'a> { db: &'a Database }
+pub struct WebDiscoveryQueue<'a> {
+    db: &'a Database,
+}
 
 impl<'a> WebDiscoveryQueue<'a> {
-    pub const fn new(db: &'a Database) -> Self { Self { db } }
+    pub const fn new(db: &'a Database) -> Self {
+        Self { db }
+    }
 
     fn origin(&self, scan_id: &str) -> Result<Url, String> {
-        let scan = AuthorizedWebSecurityStore::new(self.db).get_scan(scan_id)
-            .map_err(err)?.ok_or("scan not found")?;
+        let scan = AuthorizedWebSecurityStore::new(self.db)
+            .get_scan(scan_id)
+            .map_err(err)?
+            .ok_or("scan not found")?;
         Url::parse(&scan.target_url).map_err(err)
     }
 
@@ -96,13 +119,25 @@ impl<'a> WebDiscoveryQueue<'a> {
         let mut url = Url::parse(raw).map_err(err)?;
         if !matches!(url.scheme(), "http" | "https")
             || url.origin() != target.origin()
-            || !url.username().is_empty() || url.password().is_some()
-        { return Err("queued URL must be credential-free HTTP(S) on the target origin".into()); }
-        if url.query_pairs().any(|(name, _)| matches!(
-            name.to_ascii_lowercase().as_str(),
-            "token" | "access_token" | "api_key" | "apikey" | "password"
-                | "secret" | "session" | "authorization" | "auth"
-        )) {
+            || !url.username().is_empty()
+            || url.password().is_some()
+        {
+            return Err("queued URL must be credential-free HTTP(S) on the target origin".into());
+        }
+        if url.query_pairs().any(|(name, _)| {
+            matches!(
+                name.to_ascii_lowercase().as_str(),
+                "token"
+                    | "access_token"
+                    | "api_key"
+                    | "apikey"
+                    | "password"
+                    | "secret"
+                    | "session"
+                    | "authorization"
+                    | "auth"
+            )
+        }) {
             return Err("sensitive query parameters cannot be persisted in a URL queue".into());
         }
         url.set_fragment(None);
@@ -110,47 +145,75 @@ impl<'a> WebDiscoveryQueue<'a> {
     }
 
     pub fn start(&self, scan_id: &str) -> Result<WebDiscoveryStatus, String> {
-        let scan = AuthorizedWebSecurityStore::new(self.db).get_scan(scan_id)
-            .map_err(err)?.ok_or("scan not found")?;
-        if scan.status != "queued" { return Err("only a queued scan can start durable discovery".into()); }
+        let scan = AuthorizedWebSecurityStore::new(self.db)
+            .get_scan(scan_id)
+            .map_err(err)?
+            .ok_or("scan not found")?;
+        if scan.status != "queued" {
+            return Err("only a queued scan can start durable discovery".into());
+        }
         let root = Self::checked_url(&self.origin(scan_id)?, &scan.target_url)?;
         let conn = self.db.connection();
         let tx = conn.unchecked_transaction().map_err(err)?;
-        tx.execute("INSERT INTO web_discovery_runs(scan_id,status) VALUES(?1,'running')",
-            [scan_id]).map_err(err)?;
-        tx.execute("INSERT INTO web_discovery_items(scan_id,url,depth) VALUES(?1,?2,0)",
-            params![scan_id,root]).map_err(err)?;
+        tx.execute(
+            "INSERT INTO web_discovery_runs(scan_id,status) VALUES(?1,'running')",
+            [scan_id],
+        )
+        .map_err(err)?;
+        tx.execute(
+            "INSERT INTO web_discovery_items(scan_id,url,depth) VALUES(?1,?2,0)",
+            params![scan_id, root],
+        )
+        .map_err(err)?;
         tx.commit().map_err(err)?;
         self.get(scan_id)
     }
 
     /// O(1) status from counters maintained atomically by SQLite triggers.
     pub fn get(&self, scan_id: &str) -> Result<WebDiscoveryStatus, String> {
-        self.db.connection().query_row(
-            "SELECT scan_id,status,queued_count,leased_count,completed_count,
+        self.db
+            .connection()
+            .query_row(
+                "SELECT scan_id,status,queued_count,leased_count,completed_count,
                     failed_count,skipped_count,omitted_links,truncated_count,
                     requests_observed,response_bytes,message
              FROM web_discovery_runs WHERE scan_id=?1",
-            [scan_id],
-            |row| Ok(WebDiscoveryStatus {
-                scan_id:row.get(0)?,status:row.get(1)?,
-                queued:count(row.get(2)?),leased:count(row.get(3)?),
-                completed:count(row.get(4)?),failed:count(row.get(5)?),
-                skipped:count(row.get(6)?),omitted_links:count(row.get(7)?),
-                truncated:count(row.get(8)?),requests_observed:count(row.get(9)?),
-                response_bytes:count(row.get(10)?),message:row.get(11)?,
-            }),
-        ).optional().map_err(err)?.ok_or_else(|| "discovery run not found".into())
+                [scan_id],
+                |row| {
+                    Ok(WebDiscoveryStatus {
+                        scan_id: row.get(0)?,
+                        status: row.get(1)?,
+                        queued: count(row.get(2)?),
+                        leased: count(row.get(3)?),
+                        completed: count(row.get(4)?),
+                        failed: count(row.get(5)?),
+                        skipped: count(row.get(6)?),
+                        omitted_links: count(row.get(7)?),
+                        truncated: count(row.get(8)?),
+                        requests_observed: count(row.get(9)?),
+                        response_bytes: count(row.get(10)?),
+                        message: row.get(11)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(err)?
+            .ok_or_else(|| "discovery run not found".into())
     }
 
     /// One atomic UPDATE claims a single eligible GET. Lease owner is a
     /// per-worker unpredictable identifier. A stale worker cannot acknowledge
     /// results after recovery or lease takeover.
     pub fn claim(&self, scan_id: &str, worker: &str) -> Result<Option<WebDiscoveryLease>, String> {
-        if worker.is_empty() || worker.len() > 128 { return Err("invalid worker identifier".into()); }
+        if worker.is_empty() || worker.len() > 128 {
+            return Err("invalid worker identifier".into());
+        }
         let now = now_ms();
-        let mut stmt = self.db.connection().prepare(
-            "UPDATE web_discovery_items SET status='leased',lease_owner=?2,
+        let mut stmt = self
+            .db
+            .connection()
+            .prepare(
+                "UPDATE web_discovery_items SET status='leased',lease_owner=?2,
                     lease_until_ms=?3,attempts=attempts+1,
                     updated_at=CURRENT_TIMESTAMP
              WHERE id=(
@@ -160,29 +223,41 @@ impl<'a> WebDiscoveryQueue<'a> {
                    AND i.status='queued' AND i.next_attempt_ms<=?4
                  ORDER BY i.depth,i.id LIMIT 1
              )
-             RETURNING id,scan_id,url,depth,attempts"
-        ).map_err(err)?;
-        stmt.query_row(params![scan_id,worker,now.saturating_add(LEASE_MS),now], |row| {
-            Ok(WebDiscoveryLease {
-                id:row.get(0)?, scan_id:row.get(1)?,url:row.get(2)?,
-                depth:usize::try_from(row.get::<_,i64>(3)?).unwrap_or(0),
-                attempts:count(row.get(4)?),
-            })
-        }).optional().map_err(err)
+             RETURNING id,scan_id,url,depth,attempts",
+            )
+            .map_err(err)?;
+        stmt.query_row(
+            params![scan_id, worker, now.saturating_add(LEASE_MS), now],
+            |row| {
+                Ok(WebDiscoveryLease {
+                    id: row.get(0)?,
+                    scan_id: row.get(1)?,
+                    url: row.get(2)?,
+                    depth: usize::try_from(row.get::<_, i64>(3)?).unwrap_or(0),
+                    attempts: count(row.get(4)?),
+                })
+            },
+        )
+        .optional()
+        .map_err(err)
     }
 
     /// Return expired claims to the queue while a process remains alive.
     /// A stale worker's eventual receipt is rejected by its lease owner check.
     pub fn release_expired(&self, scan_id: &str) -> Result<u64, String> {
-        let changed = self.db.connection().execute(
-            "UPDATE web_discovery_items SET status='queued',lease_owner=NULL,
+        let changed = self
+            .db
+            .connection()
+            .execute(
+                "UPDATE web_discovery_items SET status='queued',lease_owner=NULL,
                     lease_until_ms=NULL,next_attempt_ms=0,
                     updated_at=CURRENT_TIMESTAMP
              WHERE scan_id=?1 AND status='leased' AND lease_until_ms<?2
                AND EXISTS(SELECT 1 FROM web_discovery_runs
                           WHERE scan_id=?1 AND status='running')",
-            params![scan_id, now_ms()]
-        ).map_err(err)?;
+                params![scan_id, now_ms()],
+            )
+            .map_err(err)?;
         Ok(changed as u64)
     }
 
@@ -194,41 +269,68 @@ impl<'a> WebDiscoveryQueue<'a> {
         worker: &str,
         receipt: WebDiscoveryReceipt,
     ) -> Result<(), String> {
-        if receipt.links.len() > MAX_CHILD_LINKS { return Err("per-response link budget exceeded".into()); }
+        if receipt.links.len() > MAX_CHILD_LINKS {
+            return Err("per-response link budget exceeded".into());
+        }
         let target = self.origin(&lease.scan_id)?;
         let mut children = Vec::with_capacity(receipt.links.len());
         for link in receipt.links {
             let url = Self::checked_url(&target, &link.url)?;
-            if url != lease.url { children.push((url, link.depth, link.skipped)); }
+            if url != lease.url {
+                children.push((url, link.depth, link.skipped));
+            }
         }
-        let error_message = receipt.failure.as_deref().map(|s| s.chars().take(500).collect::<String>());
+        let error_message = receipt
+            .failure
+            .as_deref()
+            .map(|s| s.chars().take(500).collect::<String>());
         let (next_status, retry_at) = if error_message.is_none() {
             ("completed", 0i64)
         } else if i64::try_from(lease.attempts).unwrap_or(i64::MAX) < MAX_RETRIES {
             ("queued", now_ms().saturating_add(800))
-        } else { ("failed", 0i64) };
+        } else {
+            ("failed", 0i64)
+        };
         let tx = self.db.connection().unchecked_transaction().map_err(err)?;
-        let changed = tx.execute(
-            "UPDATE web_discovery_items SET status=?3,lease_owner=NULL,lease_until_ms=NULL,
+        let changed = tx
+            .execute(
+                "UPDATE web_discovery_items SET status=?3,lease_owner=NULL,lease_until_ms=NULL,
                 next_attempt_ms=?4,response_status=?5,response_bytes=?6,truncated=?7,
                 last_error=?8,updated_at=CURRENT_TIMESTAMP
              WHERE id=?1 AND scan_id=?2 AND status='leased' AND lease_owner=?9
                AND lease_until_ms>=?10
                AND EXISTS(SELECT 1 FROM web_discovery_runs
                           WHERE scan_id=?2 AND status IN ('running','paused'))",
-            params![lease.id,lease.scan_id,next_status,retry_at,receipt.status_code.map(i64::from),
-                i64::try_from(receipt.response_bytes).unwrap_or(i64::MAX),
-                i64::from(receipt.truncated),error_message,worker,now_ms()]
-        ).map_err(err)?;
-        if changed != 1 { return Err("lease expired, cancelled or owned by another worker".into()); }
+                params![
+                    lease.id,
+                    lease.scan_id,
+                    next_status,
+                    retry_at,
+                    receipt.status_code.map(i64::from),
+                    i64::try_from(receipt.response_bytes).unwrap_or(i64::MAX),
+                    i64::from(receipt.truncated),
+                    error_message,
+                    worker,
+                    now_ms()
+                ],
+            )
+            .map_err(err)?;
+        if changed != 1 {
+            return Err("lease expired, cancelled or owned by another worker".into());
+        }
         if next_status == "completed" {
-            for (url,depth,skipped) in children {
+            for (url, depth, skipped) in children {
                 tx.execute(
                     "INSERT INTO web_discovery_items(scan_id,url,depth,status)
                      VALUES(?1,?2,?3,?4) ON CONFLICT(scan_id,url) DO NOTHING",
-                    params![lease.scan_id,url,i64::try_from(depth).unwrap_or(i64::MAX),
-                        if skipped {"skipped"} else {"queued"}]
-                ).map_err(err)?;
+                    params![
+                        lease.scan_id,
+                        url,
+                        i64::try_from(depth).unwrap_or(i64::MAX),
+                        if skipped { "skipped" } else { "queued" }
+                    ],
+                )
+                .map_err(err)?;
             }
         }
         tx.execute(
@@ -236,99 +338,140 @@ impl<'a> WebDiscoveryQueue<'a> {
                     response_bytes=response_bytes+?2,omitted_links=omitted_links+?3,
                     truncated_count=truncated_count+?4,updated_at=CURRENT_TIMESTAMP
              WHERE scan_id=?1",
-            params![lease.scan_id,i64::try_from(receipt.response_bytes).unwrap_or(i64::MAX),
+            params![
+                lease.scan_id,
+                i64::try_from(receipt.response_bytes).unwrap_or(i64::MAX),
                 i64::try_from(receipt.omitted_links).unwrap_or(i64::MAX),
-                i64::from(receipt.truncated)]
-        ).map_err(err)?;
+                i64::from(receipt.truncated)
+            ],
+        )
+        .map_err(err)?;
         tx.commit().map_err(err)
     }
 
-    pub fn pause(&self, scan_id: &str, message: &str) -> Result<WebDiscoveryStatus,String> {
-        let changed = self.db.connection().execute(
-            "UPDATE web_discovery_runs SET status='paused',message=?2,
+    pub fn pause(&self, scan_id: &str, message: &str) -> Result<WebDiscoveryStatus, String> {
+        let changed = self
+            .db
+            .connection()
+            .execute(
+                "UPDATE web_discovery_runs SET status='paused',message=?2,
                     updated_at=CURRENT_TIMESTAMP
              WHERE scan_id=?1 AND status='running'",
-            params![scan_id,message.chars().take(500).collect::<String>()]
-        ).map_err(err)?;
-        if changed == 0 { return Err("only a running discovery job can pause".into()); }
+                params![scan_id, message.chars().take(500).collect::<String>()],
+            )
+            .map_err(err)?;
+        if changed == 0 {
+            return Err("only a running discovery job can pause".into());
+        }
         self.get(scan_id)
     }
 
     /// An explicit confirmation is required even for anonymous GET requests.
     /// Interrupted regular scans are marked failed on startup; only a paused
     /// discovery job can transition that specific parent back to running.
-    pub fn resume(&self, scan_id: &str, reauthorized: bool) -> Result<WebDiscoveryStatus,String> {
-        if !reauthorized { return Err("renewed owner authorization required".into()); }
+    pub fn resume(&self, scan_id: &str, reauthorized: bool) -> Result<WebDiscoveryStatus, String> {
+        if !reauthorized {
+            return Err("renewed owner authorization required".into());
+        }
         let tx = self.db.connection().unchecked_transaction().map_err(err)?;
-        let changed = tx.execute(
-            "UPDATE web_discovery_runs SET status='running',message=NULL,
+        let changed = tx
+            .execute(
+                "UPDATE web_discovery_runs SET status='running',message=NULL,
                     updated_at=CURRENT_TIMESTAMP
-             WHERE scan_id=?1 AND status='paused'", [scan_id]
-        ).map_err(err)?;
-        if changed != 1 { return Err("only a paused discovery job may resume".into()); }
-        let parent = tx.execute(
-            "UPDATE web_security_scans SET status='running',phase='crawling',
+             WHERE scan_id=?1 AND status='paused'",
+                [scan_id],
+            )
+            .map_err(err)?;
+        if changed != 1 {
+            return Err("only a paused discovery job may resume".into());
+        }
+        let parent = tx
+            .execute(
+                "UPDATE web_security_scans SET status='running',phase='crawling',
                     finished_at=NULL,last_error=NULL
-             WHERE id=?1 AND status IN ('queued','failed','running')", [scan_id]
-        ).map_err(err)?;
-        if parent != 1 { return Err("parent scan is not eligible for resume".into()); }
+             WHERE id=?1 AND status IN ('queued','failed','running')",
+                [scan_id],
+            )
+            .map_err(err)?;
+        if parent != 1 {
+            return Err("parent scan is not eligible for resume".into());
+        }
         tx.commit().map_err(err)?;
         self.get(scan_id)
     }
 
-    pub fn cancel(&self, scan_id: &str) -> Result<WebDiscoveryStatus,String> {
+    pub fn cancel(&self, scan_id: &str) -> Result<WebDiscoveryStatus, String> {
         let tx = self.db.connection().unchecked_transaction().map_err(err)?;
-        let changed = tx.execute(
-            "UPDATE web_discovery_runs SET status='cancelled',
+        let changed = tx
+            .execute(
+                "UPDATE web_discovery_runs SET status='cancelled',
                 message='Cancelled by operator',updated_at=CURRENT_TIMESTAMP
-             WHERE scan_id=?1 AND status IN ('running','paused')", [scan_id]
-        ).map_err(err)?;
-        if changed == 0 { return Err("discovery job is terminal or missing".into()); }
+             WHERE scan_id=?1 AND status IN ('running','paused')",
+                [scan_id],
+            )
+            .map_err(err)?;
+        if changed == 0 {
+            return Err("discovery job is terminal or missing".into());
+        }
         tx.execute(
             "UPDATE web_security_scans SET status='cancelled',phase='cancelled',
                     finished_at=CURRENT_TIMESTAMP,cancelled_at=CURRENT_TIMESTAMP
-             WHERE id=?1 AND status IN ('queued','running','failed')", [scan_id]
-        ).map_err(err)?;
+             WHERE id=?1 AND status IN ('queued','running','failed')",
+            [scan_id],
+        )
+        .map_err(err)?;
         tx.commit().map_err(err)?;
         self.get(scan_id)
     }
 
     /// Reconcile after desktop restart. Do not automatically resume requests:
     /// authorization and any in-memory identity context must be checked again.
-    pub fn recover_interrupted(&self) -> Result<u64,String> {
+    pub fn recover_interrupted(&self) -> Result<u64, String> {
         let tx = self.db.connection().unchecked_transaction().map_err(err)?;
-        let changed = tx.execute(
-            "UPDATE web_discovery_runs SET status='paused',
+        let changed = tx
+            .execute(
+                "UPDATE web_discovery_runs SET status='paused',
                     message='Restart detected; explicit resume required',
-                    updated_at=CURRENT_TIMESTAMP WHERE status='running'", []
-        ).map_err(err)?;
+                    updated_at=CURRENT_TIMESTAMP WHERE status='running'",
+                [],
+            )
+            .map_err(err)?;
         tx.execute(
             "UPDATE web_discovery_items SET status='queued',
                  lease_owner=NULL,lease_until_ms=NULL,next_attempt_ms=0,
                  updated_at=CURRENT_TIMESTAMP
              WHERE status='leased' AND scan_id IN (
-               SELECT scan_id FROM web_discovery_runs WHERE status='paused')", []
-        ).map_err(err)?;
+               SELECT scan_id FROM web_discovery_runs WHERE status='paused')",
+            [],
+        )
+        .map_err(err)?;
         tx.commit().map_err(err)?;
         Ok(changed as u64)
     }
 
     /// Finish only when every known eligible item has a durable receipt.
     /// Coverage and both run statuses are committed in one transaction.
-    pub fn finalize_if_drained(&self, scan_id: &str) -> Result<Option<WebDiscoveryStatus>,String> {
+    pub fn finalize_if_drained(&self, scan_id: &str) -> Result<Option<WebDiscoveryStatus>, String> {
         let tx = self.db.connection().unchecked_transaction().map_err(err)?;
         // Atomically reserve terminal state only if the live queue is drained.
         // This prevents racing a pause or a concurrent completion receipt.
-        let transitioned = tx.execute(
-            "UPDATE web_discovery_runs SET status='completed',
+        let transitioned = tx
+            .execute(
+                "UPDATE web_discovery_runs SET status='completed',
                 updated_at=CURRENT_TIMESTAMP
              WHERE scan_id=?1 AND status='running'
-               AND queued_count=0 AND leased_count=0", [scan_id]
-        ).map_err(err)?;
-        if transitioned == 0 { return Ok(None); }
+               AND queued_count=0 AND leased_count=0",
+                [scan_id],
+            )
+            .map_err(err)?;
+        if transitioned == 0 {
+            return Ok(None);
+        }
         let current = self.get(scan_id)?;
-        let complete = current.failed == 0 && current.skipped == 0
-            && current.omitted_links == 0 && current.truncated == 0;
+        let complete = current.failed == 0
+            && current.skipped == 0
+            && current.omitted_links == 0
+            && current.truncated == 0;
         let coverage = WebScanCoverageRecord {
             scan_id:scan_id.into(),execution_finished:true,coverage_complete:complete,
             discovered_urls:usize::try_from(current.known_urls()).unwrap_or(usize::MAX),
@@ -341,15 +484,30 @@ impl<'a> WebDiscoveryQueue<'a> {
             limitation_reason:(!complete).then_some("HTTP errors, skipped links or truncated responses; observed-scope coverage is partial".into()),
         };
         let store = AuthorizedWebSecurityStore::new(self.db);
-        store.record_coverage(scan_id,&coverage).map_err(err)?;
-        store.update_progress(scan_id,"completed","completed",
-            usize::try_from(current.known_urls()).unwrap_or(usize::MAX),
-            usize::try_from(current.requests_observed).unwrap_or(usize::MAX),0).map_err(err)?;
+        store.record_coverage(scan_id, &coverage).map_err(err)?;
+        store
+            .update_progress(
+                scan_id,
+                "completed",
+                "completed",
+                usize::try_from(current.known_urls()).unwrap_or(usize::MAX),
+                usize::try_from(current.requests_observed).unwrap_or(usize::MAX),
+                0,
+            )
+            .map_err(err)?;
         tx.execute(
             "UPDATE web_discovery_runs SET message=?2,updated_at=CURRENT_TIMESTAMP
              WHERE scan_id=?1 AND status='completed'",
-            params![scan_id,if complete {"Observed eligible scope completed"} else {"Partial coverage: see coverage receipt"}]
-        ).map_err(err)?;
+            params![
+                scan_id,
+                if complete {
+                    "Observed eligible scope completed"
+                } else {
+                    "Partial coverage: see coverage receipt"
+                }
+            ],
+        )
+        .map_err(err)?;
         tx.commit().map_err(err)?;
         self.get(scan_id).map(Some)
     }
@@ -358,177 +516,301 @@ impl<'a> WebDiscoveryQueue<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::web_security::{WebScanCreate, AuthorizedWebSecurityStore};
+    use crate::web_security::{AuthorizedWebSecurityStore, WebScanCreate};
 
     fn scan(db: &Database) -> String {
-        AuthorizedWebSecurityStore::new(db).create_scan(&WebScanCreate {
-            website_id:None,project_id:None,
-            target_url:"http://127.0.0.1:8057/".into(),
-            authorization_confirmed:true,scope_json:"{}".into(),config_json:"{}".into(),
-            auth_metadata_json:"{}".into(),
-        }).unwrap().id
+        AuthorizedWebSecurityStore::new(db)
+            .create_scan(&WebScanCreate {
+                website_id: None,
+                project_id: None,
+                target_url: "http://127.0.0.1:8057/".into(),
+                authorization_confirmed: true,
+                scope_json: "{}".into(),
+                config_json: "{}".into(),
+                auth_metadata_json: "{}".into(),
+            })
+            .unwrap()
+            .id
     }
 
     #[test]
     fn lease_receipts_deduplicate_and_finalize_atomically() {
-        let db=Database::open_in_memory().unwrap();
-        let id=scan(&db);
-        let queue=WebDiscoveryQueue::new(&db);
-        assert_eq!(queue.start(&id).unwrap().queued,1);
-        let root=queue.claim(&id,"worker-a").unwrap().unwrap();
-        assert!(queue.claim(&id,"worker-b").unwrap().is_none());
-        queue.acknowledge(&root,"worker-a",WebDiscoveryReceipt {
-            status_code:Some(200),response_bytes:50,truncated:false,failure:None,
-            omitted_links:0,links:vec![
-                WebDiscoveryLink{url:"http://127.0.0.1:8057/a".into(),depth:1,skipped:false},
-                WebDiscoveryLink{url:"http://127.0.0.1:8057/a#frag".into(),depth:1,skipped:false},
-                WebDiscoveryLink{url:"http://127.0.0.1:8057/deep".into(),depth:2,skipped:true},
-            ],
-        }).unwrap();
-        let s=queue.get(&id).unwrap();
-        assert_eq!((s.queued,s.completed,s.skipped),(1,1,1));
-        let child=queue.claim(&id,"worker-b").unwrap().unwrap();
-        assert_eq!(child.depth,1);
-        queue.acknowledge(&child,"worker-b",WebDiscoveryReceipt {
-            status_code:Some(200),response_bytes:12,truncated:false,failure:None,
-            links:vec![],omitted_links:0,
-        }).unwrap();
+        let db = Database::open_in_memory().unwrap();
+        let id = scan(&db);
+        let queue = WebDiscoveryQueue::new(&db);
+        assert_eq!(queue.start(&id).unwrap().queued, 1);
+        let root = queue.claim(&id, "worker-a").unwrap().unwrap();
+        assert!(queue.claim(&id, "worker-b").unwrap().is_none());
+        queue
+            .acknowledge(
+                &root,
+                "worker-a",
+                WebDiscoveryReceipt {
+                    status_code: Some(200),
+                    response_bytes: 50,
+                    truncated: false,
+                    failure: None,
+                    omitted_links: 0,
+                    links: vec![
+                        WebDiscoveryLink {
+                            url: "http://127.0.0.1:8057/a".into(),
+                            depth: 1,
+                            skipped: false,
+                        },
+                        WebDiscoveryLink {
+                            url: "http://127.0.0.1:8057/a#frag".into(),
+                            depth: 1,
+                            skipped: false,
+                        },
+                        WebDiscoveryLink {
+                            url: "http://127.0.0.1:8057/deep".into(),
+                            depth: 2,
+                            skipped: true,
+                        },
+                    ],
+                },
+            )
+            .unwrap();
+        let s = queue.get(&id).unwrap();
+        assert_eq!((s.queued, s.completed, s.skipped), (1, 1, 1));
+        let child = queue.claim(&id, "worker-b").unwrap().unwrap();
+        assert_eq!(child.depth, 1);
+        queue
+            .acknowledge(
+                &child,
+                "worker-b",
+                WebDiscoveryReceipt {
+                    status_code: Some(200),
+                    response_bytes: 12,
+                    truncated: false,
+                    failure: None,
+                    links: vec![],
+                    omitted_links: 0,
+                },
+            )
+            .unwrap();
         assert!(queue.finalize_if_drained(&id).unwrap().is_some());
-        assert_eq!(queue.get(&id).unwrap().status,"completed");
-        let receipt=AuthorizedWebSecurityStore::new(&db).scan_coverage(&id).unwrap().unwrap();
-        assert_eq!(receipt.visited_urls,2);
-        assert_eq!(receipt.skipped_urls,1);
+        assert_eq!(queue.get(&id).unwrap().status, "completed");
+        let receipt = AuthorizedWebSecurityStore::new(&db)
+            .scan_coverage(&id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(receipt.visited_urls, 2);
+        assert_eq!(receipt.skipped_urls, 1);
         assert!(!receipt.coverage_complete);
-        assert_eq!(AuthorizedWebSecurityStore::new(&db).get_scan(&id).unwrap().unwrap().status,"completed");
+        assert_eq!(
+            AuthorizedWebSecurityStore::new(&db)
+                .get_scan(&id)
+                .unwrap()
+                .unwrap()
+                .status,
+            "completed"
+        );
     }
 
     #[test]
     fn recovery_and_resume_preserve_unique_work_and_reject_stale_workers() {
-        let db=Database::open_in_memory().unwrap();
-        let id=scan(&db);
-        let q=WebDiscoveryQueue::new(&db);
+        let db = Database::open_in_memory().unwrap();
+        let id = scan(&db);
+        let q = WebDiscoveryQueue::new(&db);
         q.start(&id).unwrap();
-        let first=q.claim(&id,"expired").unwrap().unwrap();
-        assert_eq!(q.recover_interrupted().unwrap(),1);
-        assert_eq!(q.get(&id).unwrap().status,"paused");
-        assert!(q.resume(&id,false).is_err());
+        let first = q.claim(&id, "expired").unwrap().unwrap();
+        assert_eq!(q.recover_interrupted().unwrap(), 1);
+        assert_eq!(q.get(&id).unwrap().status, "paused");
+        assert!(q.resume(&id, false).is_err());
         // Same behavior as startup's legacy scan recovery.
-        AuthorizedWebSecurityStore::new(&db).recover_interrupted_scans().unwrap();
-        q.resume(&id,true).unwrap();
-        let lease=q.claim(&id,"new-worker").unwrap().unwrap();
-        assert_eq!(lease.id,first.id);
-        assert!(q.acknowledge(&first,"expired",WebDiscoveryReceipt {
-            status_code:Some(200),response_bytes:0,truncated:false,
-            failure:None,links:vec![],omitted_links:0,
-        }).is_err());
-        q.acknowledge(&lease,"new-worker",WebDiscoveryReceipt {
-            status_code:Some(200),response_bytes:0,truncated:false,
-            failure:None,links:vec![],omitted_links:0,
-        }).unwrap();
+        AuthorizedWebSecurityStore::new(&db)
+            .recover_interrupted_scans()
+            .unwrap();
+        q.resume(&id, true).unwrap();
+        let lease = q.claim(&id, "new-worker").unwrap().unwrap();
+        assert_eq!(lease.id, first.id);
+        assert!(q
+            .acknowledge(
+                &first,
+                "expired",
+                WebDiscoveryReceipt {
+                    status_code: Some(200),
+                    response_bytes: 0,
+                    truncated: false,
+                    failure: None,
+                    links: vec![],
+                    omitted_links: 0,
+                }
+            )
+            .is_err());
+        q.acknowledge(
+            &lease,
+            "new-worker",
+            WebDiscoveryReceipt {
+                status_code: Some(200),
+                response_bytes: 0,
+                truncated: false,
+                failure: None,
+                links: vec![],
+                omitted_links: 0,
+            },
+        )
+        .unwrap();
         q.finalize_if_drained(&id).unwrap().unwrap();
-        assert_eq!(q.get(&id).unwrap().completed,1);
-        assert_eq!(q.get(&id).unwrap().requests_observed,1);
+        assert_eq!(q.get(&id).unwrap().completed, 1);
+        assert_eq!(q.get(&id).unwrap().requests_observed, 1);
     }
 
     #[test]
     fn twenty_thousand_synthetic_urls_use_durable_counts_without_running_http() {
-        let db=Database::open_in_memory().unwrap();
-        let id=scan(&db);
-        let q=WebDiscoveryQueue::new(&db);
+        let db = Database::open_in_memory().unwrap();
+        let id = scan(&db);
+        let q = WebDiscoveryQueue::new(&db);
         q.start(&id).unwrap();
         for batch in 0..10 {
-            let lease=q.claim(&id,"inventory-worker").unwrap().unwrap();
-            let links=(0..2000)
+            let lease = q.claim(&id, "inventory-worker").unwrap().unwrap();
+            let links = (0..2000)
                 .map(|i| WebDiscoveryLink {
-                    url:format!("http://127.0.0.1:8057/items/{}",batch*2000+i),
-                    depth:1,skipped:false,
-                }).collect();
-            q.acknowledge(&lease,"inventory-worker",WebDiscoveryReceipt {
-                status_code:Some(200),response_bytes:50,truncated:false,
-                failure:None,omitted_links:0,links,
-            }).unwrap();
+                    url: format!("http://127.0.0.1:8057/items/{}", batch * 2000 + i),
+                    depth: 1,
+                    skipped: false,
+                })
+                .collect();
+            q.acknowledge(
+                &lease,
+                "inventory-worker",
+                WebDiscoveryReceipt {
+                    status_code: Some(200),
+                    response_bytes: 50,
+                    truncated: false,
+                    failure: None,
+                    omitted_links: 0,
+                    links,
+                },
+            )
+            .unwrap();
         }
-        let s=q.get(&id).unwrap();
-        assert_eq!(s.known_urls(),20_001);
-        assert_eq!(s.completed,10);
-        assert_eq!(s.queued,19_991);
-        assert_eq!(s.leased,0);
+        let s = q.get(&id).unwrap();
+        assert_eq!(s.known_urls(), 20_001);
+        assert_eq!(s.completed, 10);
+        assert_eq!(s.queued, 19_991);
+        assert_eq!(s.leased, 0);
         assert!(q.finalize_if_drained(&id).unwrap().is_none());
-        q.pause(&id,"controlled inventory checkpoint").unwrap();
-        assert_eq!(q.get(&id).unwrap().status,"paused");
-        q.resume(&id,true).unwrap();
-        assert_eq!(q.get(&id).unwrap().known_urls(),20_001);
+        q.pause(&id, "controlled inventory checkpoint").unwrap();
+        assert_eq!(q.get(&id).unwrap().status, "paused");
+        q.resume(&id, true).unwrap();
+        assert_eq!(q.get(&id).unwrap().known_urls(), 20_001);
         // No fabricated completion or full website vulnerability claim.
         assert!(!q.get(&id).unwrap().coverage_complete());
     }
 
     #[test]
     fn cancellation_disallows_future_claims_and_resume() {
-        let db=Database::open_in_memory().unwrap();
-        let id=scan(&db);
-        let q=WebDiscoveryQueue::new(&db);
+        let db = Database::open_in_memory().unwrap();
+        let id = scan(&db);
+        let q = WebDiscoveryQueue::new(&db);
         q.start(&id).unwrap();
         q.cancel(&id).unwrap();
-        assert!(q.claim(&id,"worker").unwrap().is_none());
-        assert!(q.resume(&id,true).is_err());
+        assert!(q.claim(&id, "worker").unwrap().is_none());
+        assert!(q.resume(&id, true).is_err());
         assert!(q.finalize_if_drained(&id).unwrap().is_none());
     }
 
     #[test]
     fn rejected_external_children_do_not_consume_valid_lease() {
-        let db=Database::open_in_memory().unwrap();
-        let id=scan(&db);
-        let q=WebDiscoveryQueue::new(&db);
+        let db = Database::open_in_memory().unwrap();
+        let id = scan(&db);
+        let q = WebDiscoveryQueue::new(&db);
         q.start(&id).unwrap();
-        let item=q.claim(&id,"worker").unwrap().unwrap();
-        assert!(q.acknowledge(&item,"worker",WebDiscoveryReceipt {
-            status_code:Some(200),response_bytes:0,truncated:false,failure:None,
-            links:vec![WebDiscoveryLink {
-                url:"https://example.org/escaped".into(),depth:1,skipped:false,
-            }],omitted_links:0,
-        }).is_err());
-        assert_eq!(q.get(&id).unwrap().leased,1);
+        let item = q.claim(&id, "worker").unwrap().unwrap();
+        assert!(q
+            .acknowledge(
+                &item,
+                "worker",
+                WebDiscoveryReceipt {
+                    status_code: Some(200),
+                    response_bytes: 0,
+                    truncated: false,
+                    failure: None,
+                    links: vec![WebDiscoveryLink {
+                        url: "https://example.org/escaped".into(),
+                        depth: 1,
+                        skipped: false,
+                    }],
+                    omitted_links: 0,
+                }
+            )
+            .is_err());
+        assert_eq!(q.get(&id).unwrap().leased, 1);
     }
 
     #[test]
     fn expired_lease_is_requeued_and_old_receipt_is_rejected() {
-        let db=Database::open_in_memory().unwrap();
-        let id=scan(&db);
-        let q=WebDiscoveryQueue::new(&db);
+        let db = Database::open_in_memory().unwrap();
+        let id = scan(&db);
+        let q = WebDiscoveryQueue::new(&db);
         q.start(&id).unwrap();
-        let stale=q.claim(&id,"first").unwrap().unwrap();
-        db.connection().execute(
-            "UPDATE web_discovery_items SET lease_until_ms=0 WHERE id=?1",
-            [stale.id]
-        ).unwrap();
-        assert_eq!(q.release_expired(&id).unwrap(),1);
-        let current=q.claim(&id,"second").unwrap().unwrap();
-        assert_eq!(current.id,stale.id);
-        assert!(q.acknowledge(&stale,"first",WebDiscoveryReceipt {
-            status_code:Some(200),response_bytes:0,truncated:false,
-            failure:None,links:vec![],omitted_links:0,
-        }).is_err());
-        q.acknowledge(&current,"second",WebDiscoveryReceipt {
-            status_code:Some(200),response_bytes:0,truncated:false,
-            failure:None,links:vec![],omitted_links:0,
-        }).unwrap();
-        assert_eq!(q.get(&id).unwrap().completed,1);
+        let stale = q.claim(&id, "first").unwrap().unwrap();
+        db.connection()
+            .execute(
+                "UPDATE web_discovery_items SET lease_until_ms=0 WHERE id=?1",
+                [stale.id],
+            )
+            .unwrap();
+        assert_eq!(q.release_expired(&id).unwrap(), 1);
+        let current = q.claim(&id, "second").unwrap().unwrap();
+        assert_eq!(current.id, stale.id);
+        assert!(q
+            .acknowledge(
+                &stale,
+                "first",
+                WebDiscoveryReceipt {
+                    status_code: Some(200),
+                    response_bytes: 0,
+                    truncated: false,
+                    failure: None,
+                    links: vec![],
+                    omitted_links: 0,
+                }
+            )
+            .is_err());
+        q.acknowledge(
+            &current,
+            "second",
+            WebDiscoveryReceipt {
+                status_code: Some(200),
+                response_bytes: 0,
+                truncated: false,
+                failure: None,
+                links: vec![],
+                omitted_links: 0,
+            },
+        )
+        .unwrap();
+        assert_eq!(q.get(&id).unwrap().completed, 1);
     }
 
     #[test]
     fn sensitive_query_credentials_cannot_enter_persistent_inventory() {
-        let db=Database::open_in_memory().unwrap();
-        let id=scan(&db);
-        let q=WebDiscoveryQueue::new(&db);
+        let db = Database::open_in_memory().unwrap();
+        let id = scan(&db);
+        let q = WebDiscoveryQueue::new(&db);
         q.start(&id).unwrap();
-        let lease=q.claim(&id,"worker").unwrap().unwrap();
-        assert!(q.acknowledge(&lease,"worker",WebDiscoveryReceipt {
-            status_code:Some(200),response_bytes:0,truncated:false,failure:None,
-            links:vec![WebDiscoveryLink {
-                url:"http://127.0.0.1:8057/profile?access_token=private".into(),
-                depth:1,skipped:false,
-            }],omitted_links:0,
-        }).is_err());
-        assert_eq!(q.get(&id).unwrap().leased,1);
+        let lease = q.claim(&id, "worker").unwrap().unwrap();
+        assert!(q
+            .acknowledge(
+                &lease,
+                "worker",
+                WebDiscoveryReceipt {
+                    status_code: Some(200),
+                    response_bytes: 0,
+                    truncated: false,
+                    failure: None,
+                    links: vec![WebDiscoveryLink {
+                        url: "http://127.0.0.1:8057/profile?access_token=private".into(),
+                        depth: 1,
+                        skipped: false,
+                    }],
+                    omitted_links: 0,
+                }
+            )
+            .is_err());
+        assert_eq!(q.get(&id).unwrap().leased, 1);
     }
 }

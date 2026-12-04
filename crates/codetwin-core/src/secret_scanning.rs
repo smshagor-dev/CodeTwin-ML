@@ -124,9 +124,16 @@ impl<'a> SecretScanningService<'a> {
             params![run_id, project_id, ANALYZER_VERSION, configuration_json],
         )?;
 
-        streaming::scan_streamed(connection, project_id, &root, &run_id, started).inspect_err(|_| {
-            let _ = finish_run(connection, &run_id, AnalysisStatus::Failed, elapsed_ms(started));
-        })
+        streaming::scan_streamed(connection, project_id, &root, &run_id, started).inspect_err(
+            |_| {
+                let _ = finish_run(
+                    connection,
+                    &run_id,
+                    AnalysisStatus::Failed,
+                    elapsed_ms(started),
+                );
+            },
+        )
     }
 
     pub fn list_findings(

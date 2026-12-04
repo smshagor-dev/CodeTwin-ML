@@ -94,7 +94,10 @@ pub fn reconcile_repair_qa(db: &Database) -> Result<usize, String> {
 }
 
 fn recover_repair_qa(db: &Database) -> Result<usize, String> {
-    let tx = db.connection().unchecked_transaction().map_err(|e| e.to_string())?;
+    let tx = db
+        .connection()
+        .unchecked_transaction()
+        .map_err(|e| e.to_string())?;
     // Only reconcile QA runs belonging to the interrupted repair validation.
     // Keep run rows for audit, but never guess which run was its final verdict.
     tx.execute(
@@ -117,8 +120,9 @@ fn recover_repair_qa(db: &Database) -> Result<usize, String> {
     // A crash between completed rollback and receipt persistence is recoverable
     // from the existing application history. Uncertain filesystem states remain
     // pending for operator review; startup does not perform new file writes.
-    let restored = tx.execute(
-        "UPDATE repair_qa_validations
+    let restored = tx
+        .execute(
+            "UPDATE repair_qa_validations
          SET rollback_status='rolled_back',
              detail=detail || ' Existing application history records completed rollback.'
          WHERE rollback_status='pending'
@@ -127,11 +131,12 @@ fn recover_repair_qa(db: &Database) -> Result<usize, String> {
                SELECT 1 FROM repair_application_runs a
                WHERE a.id=application_id AND a.status='rolled_back'
            )",
-        [],
-    )
-    .map_err(|e| e.to_string())?;
-    let unsafe_state = tx.execute(
-        "UPDATE repair_qa_validations
+            [],
+        )
+        .map_err(|e| e.to_string())?;
+    let unsafe_state = tx
+        .execute(
+            "UPDATE repair_qa_validations
          SET rollback_status='rollback_failed',
              detail=detail || ' Existing application history requires manual recovery.'
          WHERE rollback_status='pending'
@@ -140,9 +145,9 @@ fn recover_repair_qa(db: &Database) -> Result<usize, String> {
                SELECT 1 FROM repair_application_runs a
                WHERE a.id=application_id AND a.status IN ('failed','rollback_failed')
            )",
-        [],
-    )
-    .map_err(|e| e.to_string())?;
+            [],
+        )
+        .map_err(|e| e.to_string())?;
     let cargo_interrupted = tx.execute(
         "UPDATE repair_cargo_validations SET status='inconclusive',finished_at=CURRENT_TIMESTAMP,
          detail='Application restarted before a durable Cargo verdict; no command is replayed.'
@@ -202,8 +207,19 @@ fn recover_repair_qa(db: &Database) -> Result<usize, String> {
         [],
     ).map_err(|e| e.to_string())?;
     tx.commit().map_err(|e| e.to_string())?;
-    Ok(sequence_interrupted + interrupted + restored + unsafe_state + cargo_interrupted + cargo_restored + cargo_not_needed
-        + language_interrupted + language_restored + language_not_needed + web_interrupted + web_restored + web_not_needed)
+    Ok(sequence_interrupted
+        + interrupted
+        + restored
+        + unsafe_state
+        + cargo_interrupted
+        + cargo_restored
+        + cargo_not_needed
+        + language_interrupted
+        + language_restored
+        + language_not_needed
+        + web_interrupted
+        + web_restored
+        + web_not_needed)
 }
 
 #[cfg(test)]

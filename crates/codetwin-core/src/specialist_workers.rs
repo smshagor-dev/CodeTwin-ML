@@ -1052,7 +1052,10 @@ mod tests {
 
     #[test]
     fn deep_scan_plan_connects_database_engine() {
-        let plan = plan_investigation("Full read-only security assessment", &InvestigationOptions::default());
+        let plan = plan_investigation(
+            "Full read-only security assessment",
+            &InvestigationOptions::default(),
+        );
         let db_task = plan
             .iter()
             .find(|t| t.role == "database_reviewer")

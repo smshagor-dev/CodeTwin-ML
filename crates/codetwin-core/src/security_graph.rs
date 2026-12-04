@@ -178,7 +178,9 @@ impl GraphQuery {
             Some(q) if q.is_empty() => true,
             Some(q) => {
                 let needle = q.to_ascii_lowercase();
-                parts.iter().any(|p| p.to_ascii_lowercase().contains(&needle))
+                parts
+                    .iter()
+                    .any(|p| p.to_ascii_lowercase().contains(&needle))
             }
         }
     }
@@ -203,7 +205,10 @@ struct NodeBuilder {
 
 impl NodeBuilder {
     fn new() -> Self {
-        Self { nodes: std::collections::BTreeMap::new(), order: Vec::new() }
+        Self {
+            nodes: std::collections::BTreeMap::new(),
+            order: Vec::new(),
+        }
     }
 
     fn file_node(&mut self, path: &str, language: Option<&str>) -> String {
@@ -255,7 +260,10 @@ impl NodeBuilder {
     fn add_finding(&mut self, id: &str, finding: GraphFinding) {
         if let Some(n) = self.nodes.get_mut(id) {
             n.finding_count += 1;
-            n.max_finding_rung = Some(n.max_finding_rung.map_or(finding.rung, |m| m.max(finding.rung)));
+            n.max_finding_rung = Some(
+                n.max_finding_rung
+                    .map_or(finding.rung, |m| m.max(finding.rung)),
+            );
             n.findings.push(finding);
         }
     }
@@ -379,7 +387,8 @@ pub fn build_graph(
     }
 
     // ---- Service boundary edges (rest/grpc/ipc) ----
-    if (query.wants("rest") || query.wants("grpc") || query.wants("ipc")) && edges.len() < max_edges {
+    if (query.wants("rest") || query.wants("grpc") || query.wants("ipc")) && edges.len() < max_edges
+    {
         let mut stmt = connection.prepare(
             "SELECT source_relative_path, source_language, source_symbol, source_start_line, \
                     target_relative_path, target_language, target_symbol, category, http_method, \
@@ -785,7 +794,10 @@ mod tests {
         let db = Database::open_in_memory().unwrap();
         let (p, r) = seed(&db);
         ffi(&db, &r, "e1", "resolved", Some("native.c"));
-        let q = GraphQuery { categories: Some(vec!["rest".to_string()]), ..Default::default() };
+        let q = GraphQuery {
+            categories: Some(vec!["rest".to_string()]),
+            ..Default::default()
+        };
         let g = build_graph(db.connection(), &p, &q).unwrap();
         assert_eq!(g.edges.len(), 0, "ffi excluded when only rest requested");
     }
@@ -802,7 +814,10 @@ mod tests {
         };
         let g = build_graph(db.connection(), &p, &only_resolved).unwrap();
         assert_eq!(g.summary.ffi_edges, 1);
-        let search = GraphQuery { search: Some("native.c".to_string()), ..Default::default() };
+        let search = GraphQuery {
+            search: Some("native.c".to_string()),
+            ..Default::default()
+        };
         let g2 = build_graph(db.connection(), &p, &search).unwrap();
         assert_eq!(g2.edges.len(), 1);
     }
@@ -814,7 +829,10 @@ mod tests {
         for i in 0..5 {
             ffi(&db, &r, &format!("e{i}"), "resolved", Some("native.c"));
         }
-        let q = GraphQuery { max_edges: 2, ..Default::default() };
+        let q = GraphQuery {
+            max_edges: 2,
+            ..Default::default()
+        };
         let g = build_graph(db.connection(), &p, &q).unwrap();
         assert_eq!(g.edges.len(), 2);
         assert!(g.truncated);
@@ -831,7 +849,11 @@ mod tests {
         ).unwrap();
         let g = build_graph(db.connection(), &p, &GraphQuery::default()).unwrap();
         assert_eq!(g.summary.authz_findings, 1);
-        let node = g.nodes.iter().find(|n| n.id == "file:c.rb").expect("authz node");
+        let node = g
+            .nodes
+            .iter()
+            .find(|n| n.id == "file:c.rb")
+            .expect("authz node");
         assert_eq!(node.finding_count, 1);
         assert_eq!(node.findings[0].class, "missing_authorization");
         assert_eq!(node.max_finding_rung, Some(3));
@@ -846,7 +868,10 @@ mod tests {
         let g1 = build_graph(
             db.connection(),
             &p,
-            &GraphQuery { run_id: Some("r1".to_string()), ..Default::default() },
+            &GraphQuery {
+                run_id: Some("r1".to_string()),
+                ..Default::default()
+            },
         )
         .unwrap();
         assert!(g1.nodes.iter().any(|n| n.id == "file:old.c"));
@@ -881,12 +906,22 @@ mod tests {
             tx.commit().unwrap();
         }
         let g = build_graph(db.connection(), &p, &GraphQuery::default()).unwrap();
-        assert_eq!(g.edges.len(), DEFAULT_MAX_EDGES, "edges bounded to the default cap");
+        assert_eq!(
+            g.edges.len(),
+            DEFAULT_MAX_EDGES,
+            "edges bounded to the default cap"
+        );
         assert!(g.truncated, "the result reports it was truncated");
         // A caller can raise the cap but never beyond the hard maximum.
-        let capped = GraphQuery { max_edges: usize::MAX, ..Default::default() };
+        let capped = GraphQuery {
+            max_edges: usize::MAX,
+            ..Default::default()
+        };
         let g2 = build_graph(db.connection(), &p, &capped).unwrap();
-        assert!(g2.edges.len() <= MAX_EDGES_CAP, "never exceeds the hard cap");
+        assert!(
+            g2.edges.len() <= MAX_EDGES_CAP,
+            "never exceeds the hard cap"
+        );
     }
 
     #[test]
@@ -916,7 +951,10 @@ mod tests {
         );
         assert!(g.truncated, "the result reports it was truncated");
         // A caller can raise the cap but never beyond the hard maximum.
-        let capped = GraphQuery { max_findings: usize::MAX, ..Default::default() };
+        let capped = GraphQuery {
+            max_findings: usize::MAX,
+            ..Default::default()
+        };
         let g2 = build_graph(db.connection(), &p, &capped).unwrap();
         assert!(
             g2.summary.authz_findings <= MAX_FINDINGS_CAP,

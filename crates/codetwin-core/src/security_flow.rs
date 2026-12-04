@@ -344,7 +344,11 @@ fn non_command_sanitized(
                 .iter()
                 .any(|s| raw_arg.contains(&format!("{s}({var}")))
             {
-                (true, Some("path reduced via basename/secure_filename".to_string()), RUNG_VERIFIED_DATAFLOW)
+                (
+                    true,
+                    Some("path reduced via basename/secure_filename".to_string()),
+                    RUNG_VERIFIED_DATAFLOW,
+                )
             } else {
                 (false, None, RUNG_VERIFIED_DATAFLOW)
             }
@@ -352,7 +356,11 @@ fn non_command_sanitized(
         // Unsafe deserialization: a safe loader mitigates yaml.
         "deserialization" => {
             if line.contains("SafeLoader") || line.contains("safe_load") {
-                (true, Some("safe loader".to_string()), RUNG_VERIFIED_DATAFLOW)
+                (
+                    true,
+                    Some("safe loader".to_string()),
+                    RUNG_VERIFIED_DATAFLOW,
+                )
             } else {
                 (false, None, RUNG_VERIFIED_DATAFLOW)
             }
@@ -574,7 +582,11 @@ fn find_top_level_calls(code: &str) -> Vec<(String, String)> {
                 }
                 k += 1;
             }
-            let callee: String = chars[j..i].iter().collect::<String>().trim_matches('.').to_string();
+            let callee: String = chars[j..i]
+                .iter()
+                .collect::<String>()
+                .trim_matches('.')
+                .to_string();
             let args: String = chars[i + 1..end].iter().collect();
             if !callee.is_empty() {
                 out.push((callee, args));
@@ -591,10 +603,7 @@ fn find_top_level_calls(code: &str) -> Vec<(String, String)> {
 /// an untrusted value, return that returned source taint. Used for `y = helper()`
 /// interprocedural return propagation. `source_returning` maps a callee's name
 /// (last dotted component) to the source it returns.
-fn returned_source(
-    rhs_code: &str,
-    source_returning: &BTreeMap<String, Taint>,
-) -> Option<Taint> {
+fn returned_source(rhs_code: &str, source_returning: &BTreeMap<String, Taint>) -> Option<Taint> {
     if source_returning.is_empty() {
         return None;
     }
@@ -786,7 +795,13 @@ fn run_python_taint(
             // uniquely-resolved function that returns an untrusted value taints
             // `y` with that returned source (Stage 5.4 return propagation).
             if let Some(returned) = returned_source(&rhs_code, source_returning) {
-                tainted.insert(var, Taint { source_line: lineno, ..returned });
+                tainted.insert(
+                    var,
+                    Taint {
+                        source_line: lineno,
+                        ..returned
+                    },
+                );
                 continue;
             }
             let refs: Vec<Taint> = rx
@@ -846,13 +861,21 @@ pub fn analyze_python(files: &[SourceFile]) -> Vec<SecurityFlow> {
                 *c = true;
             }
         }
-        let mut scopes: Vec<Vec<usize>> =
-            func_ranges.iter().map(|(s, e)| (*s..*e).collect()).collect();
+        let mut scopes: Vec<Vec<usize>> = func_ranges
+            .iter()
+            .map(|(s, e)| (*s..*e).collect())
+            .collect();
         scopes.push((0..lines.len()).filter(|idx| !covered[*idx]).collect());
 
         for scope in scopes {
-            let (events, _returns, _calls) =
-                run_python_taint(&lines, &scope, BTreeMap::new(), &sinks, &rx, &BTreeMap::new());
+            let (events, _returns, _calls) = run_python_taint(
+                &lines,
+                &scope,
+                BTreeMap::new(),
+                &sinks,
+                &rx,
+                &BTreeMap::new(),
+            );
             for e in events {
                 flows.push(make_flow(
                     file,
@@ -1247,7 +1270,10 @@ struct BraceLangSpec {
 /// Python analyzer's semantics, differing only by the language spec.
 fn analyze_brace_language(files: &[SourceFile], spec: &BraceLangSpec) -> Vec<SecurityFlow> {
     let mut flows = Vec::new();
-    for file in files.iter().filter(|f| spec.languages.contains(&f.language)) {
+    for file in files
+        .iter()
+        .filter(|f| spec.languages.contains(&f.language))
+    {
         let cb = blank_js_comments(file.content);
         let struct_code = blank_str_interiors(&cb);
         let lines: Vec<&str> = cb.lines().collect();
@@ -1411,7 +1437,13 @@ fn run_brace_taint(
             let rhs_code = blank_str_interiors(rhs);
             let var = caps["var"].to_string();
             if let Some(returned) = returned_source(&rhs_code, source_returning) {
-                tainted.insert(var, Taint { source_line: lineno, ..returned });
+                tainted.insert(
+                    var,
+                    Taint {
+                        source_line: lineno,
+                        ..returned
+                    },
+                );
                 continue;
             }
             let refs: Vec<Taint> = spec
@@ -1420,8 +1452,8 @@ fn run_brace_taint(
                 .filter_map(|m| tainted.get(m.as_str()).cloned())
                 .collect();
             if let Some(first) = refs.first().cloned() {
-                let built = first.string_built
-                    || spec.built_markers.iter().any(|mk| rhs.contains(mk));
+                let built =
+                    first.string_built || spec.built_markers.iter().any(|mk| rhs.contains(mk));
                 tainted.insert(
                     var,
                     Taint {
@@ -1478,7 +1510,11 @@ struct BraceFunc {
 
 /// Extract named functions (by each signature form in `spec.sig_specs`) with
 /// their parameter names and brace-matched body byte range.
-fn extract_brace_functions(struct_code: &str, line_start: &[usize], spec: &BraceLangSpec) -> Vec<BraceFunc> {
+fn extract_brace_functions(
+    struct_code: &str,
+    line_start: &[usize],
+    spec: &BraceLangSpec,
+) -> Vec<BraceFunc> {
     let mut funcs: Vec<BraceFunc> = Vec::new();
     for sig in &spec.sig_specs {
         for caps in sig.captures_iter(struct_code) {
@@ -1504,7 +1540,10 @@ fn extract_brace_functions(struct_code: &str, line_start: &[usize], spec: &Brace
 /// Per-function taint summaries for a brace-scoped language (Stage 5.4).
 fn summarize_brace_language(files: &[SourceFile], spec: &BraceLangSpec) -> Vec<FunctionSummary> {
     let mut summaries = Vec::new();
-    for file in files.iter().filter(|f| spec.languages.contains(&f.language)) {
+    for file in files
+        .iter()
+        .filter(|f| spec.languages.contains(&f.language))
+    {
         let cb = blank_js_comments(file.content);
         let struct_code = blank_str_interiors(&cb);
         let lines: Vec<&str> = cb.lines().collect();
@@ -1783,13 +1822,12 @@ fn run_all_functions(
     }
 
     // Brace languages (JS/TS, Go, Java).
-    for (spec, family) in [
-        (js_spec(), "js"),
-        (go_spec(), "go"),
-        (java_spec(), "java"),
-    ] {
+    for (spec, family) in [(js_spec(), "js"), (go_spec(), "go"), (java_spec(), "java")] {
         let brace_map = subset(family);
-        for file in files.iter().filter(|f| spec.languages.contains(&f.language)) {
+        for file in files
+            .iter()
+            .filter(|f| spec.languages.contains(&f.language))
+        {
             let cb = blank_js_comments(file.content);
             let struct_code = blank_str_interiors(&cb);
             let lines: Vec<&str> = cb.lines().collect();
@@ -2219,9 +2257,10 @@ pub fn cross_boundary_flows(
             if let Some(ids) = by_line.get(&(pass.relative_path.clone(), call.line)) {
                 matched.extend(ids.iter().copied());
             }
-            if let Some(ids) =
-                by_symbol.get(&(pass.relative_path.clone(), callee_last(&call.callee).to_string()))
-            {
+            if let Some(ids) = by_symbol.get(&(
+                pass.relative_path.clone(),
+                callee_last(&call.callee).to_string(),
+            )) {
                 matched.extend(ids.iter().copied());
             }
             if matched.is_empty() {
@@ -2532,7 +2571,12 @@ mod tests {
     use crate::db::Database;
 
     fn file<'a>(path: &'a str, content: &'a str) -> SourceFile<'a> {
-        SourceFile { relative_path: path, language: "Python", content, content_hash: "h" }
+        SourceFile {
+            relative_path: path,
+            language: "Python",
+            content,
+            content_hash: "h",
+        }
     }
 
     #[test]
@@ -2546,7 +2590,10 @@ mod tests {
         assert_eq!(f.cwe.as_deref(), Some("CWE-78"));
         assert_eq!(f.source_symbol.as_deref(), Some("request.args"));
         assert_eq!(f.sink_symbol.as_deref(), Some("os.system"));
-        assert!(f.confidence_rung < RUNG_CONFIRMED, "static analysis never reaches rung 5");
+        assert!(
+            f.confidence_rung < RUNG_CONFIRMED,
+            "static analysis never reaches rung 5"
+        );
     }
 
     #[test]
@@ -2554,7 +2601,10 @@ mod tests {
         let py = "import os, shlex\ndef handler():\n    name = request.args.get('name')\n    safe = shlex.quote(name)\n    cmd = 'echo ' + safe\n    os.system(cmd)\n";
         let flows = analyze_python(&[file("app.py", py)]);
         assert_eq!(flows.len(), 1);
-        assert!(flows[0].sanitized, "shlex.quote sanitizes the tracked value");
+        assert!(
+            flows[0].sanitized,
+            "shlex.quote sanitizes the tracked value"
+        );
         assert_eq!(flows[0].sanitizer_evidence.as_deref(), Some("shlex.quote"));
     }
 
@@ -2569,20 +2619,29 @@ mod tests {
     #[test]
     fn untainted_sink_produces_no_flow() {
         let py = "import os\ndef h():\n    os.system('ls -la')\n";
-        assert!(analyze_python(&[file("app.py", py)]).is_empty(), "a constant command is not a flow");
+        assert!(
+            analyze_python(&[file("app.py", py)]).is_empty(),
+            "a constant command is not a flow"
+        );
     }
 
     #[test]
     fn source_and_sink_without_connection_produce_no_tracked_flow() {
         let py = "import os\ndef h():\n    name = request.args.get('name')\n    other = 'ls'\n    os.system(other)\n";
-        assert!(analyze_python(&[file("app.py", py)]).is_empty(), "no tracked taint → no rung-4 flow");
+        assert!(
+            analyze_python(&[file("app.py", py)]).is_empty(),
+            "no tracked taint → no rung-4 flow"
+        );
     }
 
     #[test]
     fn taint_does_not_leak_between_unrelated_functions() {
         // `x` is tainted in `a` but undefined in `b`; the sink in `b` must not see it.
         let py = "import os\ndef a():\n    x = request.args.get('x')\n    return x\ndef b():\n    os.system(x)\n";
-        assert!(analyze_python(&[file("app.py", py)]).is_empty(), "function scopes are isolated");
+        assert!(
+            analyze_python(&[file("app.py", py)]).is_empty(),
+            "function scopes are isolated"
+        );
     }
 
     #[test]
@@ -2609,7 +2668,10 @@ mod tests {
         let py = "import os, shlex\ndef h():\n    x = request.args.get('x')\n    y = 'safe'\n    os.system(shlex.quote(y) + x)\n";
         let flows = analyze_python(&[file("app.py", py)]);
         assert_eq!(flows.len(), 1);
-        assert!(!flows[0].sanitized, "the sanitizer applies to y, not the tainted x");
+        assert!(
+            !flows[0].sanitized,
+            "the sanitizer applies to y, not the tainted x"
+        );
         assert_eq!(flows[0].tainted_symbol.as_deref(), Some("x"));
     }
 
@@ -2619,7 +2681,10 @@ mod tests {
     fn sql_string_concatenation_is_cwe_89() {
         let py = "def h():\n    uid = request.args.get('id')\n    q = 'SELECT * FROM users WHERE id = ' + uid\n    cursor.execute(q)\n";
         let flows = analyze_python(&[file("db.py", py)]);
-        let f = flows.iter().find(|f| f.sink_kind == "sql_query").expect("sql flow");
+        let f = flows
+            .iter()
+            .find(|f| f.sink_kind == "sql_query")
+            .expect("sql flow");
         assert_eq!(f.cwe.as_deref(), Some("CWE-89"));
         assert!(!f.sanitized, "concatenated query is injectable");
     }
@@ -2628,15 +2693,24 @@ mod tests {
     fn sql_parameterized_query_is_safe() {
         let py = "def h():\n    uid = request.args.get('id')\n    cursor.execute('SELECT * FROM users WHERE id = %s', (uid,))\n";
         let flows = analyze_python(&[file("db.py", py)]);
-        let f = flows.iter().find(|f| f.sink_kind == "sql_query").expect("sql flow");
-        assert!(f.sanitized, "a bound/parameterized value is not SQL injection");
+        let f = flows
+            .iter()
+            .find(|f| f.sink_kind == "sql_query")
+            .expect("sql flow");
+        assert!(
+            f.sanitized,
+            "a bound/parameterized value is not SQL injection"
+        );
     }
 
     #[test]
     fn dynamic_eval_of_request_is_cwe_94() {
         let py = "def h():\n    expr = request.args.get('expr')\n    eval(expr)\n";
         let flows = analyze_python(&[file("d.py", py)]);
-        let f = flows.iter().find(|f| f.sink_kind == "dynamic_code").expect("eval flow");
+        let f = flows
+            .iter()
+            .find(|f| f.sink_kind == "dynamic_code")
+            .expect("eval flow");
         assert_eq!(f.cwe.as_deref(), Some("CWE-94"));
         assert!(!f.sanitized);
     }
@@ -2645,7 +2719,10 @@ mod tests {
     fn pickle_loads_of_request_is_cwe_502() {
         let py = "def h():\n    blob = request.data\n    pickle.loads(blob)\n";
         let flows = analyze_python(&[file("d.py", py)]);
-        let f = flows.iter().find(|f| f.sink_kind == "deserialization").expect("deser flow");
+        let f = flows
+            .iter()
+            .find(|f| f.sink_kind == "deserialization")
+            .expect("deser flow");
         assert_eq!(f.cwe.as_deref(), Some("CWE-502"));
         assert!(!f.sanitized);
     }
@@ -2654,13 +2731,22 @@ mod tests {
     fn open_of_request_path_is_cwe_22_unless_basename() {
         let vuln = "def h():\n    fn = request.args.get('f')\n    open(fn)\n";
         let f = analyze_python(&[file("p.py", vuln)]);
-        let fv = f.iter().find(|f| f.sink_kind == "filesystem").expect("fs flow");
+        let fv = f
+            .iter()
+            .find(|f| f.sink_kind == "filesystem")
+            .expect("fs flow");
         assert_eq!(fv.cwe.as_deref(), Some("CWE-22"));
         assert!(!fv.sanitized);
 
         let safe = "def h():\n    fn = request.args.get('f')\n    open(secure_filename(fn))\n";
         let fs = analyze_python(&[file("p.py", safe)]);
-        assert!(fs.iter().find(|f| f.sink_kind == "filesystem").unwrap().sanitized, "secure_filename mitigates");
+        assert!(
+            fs.iter()
+                .find(|f| f.sink_kind == "filesystem")
+                .unwrap()
+                .sanitized,
+            "secure_filename mitigates"
+        );
     }
 
     #[test]
@@ -2668,7 +2754,10 @@ mod tests {
         // The tainted var is `cmd`; the sink's string literal also contains the
         // word "cmd" but that is not a reference.
         let py = "def h():\n    cmd = request.args.get('x')\n    os.system('run cmd please')\n";
-        assert!(analyze_python(&[file("a.py", py)]).is_empty(), "string-literal word is not a taint reference");
+        assert!(
+            analyze_python(&[file("a.py", py)]).is_empty(),
+            "string-literal word is not a taint reference"
+        );
     }
 
     // ---- Stage 5.3 correctness: sink-specific sanitizers + SQL bind evidence ----
@@ -2678,16 +2767,26 @@ mod tests {
         // shlex.quote neutralizes SHELL metacharacters; it does nothing for SQL.
         let py = "def h():\n    uid = request.args.get('id')\n    safe = shlex.quote(uid)\n    q = 'SELECT * FROM t WHERE id = ' + safe\n    cursor.execute(q)\n";
         let flows = analyze_python(&[file("db.py", py)]);
-        let f = flows.iter().find(|f| f.sink_kind == "sql_query").expect("sql flow");
-        assert!(!f.sanitized, "a command escaper must not mitigate SQL injection");
+        let f = flows
+            .iter()
+            .find(|f| f.sink_kind == "sql_query")
+            .expect("sql flow");
+        assert!(
+            !f.sanitized,
+            "a command escaper must not mitigate SQL injection"
+        );
         assert_eq!(f.cwe.as_deref(), Some("CWE-89"));
     }
 
     #[test]
     fn command_sanitizer_does_not_sanitize_a_filesystem_flow() {
-        let py = "def h():\n    p = request.args.get('p')\n    safe = shlex.quote(p)\n    open(safe)\n";
+        let py =
+            "def h():\n    p = request.args.get('p')\n    safe = shlex.quote(p)\n    open(safe)\n";
         let flows = analyze_python(&[file("f.py", py)]);
-        let f = flows.iter().find(|f| f.sink_kind == "filesystem").expect("fs flow");
+        let f = flows
+            .iter()
+            .find(|f| f.sink_kind == "filesystem")
+            .expect("fs flow");
         assert!(!f.sanitized, "shlex.quote does not mitigate path traversal");
     }
 
@@ -2696,8 +2795,14 @@ mod tests {
         // The whole query string is user-controlled → injection, not parameterized.
         let py = "def h():\n    q = request.args.get('q')\n    cursor.execute(q)\n";
         let flows = analyze_python(&[file("db.py", py)]);
-        let f = flows.iter().find(|f| f.sink_kind == "sql_query").expect("sql flow");
-        assert!(!f.sanitized, "a user-controlled query is not 'parameterized'");
+        let f = flows
+            .iter()
+            .find(|f| f.sink_kind == "sql_query")
+            .expect("sql flow");
+        assert!(
+            !f.sanitized,
+            "a user-controlled query is not 'parameterized'"
+        );
     }
 
     #[test]
@@ -2706,8 +2811,14 @@ mod tests {
         // concatenated → must not be treated as bound/mitigated.
         let py = "def h():\n    uid = request.args.get('id')\n    cursor.execute('SELECT ' + uid, (1,))\n";
         let flows = analyze_python(&[file("db.py", py)]);
-        let f = flows.iter().find(|f| f.sink_kind == "sql_query").expect("sql flow");
-        assert!(!f.sanitized, "a concatenated value is injected even if other params exist");
+        let f = flows
+            .iter()
+            .find(|f| f.sink_kind == "sql_query")
+            .expect("sql flow");
+        assert!(
+            !f.sanitized,
+            "a concatenated value is injected even if other params exist"
+        );
     }
 
     #[test]
@@ -2733,14 +2844,22 @@ mod tests {
     // ---- Stage 5.3: JS/TS taint ----
 
     fn jsfile<'a>(path: &'a str, content: &'a str) -> SourceFile<'a> {
-        SourceFile { relative_path: path, language: "JavaScript", content, content_hash: "h" }
+        SourceFile {
+            relative_path: path,
+            language: "JavaScript",
+            content,
+            content_hash: "h",
+        }
     }
 
     #[test]
     fn js_req_query_to_exec_is_cwe_78() {
         let js = "const cp = require('child_process');\nfunction handler(req, res) {\n  const name = req.query.name;\n  const cmd = 'ping ' + name;\n  cp.exec(cmd);\n}\n";
         let flows = analyze_js(&[jsfile("app.js", js)]);
-        let f = flows.iter().find(|f| f.sink_kind == "os_command").expect("cmd flow");
+        let f = flows
+            .iter()
+            .find(|f| f.sink_kind == "os_command")
+            .expect("cmd flow");
         assert_eq!(f.cwe.as_deref(), Some("CWE-78"));
         assert!(!f.sanitized);
         assert_eq!(f.source_symbol.as_deref(), Some("req.query"));
@@ -2751,14 +2870,21 @@ mod tests {
     fn js_eval_of_req_body_is_cwe_94() {
         let js = "function h(req, res) {\n  const code = req.body.code;\n  eval(code);\n}\n";
         let flows = analyze_js(&[jsfile("e.js", js)]);
-        let f = flows.iter().find(|f| f.sink_kind == "dynamic_code").expect("eval flow");
+        let f = flows
+            .iter()
+            .find(|f| f.sink_kind == "dynamic_code")
+            .expect("eval flow");
         assert_eq!(f.cwe.as_deref(), Some("CWE-94"));
     }
 
     #[test]
     fn js_function_scopes_are_isolated() {
-        let js = "function a(req) {\n  const x = req.query.x;\n}\nfunction b() {\n  cp.exec(x);\n}\n";
-        assert!(analyze_js(&[jsfile("s.js", js)]).is_empty(), "taint does not leak across JS functions");
+        let js =
+            "function a(req) {\n  const x = req.query.x;\n}\nfunction b() {\n  cp.exec(x);\n}\n";
+        assert!(
+            analyze_js(&[jsfile("s.js", js)]).is_empty(),
+            "taint does not leak across JS functions"
+        );
     }
 
     #[test]
@@ -2771,13 +2897,23 @@ mod tests {
     fn js_fs_path_is_cwe_22_unless_basename() {
         let vuln = "function h(req) {\n  const p = req.query.p;\n  fs.readFile(p);\n}\n";
         let fv = analyze_js(&[jsfile("p.js", vuln)]);
-        let f = fv.iter().find(|f| f.sink_kind == "filesystem").expect("fs flow");
+        let f = fv
+            .iter()
+            .find(|f| f.sink_kind == "filesystem")
+            .expect("fs flow");
         assert_eq!(f.cwe.as_deref(), Some("CWE-22"));
         assert!(!f.sanitized);
 
-        let safe = "function h(req) {\n  const p = req.query.p;\n  fs.readFile(path.basename(p));\n}\n";
+        let safe =
+            "function h(req) {\n  const p = req.query.p;\n  fs.readFile(path.basename(p));\n}\n";
         let fs2 = analyze_js(&[jsfile("p.js", safe)]);
-        assert!(fs2.iter().find(|f| f.sink_kind == "filesystem").unwrap().sanitized, "basename mitigates");
+        assert!(
+            fs2.iter()
+                .find(|f| f.sink_kind == "filesystem")
+                .unwrap()
+                .sanitized,
+            "basename mitigates"
+        );
     }
 
     #[test]
@@ -2789,17 +2925,30 @@ mod tests {
     // ---- Stage 5.3: Go + Java taint ----
 
     fn gofile<'a>(path: &'a str, content: &'a str) -> SourceFile<'a> {
-        SourceFile { relative_path: path, language: "Go", content, content_hash: "h" }
+        SourceFile {
+            relative_path: path,
+            language: "Go",
+            content,
+            content_hash: "h",
+        }
     }
     fn javafile<'a>(path: &'a str, content: &'a str) -> SourceFile<'a> {
-        SourceFile { relative_path: path, language: "Java", content, content_hash: "h" }
+        SourceFile {
+            relative_path: path,
+            language: "Java",
+            content,
+            content_hash: "h",
+        }
     }
 
     #[test]
     fn go_formvalue_to_exec_command_is_cwe_78() {
         let go = "func handler(w http.ResponseWriter, r *http.Request) {\n\tname := r.FormValue(\"name\")\n\texec.Command(\"sh\", \"-c\", name)\n}\n";
         let flows = analyze_go(&[gofile("h.go", go)]);
-        let f = flows.iter().find(|f| f.sink_kind == "os_command").expect("go cmd flow");
+        let f = flows
+            .iter()
+            .find(|f| f.sink_kind == "os_command")
+            .expect("go cmd flow");
         assert_eq!(f.cwe.as_deref(), Some("CWE-78"));
         assert!(!f.sanitized);
         assert_eq!(f.source_symbol.as_deref(), Some("r.FormValue"));
@@ -2810,7 +2959,10 @@ mod tests {
     fn go_query_get_to_sql_concat_is_cwe_89() {
         let go = "func h(r *http.Request) {\n\tid := r.URL.Query().Get(\"id\")\n\tdb.Query(\"SELECT * FROM t WHERE id = \" + id)\n}\n";
         let flows = analyze_go(&[gofile("q.go", go)]);
-        let f = flows.iter().find(|f| f.sink_kind == "sql_query").expect("go sql flow");
+        let f = flows
+            .iter()
+            .find(|f| f.sink_kind == "sql_query")
+            .expect("go sql flow");
         assert_eq!(f.cwe.as_deref(), Some("CWE-89"));
         assert!(!f.sanitized);
     }
@@ -2818,14 +2970,20 @@ mod tests {
     #[test]
     fn go_function_scopes_are_isolated() {
         let go = "func a(r *http.Request) {\n\tx := r.FormValue(\"x\")\n}\nfunc b() {\n\texec.Command(x)\n}\n";
-        assert!(analyze_go(&[gofile("s.go", go)]).is_empty(), "taint does not leak across Go functions");
+        assert!(
+            analyze_go(&[gofile("s.go", go)]).is_empty(),
+            "taint does not leak across Go functions"
+        );
     }
 
     #[test]
     fn java_get_parameter_to_runtime_exec_is_cwe_78() {
         let java = "public class H {\n  public void handle(HttpServletRequest request) {\n    String cmd = request.getParameter(\"cmd\");\n    Runtime.getRuntime().exec(cmd);\n  }\n}\n";
         let flows = analyze_java(&[javafile("H.java", java)]);
-        let f = flows.iter().find(|f| f.sink_kind == "os_command").expect("java cmd flow");
+        let f = flows
+            .iter()
+            .find(|f| f.sink_kind == "os_command")
+            .expect("java cmd flow");
         assert_eq!(f.cwe.as_deref(), Some("CWE-78"));
         assert!(!f.sanitized);
         assert_eq!(f.source_symbol.as_deref(), Some("request.getParameter"));
@@ -2836,7 +2994,10 @@ mod tests {
     fn java_statement_execute_concat_is_cwe_89() {
         let java = "public class H {\n  public void q(HttpServletRequest request, Statement st) throws Exception {\n    String id = request.getParameter(\"id\");\n    st.executeQuery(\"SELECT * FROM t WHERE id = \" + id);\n  }\n}\n";
         let flows = analyze_java(&[javafile("H.java", java)]);
-        let f = flows.iter().find(|f| f.sink_kind == "sql_query").expect("java sql flow");
+        let f = flows
+            .iter()
+            .find(|f| f.sink_kind == "sql_query")
+            .expect("java sql flow");
         assert_eq!(f.cwe.as_deref(), Some("CWE-89"));
         assert!(!f.sanitized);
     }
@@ -2844,7 +3005,10 @@ mod tests {
     #[test]
     fn java_method_scopes_are_isolated() {
         let java = "public class H {\n  public void a(HttpServletRequest request) {\n    String x = request.getParameter(\"x\");\n  }\n  public void b() {\n    Runtime.getRuntime().exec(x);\n  }\n}\n";
-        assert!(analyze_java(&[javafile("H.java", java)]).is_empty(), "taint does not leak across Java methods");
+        assert!(
+            analyze_java(&[javafile("H.java", java)]).is_empty(),
+            "taint does not leak across Java methods"
+        );
     }
 
     #[test]
@@ -2876,7 +3040,11 @@ mod tests {
         let fn_ = vuln.len() - tp;
         let fp = secure.iter().filter(|s| is_detected(s)).count();
         let tn = secure.len() - fp;
-        assert_eq!((tp, fp, fn_, tn), (3, 0, 0, 3), "measured confusion matrix on the fixture set");
+        assert_eq!(
+            (tp, fp, fn_, tn),
+            (3, 0, 0, 3),
+            "measured confusion matrix on the fixture set"
+        );
         let precision = tp as f64 / (tp + fp) as f64;
         let recall = tp as f64 / (tp + fn_) as f64;
         assert!((precision - 1.0).abs() < 1e-9 && (recall - 1.0).abs() < 1e-9);
@@ -2888,7 +3056,10 @@ mod tests {
     fn summary_records_parameter_reaching_a_command_sink() {
         let py = "def run(cmd):\n    os.system(cmd)\n";
         let summaries = summarize_python(&[file("a.py", py)]);
-        let s = summaries.iter().find(|s| s.function_name == "run").expect("run");
+        let s = summaries
+            .iter()
+            .find(|s| s.function_name == "run")
+            .expect("run");
         assert_eq!(s.params, vec!["cmd".to_string()]);
         assert_eq!(s.param_sinks.len(), 1);
         let ps = &s.param_sinks[0];
@@ -2924,28 +3095,45 @@ mod tests {
         let py = "def run(cmd):\n    os.system(shlex.quote(cmd))\n";
         let summaries = summarize_python(&[file("a.py", py)]);
         let ps = &summaries[0].param_sinks[0];
-        assert!(ps.sanitized, "an applicable inline sanitizer mitigates the param flow");
+        assert!(
+            ps.sanitized,
+            "an applicable inline sanitizer mitigates the param flow"
+        );
         assert_eq!(ps.sanitizer_evidence.as_deref(), Some("shlex.quote"));
     }
 
     #[test]
     fn summary_has_no_param_flow_when_parameter_is_unused_or_cleared() {
         let unused = "def run(cmd):\n    os.system('ls')\n";
-        assert!(summarize_python(&[file("a.py", unused)])[0].param_sinks.is_empty());
+        assert!(summarize_python(&[file("a.py", unused)])[0]
+            .param_sinks
+            .is_empty());
         // Reassigned to a constant before the sink → taint cleared, no param flow.
         let cleared = "def run(cmd):\n    cmd = 'ls'\n    os.system(cmd)\n";
         let s = &summarize_python(&[file("a.py", cleared)])[0];
-        assert!(s.param_sinks.is_empty(), "reassignment to a clean value clears the param taint");
+        assert!(
+            s.param_sinks.is_empty(),
+            "reassignment to a clean value clears the param taint"
+        );
     }
 
     #[test]
     fn summary_parameter_scopes_do_not_leak_between_functions() {
         let py = "def a(cmd):\n    pass\ndef b():\n    os.system(cmd)\n";
         let summaries = summarize_python(&[file("a.py", py)]);
-        let a = summaries.iter().find(|s| s.function_name == "a").expect("a");
-        let b = summaries.iter().find(|s| s.function_name == "b").expect("b");
+        let a = summaries
+            .iter()
+            .find(|s| s.function_name == "a")
+            .expect("a");
+        let b = summaries
+            .iter()
+            .find(|s| s.function_name == "b")
+            .expect("b");
         assert!(a.param_sinks.is_empty(), "a's param `cmd` is never used");
-        assert!(b.param_sinks.is_empty(), "b has no params and cannot see a's `cmd`");
+        assert!(
+            b.param_sinks.is_empty(),
+            "b has no params and cannot see a's `cmd`"
+        );
     }
 
     #[test]
@@ -2955,14 +3143,25 @@ mod tests {
         let s = &summaries[0];
         assert_eq!(s.params, vec!["first".to_string(), "second".to_string()]);
         assert_eq!(s.param_sinks.len(), 1);
-        assert_eq!(s.param_sinks[0].param_index, 1, "the second param reaches the sink");
+        assert_eq!(
+            s.param_sinks[0].param_index, 1,
+            "the second param reaches the sink"
+        );
     }
 
     #[test]
     fn summary_handles_annotations_defaults_and_varargs_in_params() {
         let py = "def run(a: int, b = 5, *args, **kwargs):\n    pass\n";
         let s = &summarize_python(&[file("a.py", py)])[0];
-        assert_eq!(s.params, vec!["a".to_string(), "b".to_string(), "args".to_string(), "kwargs".to_string()]);
+        assert_eq!(
+            s.params,
+            vec![
+                "a".to_string(),
+                "b".to_string(),
+                "args".to_string(),
+                "kwargs".to_string()
+            ]
+        );
     }
 
     #[test]
@@ -2978,7 +3177,10 @@ mod tests {
         let a = &summarize_js(&[jsfile("b.js", arrow)])[0];
         assert_eq!(a.function_name, "run");
         assert_eq!(a.params, vec!["safe".to_string(), "cmd".to_string()]);
-        assert_eq!(a.param_sinks[0].param_index, 1, "only the 2nd arrow param reaches the sink");
+        assert_eq!(
+            a.param_sinks[0].param_index, 1,
+            "only the 2nd arrow param reaches the sink"
+        );
     }
 
     #[test]
@@ -3003,7 +3205,11 @@ mod tests {
         let java = "public class H {\n  public void run(Map<String, Integer> m, String cmd) {\n    Runtime.getRuntime().exec(cmd);\n  }\n}\n";
         let s = &summarize_java(&[javafile("H.java", java)])[0];
         assert_eq!(s.function_name, "run");
-        assert_eq!(s.params, vec!["m".to_string(), "cmd".to_string()], "generic comma must not split a param");
+        assert_eq!(
+            s.params,
+            vec!["m".to_string(), "cmd".to_string()],
+            "generic comma must not split a param"
+        );
         assert_eq!(s.param_sinks.len(), 1);
         assert_eq!(s.param_sinks[0].param_index, 1);
         assert_eq!(s.param_sinks[0].param_name, "cmd");
@@ -3027,8 +3233,18 @@ mod tests {
 
     #[test]
     fn interprocedural_flow_crosses_files() {
-        let a = SourceFile { relative_path: "a.py", language: "Python", content: "def handler():\n    name = request.args.get('n')\n    sink_it(name)\n", content_hash: "ha" };
-        let b = SourceFile { relative_path: "b.py", language: "Python", content: "def sink_it(cmd):\n    os.system(cmd)\n", content_hash: "hb" };
+        let a = SourceFile {
+            relative_path: "a.py",
+            language: "Python",
+            content: "def handler():\n    name = request.args.get('n')\n    sink_it(name)\n",
+            content_hash: "ha",
+        };
+        let b = SourceFile {
+            relative_path: "b.py",
+            language: "Python",
+            content: "def sink_it(cmd):\n    os.system(cmd)\n",
+            content_hash: "hb",
+        };
         let flows = interprocedural_flows(&[a, b]);
         assert_eq!(flows.len(), 1);
         assert_eq!(flows[0].source_relative_path, "a.py");
@@ -3060,7 +3276,12 @@ mod tests {
     fn interprocedural_ambiguous_callee_is_never_resolved() {
         // Two functions named run_cmd → the call is ambiguous → no false flow.
         let a = SourceFile { relative_path: "a.py", language: "Python", content: "def handler():\n    name = request.args.get('n')\n    run_cmd(name)\ndef run_cmd(cmd):\n    os.system(cmd)\n", content_hash: "ha" };
-        let b = SourceFile { relative_path: "b.py", language: "Python", content: "def run_cmd(other):\n    print(other)\n", content_hash: "hb" };
+        let b = SourceFile {
+            relative_path: "b.py",
+            language: "Python",
+            content: "def run_cmd(other):\n    print(other)\n",
+            content_hash: "hb",
+        };
         assert!(
             interprocedural_flows(&[a, b]).is_empty(),
             "a duplicate-name callee is ambiguous and must not resolve to a rung-4 flow"
@@ -3092,9 +3313,18 @@ mod tests {
     fn interprocedural_resolution_does_not_cross_languages() {
         // A JS function named `run` must not make the Python `run` ambiguous.
         let py = SourceFile { relative_path: "a.py", language: "Python", content: "def handler():\n    x = request.args.get('x')\n    run(x)\ndef run(c):\n    os.system(c)\n", content_hash: "ha" };
-        let js = SourceFile { relative_path: "b.js", language: "JavaScript", content: "function run(c) {\n  cp.exec(c);\n}\n", content_hash: "hb" };
+        let js = SourceFile {
+            relative_path: "b.js",
+            language: "JavaScript",
+            content: "function run(c) {\n  cp.exec(c);\n}\n",
+            content_hash: "hb",
+        };
         let flows = interprocedural_flows(&[py, js]);
-        assert_eq!(flows.len(), 1, "the Python call resolves within its own language family");
+        assert_eq!(
+            flows.len(),
+            1,
+            "the Python call resolves within its own language family"
+        );
         assert_eq!(flows[0].language, "Python");
     }
 
@@ -3122,7 +3352,12 @@ mod tests {
     fn return_propagation_ambiguous_helper_is_not_seeded() {
         // Two get_input definitions → ambiguous → the caller's result is not tainted.
         let a = SourceFile { relative_path: "a.py", language: "Python", content: "def get_input():\n    return request.args.get('x')\ndef handler():\n    v = get_input()\n    os.system(v)\n", content_hash: "ha" };
-        let b = SourceFile { relative_path: "b.py", language: "Python", content: "def get_input():\n    return 'safe'\n", content_hash: "hb" };
+        let b = SourceFile {
+            relative_path: "b.py",
+            language: "Python",
+            content: "def get_input():\n    return 'safe'\n",
+            content_hash: "hb",
+        };
         assert!(
             return_propagated_flows(&[a, b]).is_empty(),
             "an ambiguous source-returning helper must not seed a flow"
@@ -3131,12 +3366,27 @@ mod tests {
 
     #[test]
     fn return_propagation_crosses_files() {
-        let a = SourceFile { relative_path: "h.py", language: "Python", content: "import helpers\ndef handler():\n    v = helpers.read_input()\n    os.system(v)\n", content_hash: "ha" };
-        let b = SourceFile { relative_path: "helpers.py", language: "Python", content: "def read_input():\n    return request.args.get('x')\n", content_hash: "hb" };
+        let a = SourceFile {
+            relative_path: "h.py",
+            language: "Python",
+            content:
+                "import helpers\ndef handler():\n    v = helpers.read_input()\n    os.system(v)\n",
+            content_hash: "ha",
+        };
+        let b = SourceFile {
+            relative_path: "helpers.py",
+            language: "Python",
+            content: "def read_input():\n    return request.args.get('x')\n",
+            content_hash: "hb",
+        };
         let flows = return_propagated_flows(&[a, b]);
         assert_eq!(flows.len(), 1);
         assert_eq!(flows[0].sink_relative_path, "h.py");
-        assert!(flows[0].source_symbol.as_deref().unwrap().contains("read_input"));
+        assert!(flows[0]
+            .source_symbol
+            .as_deref()
+            .unwrap()
+            .contains("read_input"));
     }
 
     #[test]
@@ -3164,28 +3414,43 @@ mod tests {
 
     #[test]
     fn untrusted_value_into_a_resolved_rest_boundary_is_a_rung3_crossing() {
-        let js = "function handler(req, res) {\n  const target = req.query.url;\n  fetch(target);\n}\n";
+        let js =
+            "function handler(req, res) {\n  const target = req.query.url;\n  fetch(target);\n}\n";
         let b = vec![rest_boundary("app.js", 3, "/proxy")];
         let flows = cross_boundary_flows(&[jsfile("app.js", js)], &b);
         assert_eq!(flows.len(), 1, "one resolved crossing");
         let f = &flows[0];
-        assert_eq!(f.confidence_rung, RUNG_POTENTIAL, "boundary crossing is rung-3, never rung-4");
+        assert_eq!(
+            f.confidence_rung, RUNG_POTENTIAL,
+            "boundary crossing is rung-3, never rung-4"
+        );
         assert_eq!(f.sink_kind, "rest_boundary_egress");
         assert_eq!(f.sink_symbol.as_deref(), Some("/proxy"));
         assert_eq!(f.sink_relative_path, "server.py");
         assert_eq!(f.source_symbol.as_deref(), Some("req.query"));
         assert!(!f.sanitized);
-        assert_eq!(f.cwe, None, "a boundary egress is not claimed as a specific CWE");
-        assert!(f.path_json.as_deref().unwrap().contains("\"resolution\":\"resolved\""));
+        assert_eq!(
+            f.cwe, None,
+            "a boundary egress is not claimed as a specific CWE"
+        );
+        assert!(f
+            .path_json
+            .as_deref()
+            .unwrap()
+            .contains("\"resolution\":\"resolved\""));
     }
 
     #[test]
     fn no_resolved_boundary_means_no_crossing_is_reported() {
         // The DB layer passes ONLY resolved edges; an ambiguous / unresolved /
         // candidate edge is filtered out and never reaches the propagator.
-        let js = "function handler(req, res) {\n  const target = req.query.url;\n  fetch(target);\n}\n";
+        let js =
+            "function handler(req, res) {\n  const target = req.query.url;\n  fetch(target);\n}\n";
         let flows = cross_boundary_flows(&[jsfile("app.js", js)], &[]);
-        assert!(flows.is_empty(), "no resolved boundary ⇒ no crossing, even with a live untrusted value");
+        assert!(
+            flows.is_empty(),
+            "no resolved boundary ⇒ no crossing, even with a live untrusted value"
+        );
     }
 
     #[test]
@@ -3193,7 +3458,10 @@ mod tests {
         let js = "function handler(req, res) {\n  fetch('https://example.com/health');\n}\n";
         let b = vec![rest_boundary("app.js", 2, "/health")];
         let flows = cross_boundary_flows(&[jsfile("app.js", js)], &b);
-        assert!(flows.is_empty(), "a constant argument carries no taint across the boundary");
+        assert!(
+            flows.is_empty(),
+            "a constant argument carries no taint across the boundary"
+        );
     }
 
     #[test]
@@ -3210,7 +3478,10 @@ mod tests {
             trust_boundary: "client_to_server".to_string(),
         }];
         let flows = cross_boundary_flows(&[file("client.py", py)], &b);
-        assert!(flows.is_empty(), "a sanitized value is not an untrusted crossing");
+        assert!(
+            flows.is_empty(),
+            "a sanitized value is not an untrusted crossing"
+        );
     }
 
     #[test]
@@ -3228,7 +3499,11 @@ mod tests {
             trust_boundary: "managed_to_native".to_string(),
         }];
         let flows = cross_boundary_flows(&[gofile("main.go", go)], &b);
-        assert_eq!(flows.len(), 1, "untrusted value into a resolved native call");
+        assert_eq!(
+            flows.len(),
+            1,
+            "untrusted value into a resolved native call"
+        );
         assert_eq!(flows[0].confidence_rung, RUNG_POTENTIAL);
         assert_eq!(flows[0].sink_kind, "ffi_boundary_egress");
         assert_eq!(flows[0].sink_relative_path, "native.c");
@@ -3253,14 +3528,19 @@ mod tests {
     fn cross_boundary_terminates_and_is_bounded_on_many_boundaries_one_site() {
         // Many resolved boundaries pinned to the same call site must not loop and
         // must collapse to one crossing per (site, boundary) — no runaway output.
-        let js = "function handler(req, res) {\n  const target = req.query.url;\n  fetch(target);\n}\n";
+        let js =
+            "function handler(req, res) {\n  const target = req.query.url;\n  fetch(target);\n}\n";
         let mut b = Vec::new();
         for _ in 0..50 {
             b.push(rest_boundary("app.js", 3, "/proxy"));
         }
         let flows = cross_boundary_flows(&[jsfile("app.js", js)], &b);
         // 50 identical resolved edges on one site collapse to the distinct crossing.
-        assert_eq!(flows.len(), 1, "duplicate boundaries on one site do not multiply output");
+        assert_eq!(
+            flows.len(),
+            1,
+            "duplicate boundaries on one site do not multiply output"
+        );
     }
 
     #[test]
@@ -3285,10 +3565,15 @@ mod tests {
         let run = load_run(db.connection(), "p", "r").unwrap().unwrap();
         assert_eq!(run.state, RUN_COMPLETED);
         assert_eq!(run.flows_found, 1);
-        assert!(list_flows(db.connection(), "p", "other").unwrap().is_empty());
+        assert!(list_flows(db.connection(), "p", "other")
+            .unwrap()
+            .is_empty());
 
         record_run(db.connection(), "p", "r", RUN_RUNNING, 0, 0, 0, None).unwrap();
         assert_eq!(recover_interrupted(db.connection()).unwrap(), 1);
-        assert_eq!(load_run(db.connection(), "p", "r").unwrap().unwrap().state, RUN_FAILED);
+        assert_eq!(
+            load_run(db.connection(), "p", "r").unwrap().unwrap().state,
+            RUN_FAILED
+        );
     }
 }
