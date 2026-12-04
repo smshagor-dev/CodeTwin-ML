@@ -107,7 +107,7 @@ class OpenMindAIDatasetReleaseTests(unittest.TestCase):
         catalog["datasets"][0]["files"][0]["sha256"] = "b" * 64
         _BUILDER.validate_release_source_integrity(catalog, release)
 
-    def test_windows_installer_requires_terms_and_integrity_verification(self) -> None:
+    def test_offline_windows_installer_and_explicit_dataset_integrity(self) -> None:
         script = (
             ROOT
             / "apps"
@@ -123,18 +123,19 @@ class OpenMindAIDatasetReleaseTests(unittest.TestCase):
         self.assertIn("AcceptDatasetTerms", script)
         self.assertIn("Get-FileHash -Algorithm SHA256", script)
         self.assertIn("openmindai-datasets-v1.0.0", script)
-        self.assertIn("NSIS_HOOK_POSTINSTALL", hook)
-        self.assertIn("IfSilent codetwin_dataset_skipped 0", hook)
-        self.assertLess(
-            hook.index("IfSilent codetwin_dataset_skipped 0"),
-            hook.index("MB_YESNO"),
-            "silent base installs must skip the dataset terms prompt before any acceptance UI",
-        )
-        self.assertIn("MB_YESNO", hook)
-        self.assertIn("MB_RETRYCANCEL", hook)
-        self.assertIn("IDRETRY codetwin_dataset_retry", hook)
-        self.assertIn("IDCANCEL codetwin_dataset_skipped", hook)
-        self.assertIn("openmindai-datasets-v1.0.0", hook)
+        # Explicit dataset installation still requires consent and integrity checks.
+        self.assertIn("if (-not $AcceptDatasetTerms)", script)
+        self.assertIn("SHA-256 mismatch", script)
+        self.assertIn("Size mismatch", script)
+
+        # The base installer must remain offline and must not prompt for datasets.
+        # Check executable directives, ignoring comments and whitespace.
+        directives = [
+            line.strip()
+            for line in hook.splitlines()
+            if line.strip() and not line.lstrip().startswith(";")
+        ]
+        self.assertEqual(directives, ["!macro NSIS_HOOK_POSTINSTALL", "!macroend"])
 
 
 if __name__ == "__main__":
