@@ -22,7 +22,7 @@ permissions:
 env:
   NODE_VERSION: "22"
   PYTHON_VERSION: "3.12"
-  RUST_TOOLCHAIN: "1.82.0"
+  RUST_TOOLCHAIN: "1.100.1"
   TAURI_CLI_VERSION: "2.8.4"
 
 jobs:

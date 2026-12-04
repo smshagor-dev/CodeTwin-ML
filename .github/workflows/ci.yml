@@ -186,3 +186,58 @@ jobs:
           node scripts/security/verify-assessment-jobs.cjs
           node scripts/security/verify-soc-workspace.cjs
           node scripts/security/verify-adversarial-workspace.cjs
+
+  desktop-package:
+    # Native release-mode packages without signing secrets or a public release.
+    # The signed release workflow and its clean-machine acceptance remain separate.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            bundle: deb
+          - os: windows-latest
+            bundle: nsis
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    env:
+      CARGO_BUILD_JOBS: "2"
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_RELEASE_DEBUG: "0"
+      TAURI_CLI_VERSION: "2.8.4"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install Linux native packaging dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev patchelf
+      - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
+        with:
+          toolchain: "1.100.1"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v6.0.0
+        with:
+          go-version-file: services/security-engine/go.mod
+          cache-dependency-path: services/security-engine/go.sum
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: cargo fetch --locked
+      - name: Install pinned Tauri CLI
+        run: cargo install tauri-cli --version ${{ env.TAURI_CLI_VERSION }} --locked
+      - name: Build native release package including actual companions and Chromium
+        working-directory: apps/desktop
+        run: cargo tauri build --ci --bundles ${{ matrix.bundle }}
+      - name: Reject dependency lockfile drift
+        shell: bash
+        run: git diff --exit-code -- Cargo.lock package-lock.json
+      - name: Upload unsigned CI package (not a production release)
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: codetwin-unsigned-${{ matrix.bundle }}-${{ github.sha }}
+          path: target/release/bundle/${{ matrix.bundle }}/*
+          if-no-files-found: error
+          retention-days: 7
