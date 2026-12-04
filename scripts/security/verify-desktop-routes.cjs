@@ -6,7 +6,7 @@ const { chromium } = require('playwright');
 const root = path.resolve(__dirname, '../..');
 const origin = 'http://127.0.0.1:4173';
 const primaryRoutes = ['dashboard', 'projects', 'websites', 'agents', 'code-analysis', 'security', 'tools', 'testing', 'deployments', 'integrations', 'settings', 'documentation', 'support'];
-const securityModes = ['Developer Security Test', 'Expert Web Testing', 'Static Source Analysis', 'Secrets & Dependencies', 'Dataset Benchmarks'];
+const securityModes = ['Developer Security Test', 'Expert Web Testing', 'Network Assessment', 'Secrets & Dependencies', 'Dataset Benchmarks', 'Endpoint Security Operations'];
 const routes = ['engineering', 'web-security', 'database', 'runtime', 'qa', 'ml', 'repair', 'repair-apply'];
 (async () => {
   const server = spawn(process.execPath, [path.join(root, 'node_modules/vite/bin/vite.js'), 'preview', '--host', '127.0.0.1', '--port', '4173', '--strictPort'], { cwd: path.join(root, 'apps/desktop'), stdio: 'pipe' });
@@ -85,8 +85,13 @@ const routes = ['engineering', 'web-security', 'database', 'runtime', 'qa', 'ml'
             assert.equal(await page.locator('.ws-advanced-bar a[aria-current="page"]').count(), 1);
           }
           if (route === 'security') {
+            const tabs = page.getByRole('tablist', { name: 'Security workspace mode' });
+            assert.deepEqual((await tabs.getByRole('tab').allTextContents()).map(text => text.trim()), securityModes);
             for (const mode of securityModes) {
-              await page.getByRole('tab', { name: mode, exact: true }).click();
+              const tab = tabs.getByRole('tab', { name: mode, exact: true });
+              await tab.click();
+              assert.equal(await tab.getAttribute('aria-selected'), 'true');
+              assert.equal(await tabs.locator('[aria-selected="true"]').count(), 1);
               assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false, `${mode} overflows at ${width}px in ${theme}`);
             }
           }
@@ -115,7 +120,7 @@ const routes = ['engineering', 'web-security', 'database', 'runtime', 'qa', 'ml'
         await page.keyboard.press('Escape');
       }
     }
-    console.log('PASS all 21 routes, five security modes, editable integration accordion and disclosures at desktop/mobile in light/dark');
+    console.log('PASS all 21 routes, six security modes, editable integration accordion and disclosures at desktop/mobile in light/dark');
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto(`${origin}/#/web-security`);
     await page.locator('.ws-advanced-shell h1').waitFor();

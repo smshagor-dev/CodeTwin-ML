@@ -211,7 +211,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev patchelf
+          sudo apt-get install -y --no-install-recommends libgtk-3-dev libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev patchelf xvfb xauth xdotool
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
         with:
           toolchain: "1.100.1"
@@ -234,6 +234,14 @@ jobs:
       - name: Reject dependency lockfile drift
         shell: bash
         run: git diff --exit-code -- Cargo.lock package-lock.json
+      - name: Installed DEB runtime acceptance
+        if: runner.os == 'Linux'
+        shell: bash
+        run: bash scripts/linux_ci_package_smoke.sh "${{ github.workspace }}"
+      - name: Installed NSIS runtime acceptance (unsigned CI only)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: '& scripts/windows_ci_package_smoke.ps1 -RepositoryRoot "${{ github.workspace }}"'
       - name: Upload unsigned CI package (not a production release)
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
