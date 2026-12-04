@@ -179,7 +179,9 @@ impl<'a> VerifiedRepairService<'a> {
             ],
         )?;
         if changed != 1 {
-            return Err(RepairWorkflowError::PlanNotDraft("plan changed concurrently".to_owned()));
+            return Err(RepairWorkflowError::PlanNotDraft(
+                "plan changed concurrently".to_owned(),
+            ));
         }
         self.change_by_path(repair_id, &file.relative_path)?
             .ok_or_else(|| RepairWorkflowError::PlanNotFound(repair_id.to_owned()))

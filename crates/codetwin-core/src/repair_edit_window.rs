@@ -19,8 +19,10 @@ pub struct EditWindow {
 impl EditWindow {
     /// One-based, inclusive, complete lines (including their original EOL).
     pub fn byte_range(self, source: &str) -> Result<Range<usize>, String> {
-        if self.start_line == 0 || self.end_line < self.start_line
-            || source.is_empty() || source.len() > MAX_SOURCE_BYTES
+        if self.start_line == 0
+            || self.end_line < self.start_line
+            || source.is_empty()
+            || source.len() > MAX_SOURCE_BYTES
             || source.contains('\0')
         {
             return Err("Invalid reviewed source or line range.".into());
@@ -48,13 +50,17 @@ impl EditWindow {
 
     pub fn replace(self, source: &str, replacement: &str) -> Result<String, String> {
         let range = self.byte_range(source)?;
-        if replacement.is_empty() || replacement.len() > MAX_REPLACEMENT_BYTES
-            || replacement.contains('\0') || replacement == &source[range.clone()]
+        if replacement.is_empty()
+            || replacement.len() > MAX_REPLACEMENT_BYTES
+            || replacement.contains('\0')
+            || replacement == &source[range.clone()]
         {
             return Err("Empty, unchanged or oversized window replacement.".into());
         }
         if range.end < source.len() && !replacement.ends_with('\n') {
-            return Err("A non-final line window must preserve the following line boundary.".into());
+            return Err(
+                "A non-final line window must preserve the following line boundary.".into(),
+            );
         }
         let size = source.len() - range.len() + replacement.len();
         if size > MAX_SOURCE_BYTES {
@@ -77,32 +83,74 @@ mod tests {
         let prefix = "let untouched = 1;\r\n".repeat(9000);
         let suffix = "// অপরিবর্তিত\r\n".repeat(9000);
         let source = format!("{prefix}let bad = 0;\r\n{suffix}");
-        let window = EditWindow { start_line: 9001, end_line: 9001 };
-        assert_eq!(&source[window.byte_range(&source).unwrap()], "let bad = 0;\r\n");
-        assert_eq!(window.replace(&source, "let fixed = 1;\r\n").unwrap(),
-            format!("{prefix}let fixed = 1;\r\n{suffix}"));
+        let window = EditWindow {
+            start_line: 9001,
+            end_line: 9001,
+        };
+        assert_eq!(
+            &source[window.byte_range(&source).unwrap()],
+            "let bad = 0;\r\n"
+        );
+        assert_eq!(
+            window.replace(&source, "let fixed = 1;\r\n").unwrap(),
+            format!("{prefix}let fixed = 1;\r\n{suffix}")
+        );
     }
 
     #[test]
     fn exact_range_handles_utf8_crlf_and_final_line() {
         let source = "প্রথম\r\nsecond\r\nশেষ";
-        assert_eq!(EditWindow { start_line: 2, end_line: 2 }.replace(source, "fixed\r\n").unwrap(),
-            "প্রথম\r\nfixed\r\nশেষ");
-        assert_eq!(EditWindow { start_line: 3, end_line: 3 }.replace(source, "last").unwrap(),
-            "প্রথম\r\nsecond\r\nlast");
+        assert_eq!(
+            EditWindow {
+                start_line: 2,
+                end_line: 2
+            }
+            .replace(source, "fixed\r\n")
+            .unwrap(),
+            "প্রথম\r\nfixed\r\nশেষ"
+        );
+        assert_eq!(
+            EditWindow {
+                start_line: 3,
+                end_line: 3
+            }
+            .replace(source, "last")
+            .unwrap(),
+            "প্রথম\r\nsecond\r\nlast"
+        );
     }
 
     #[test]
     fn refuses_out_of_bounds_truncated_and_unsafe_replacements() {
         let source = "a\nb\nc";
-        for window in [EditWindow { start_line: 0, end_line: 1 }, EditWindow { start_line: 3, end_line: 2 },
-            EditWindow { start_line: 2, end_line: 4 }] {
+        for window in [
+            EditWindow {
+                start_line: 0,
+                end_line: 1,
+            },
+            EditWindow {
+                start_line: 3,
+                end_line: 2,
+            },
+            EditWindow {
+                start_line: 2,
+                end_line: 4,
+            },
+        ] {
             assert!(window.byte_range(source).is_err());
         }
-        let window = EditWindow { start_line: 2, end_line: 2 };
+        let window = EditWindow {
+            start_line: 2,
+            end_line: 2,
+        };
         for replacement in ["", "b\n", "merge", "\0\n"] {
             assert!(window.replace(source, replacement).is_err());
         }
-        assert!(EditWindow { start_line: 1, end_line: 1 }.byte_range(&"x".repeat(8001)).is_err());
+        assert!(EditWindow {
+            start_line: 1,
+            end_line: 1
+        }
+        .byte_range(&"x".repeat(8001))
+        .is_err());
     }
 }

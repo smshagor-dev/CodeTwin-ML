@@ -462,10 +462,15 @@ impl<'a> RepairApplicationService<'a> {
         run_id: &str,
         backup_root: &Path,
     ) -> Result<(), RepairApplicationError> {
-        let run = self.get_run(run_id)?
+        let run = self
+            .get_run(run_id)?
             .ok_or_else(|| RepairApplicationError::ApplicationNotFound(run_id.into()))?;
         if run.status != "applied" {
-            self.finish_rollback_intent(run_id, "conflict", "Application status does not permit rollback recovery.")?;
+            self.finish_rollback_intent(
+                run_id,
+                "conflict",
+                "Application status does not permit rollback recovery.",
+            )?;
             return Ok(());
         }
         let root = self.project_root(&run.project_id);
@@ -473,7 +478,10 @@ impl<'a> RepairApplicationService<'a> {
         let mut errors = Vec::new();
         let mut restored = 0usize;
         if let Ok(root) = root {
-            if items.is_empty() || items.len() != run.changes_total || items.len() > MAX_APPLICATION_FILES {
+            if items.is_empty()
+                || items.len() != run.changes_total
+                || items.len() > MAX_APPLICATION_FILES
+            {
                 errors.push("Incomplete or oversized rollback journal.".to_string());
             } else {
                 let backup_dir = backup_root.join(&run.backup_dir_name);
@@ -493,19 +501,40 @@ impl<'a> RepairApplicationService<'a> {
         let tx = self.database.connection().unchecked_transaction()?;
         if errors.is_empty() && restored == items.len() {
             self.set_plan_status(&run.repair_id, "draft")?;
-            self.finish_run(run_id, "rolled_back", 0, true, Some("Resumed authorized interrupted rollback; all base bytes verified."))?;
-            self.finish_rollback_intent(run_id, "completed", "All original bytes verified after restart.")?;
+            self.finish_run(
+                run_id,
+                "rolled_back",
+                0,
+                true,
+                Some("Resumed authorized interrupted rollback; all base bytes verified."),
+            )?;
+            self.finish_rollback_intent(
+                run_id,
+                "completed",
+                "All original bytes verified after restart.",
+            )?;
         } else {
             self.set_plan_status(&run.repair_id, "superseded")?;
             let detail = format!("Interrupted rollback requires manual review; unknown bytes were not overwritten: {}", errors.join("; "));
-            self.finish_run(run_id, "rollback_failed", items.len().saturating_sub(restored), restored > 0, Some(&detail))?;
+            self.finish_run(
+                run_id,
+                "rollback_failed",
+                items.len().saturating_sub(restored),
+                restored > 0,
+                Some(&detail),
+            )?;
             self.finish_rollback_intent(run_id, "conflict", &detail)?;
         }
         tx.commit()?;
         Ok(())
     }
 
-    fn finish_rollback_intent(&self, run_id: &str, status: &str, detail: &str) -> Result<(), RepairApplicationError> {
+    fn finish_rollback_intent(
+        &self,
+        run_id: &str,
+        status: &str,
+        detail: &str,
+    ) -> Result<(), RepairApplicationError> {
         self.database.connection().execute(
             "UPDATE repair_rollback_intents SET status=?2,detail=?3,finished_at=CURRENT_TIMESTAMP
              WHERE application_id=?1 AND status='pending'",
@@ -554,11 +583,18 @@ impl<'a> RepairApplicationService<'a> {
             [run_id],
         )?;
         if changed != 1 {
-            return Err(RepairApplicationError::RollbackConflict("Rollback already pending or terminal; inspect the existing recovery receipt.".into()));
+            return Err(RepairApplicationError::RollbackConflict(
+                "Rollback already pending or terminal; inspect the existing recovery receipt."
+                    .into(),
+            ));
         }
         if let Err(error) = stage_rollback_files(&prepared) {
             if cleanup_rollback_work_files(&prepared) {
-                self.finish_rollback_intent(run_id, "cancelled", "Staging failed before rollback swaps.")?;
+                self.finish_rollback_intent(
+                    run_id,
+                    "cancelled",
+                    "Staging failed before rollback swaps.",
+                )?;
             }
             return Err(error);
         }
@@ -581,9 +617,17 @@ impl<'a> RepairApplicationService<'a> {
         if let Some(message) = failure {
             let recovery = restore_applied_state(&prepared, &restored_indices);
             let cleanup_ok = cleanup_rollback_work_files(&prepared);
-            if recovery.failed_indices.is_empty() && cleanup_ok
-                && prepared.iter().all(|item| revalidate_hash(&item.target_path, &item.item.proposed_content_hash).is_ok()) {
-                self.finish_rollback_intent(run_id, "cancelled", "Rollback stopped; applied bytes preserved.")?;
+            if recovery.failed_indices.is_empty()
+                && cleanup_ok
+                && prepared.iter().all(|item| {
+                    revalidate_hash(&item.target_path, &item.item.proposed_content_hash).is_ok()
+                })
+            {
+                self.finish_rollback_intent(
+                    run_id,
+                    "cancelled",
+                    "Rollback stopped; applied bytes preserved.",
+                )?;
                 return Err(RepairApplicationError::RollbackConflict(message));
             }
             for index in &recovery.failed_indices {
@@ -625,7 +669,11 @@ impl<'a> RepairApplicationService<'a> {
             ))
         };
         self.finish_run(run_id, "rolled_back", 0, true, warning.as_deref())?;
-        self.finish_rollback_intent(run_id, "completed", warning.as_deref().unwrap_or("Original bytes restored."))?;
+        self.finish_rollback_intent(
+            run_id,
+            "completed",
+            warning.as_deref().unwrap_or("Original bytes restored."),
+        )?;
         tx.commit()?;
         self.get_run(run_id)?
             .ok_or_else(|| RepairApplicationError::ApplicationNotFound(run_id.to_owned()))
@@ -1081,24 +1129,35 @@ fn recover_rollback_item(
 ) -> Result<(), RepairApplicationError> {
     let relative = safe_relative_path(&item.relative_path)?;
     let target = root.join(&relative);
-    let parent = target.parent().ok_or_else(|| RepairApplicationError::UnsafePath(item.relative_path.clone()))?;
+    let parent = target
+        .parent()
+        .ok_or_else(|| RepairApplicationError::UnsafePath(item.relative_path.clone()))?;
     // Refuse redirected parent paths, including a symlink inside the project.
     if fs::canonicalize(parent)? != parent {
-        return Err(RepairApplicationError::UnsafePath(item.relative_path.clone()));
+        return Err(RepairApplicationError::UnsafePath(
+            item.relative_path.clone(),
+        ));
     }
     let backup_meta = fs::symlink_metadata(backup_dir)?;
-    if backup_meta.file_type().is_symlink() || !backup_meta.is_dir()
-        || fs::canonicalize(backup_dir)? != backup_dir {
+    if backup_meta.file_type().is_symlink()
+        || !backup_meta.is_dir()
+        || fs::canonicalize(backup_dir)? != backup_dir
+    {
         return Err(RepairApplicationError::UnsafeBackupRoot);
     }
     let backup_name = safe_relative_path(&item.backup_file_name)?;
     if backup_name.components().count() != 1 {
-        return Err(RepairApplicationError::CorruptBackup(item.relative_path.clone()));
+        return Err(RepairApplicationError::CorruptBackup(
+            item.relative_path.clone(),
+        ));
     }
     let backup = backup_dir.join(backup_name);
     if item.backup_content_hash != item.base_content_hash
-        || safe_work_file_hash(&backup)?.as_deref() != Some(item.base_content_hash.as_str()) {
-        return Err(RepairApplicationError::CorruptBackup(item.relative_path.clone()));
+        || safe_work_file_hash(&backup)?.as_deref() != Some(item.base_content_hash.as_str())
+    {
+        return Err(RepairApplicationError::CorruptBackup(
+            item.relative_path.clone(),
+        ));
     }
     let token = safe_token(&format!("rollback:{run_id}:{}", item.change_id));
     let stage = parent.join(format!(".codetwin-{token}.restore"));
@@ -1108,15 +1167,22 @@ fn recover_rollback_item(
     let base = item.base_content_hash.as_str();
     let proposed = item.proposed_content_hash.as_str();
     if stage_hash.as_deref().is_some_and(|h| h != base)
-        || sidecar_hash.as_deref().is_some_and(|h| h != proposed) {
-        return Err(RepairApplicationError::RollbackConflict("Unrecognized recovery sidecar bytes".into()));
+        || sidecar_hash.as_deref().is_some_and(|h| h != proposed)
+    {
+        return Err(RepairApplicationError::RollbackConflict(
+            "Unrecognized recovery sidecar bytes".into(),
+        ));
     }
     match safe_target_hash(&target)?.as_deref() {
-        Some(h) if h == base => {},
+        Some(h) if h == base => {}
         Some(h) if h == proposed && sidecar_hash.is_none() => {
             if stage_hash.is_none() {
                 let bytes = fs::read(&backup)?;
-                if sha256_hex(&bytes) != base { return Err(RepairApplicationError::CorruptBackup(item.relative_path.clone())); }
+                if sha256_hex(&bytes) != base {
+                    return Err(RepairApplicationError::CorruptBackup(
+                        item.relative_path.clone(),
+                    ));
+                }
                 write_new_file(&stage, &bytes, fs::metadata(&backup)?.permissions())?;
             }
             revalidate_hash(&target, proposed)?;
@@ -1128,16 +1194,28 @@ fn recover_rollback_item(
         None if sidecar_hash.as_deref() == Some(proposed) => {
             if stage_hash.is_none() {
                 let bytes = fs::read(&backup)?;
-                if sha256_hex(&bytes) != base { return Err(RepairApplicationError::CorruptBackup(item.relative_path.clone())); }
+                if sha256_hex(&bytes) != base {
+                    return Err(RepairApplicationError::CorruptBackup(
+                        item.relative_path.clone(),
+                    ));
+                }
                 write_new_file(&stage, &bytes, fs::metadata(&backup)?.permissions())?;
             }
             fs::hard_link(&stage, &target)?;
         }
-        _ => return Err(RepairApplicationError::RollbackConflict("Unknown target state; left untouched".into())),
+        _ => {
+            return Err(RepairApplicationError::RollbackConflict(
+                "Unknown target state; left untouched".into(),
+            ))
+        }
     }
     revalidate_hash(&target, base)?;
-    if safe_work_file_hash(&stage)?.as_deref() == Some(base) { fs::remove_file(&stage)?; }
-    if safe_work_file_hash(&sidecar)?.as_deref() == Some(proposed) { fs::remove_file(&sidecar)?; }
+    if safe_work_file_hash(&stage)?.as_deref() == Some(base) {
+        fs::remove_file(&stage)?;
+    }
+    if safe_work_file_hash(&sidecar)?.as_deref() == Some(proposed) {
+        fs::remove_file(&sidecar)?;
+    }
     Ok(())
 }
 

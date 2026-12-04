@@ -171,7 +171,6 @@ fn linked_finding_must_be_resolved_before_plan_is_verified() {
     assert_eq!(second.status, "verified");
 }
 
-
 #[test]
 fn ai_attempt_is_sealed_and_cannot_be_reapplied_after_rollback() {
     let db = Database::open_in_memory().expect("db");
@@ -180,28 +179,40 @@ fn ai_attempt_is_sealed_and_cannot_be_reapplied_after_rollback() {
     let plan = service
         .create_plan(&project_id, None, "AI repair", "Unverified hypothesis")
         .expect("plan");
-    service.add_file_replacement(&plan.id, &file_id, "new").expect("change");
+    service
+        .add_file_replacement(&plan.id, &file_id, "new")
+        .expect("change");
     db.connection().execute(
         "INSERT INTO ai_repair_lineage(repair_id,root_repair_id,attempt,objective,file_ids_json)
          VALUES(?1,?1,1,'repair','[]')",
         [&plan.id],
     ).unwrap();
-    assert!(service.add_file_replacement(&plan.id, &file_id, "bad").is_err());
+    assert!(service
+        .add_file_replacement(&plan.id, &file_id, "bad")
+        .is_err());
     service.approve_plan(&plan.id).expect("first approval");
-    db.connection().execute(
-        "INSERT INTO repair_application_runs(id,repair_id,project_id,status,backup_dir_name)
+    db.connection()
+        .execute(
+            "INSERT INTO repair_application_runs(id,repair_id,project_id,status,backup_dir_name)
          VALUES('first',?1,?2,'rolled_back','first')",
-        rusqlite::params![plan.id, project_id],
-    ).unwrap();
-    db.connection().execute(
-        "UPDATE repair_plans SET status='draft' WHERE id=?1", [&plan.id],
-    ).unwrap();
+            rusqlite::params![plan.id, project_id],
+        )
+        .unwrap();
+    db.connection()
+        .execute(
+            "UPDATE repair_plans SET status='draft' WHERE id=?1",
+            [&plan.id],
+        )
+        .unwrap();
     assert!(service.approve_plan(&plan.id).is_err());
-    assert!(db.connection().execute(
-        "INSERT INTO repair_application_runs(id,repair_id,project_id,status,backup_dir_name)
+    assert!(db
+        .connection()
+        .execute(
+            "INSERT INTO repair_application_runs(id,repair_id,project_id,status,backup_dir_name)
          VALUES('second',?1,?2,'running','second')",
-        rusqlite::params![plan.id, project_id],
-    ).is_err());
+            rusqlite::params![plan.id, project_id],
+        )
+        .is_err());
 }
 
 #[test]
@@ -211,11 +222,13 @@ fn interrupted_ai_validation_is_inconclusive_and_recovery_is_idempotent() {
     let plan = VerifiedRepairService::new(&db)
         .create_plan(&project_id, None, "Repair", "Interrupted QA")
         .expect("plan");
-    db.connection().execute(
-        "INSERT INTO repair_application_runs(id,repair_id,project_id,status,backup_dir_name)
+    db.connection()
+        .execute(
+            "INSERT INTO repair_application_runs(id,repair_id,project_id,status,backup_dir_name)
          VALUES('application',?1,?2,'applied','backup')",
-        rusqlite::params![plan.id, project_id],
-    ).unwrap();
+            rusqlite::params![plan.id, project_id],
+        )
+        .unwrap();
     db.connection().execute(
         "INSERT INTO qa_execution_plans(id,project_id,runner_kind,status,request_json,toolchain_json,
          policy_json,capabilities_json,command_json,provenance_json)
@@ -234,16 +247,34 @@ fn interrupted_ai_validation_is_inconclusive_and_recovery_is_idempotent() {
         [], |row| Ok((row.get(0)?, row.get(1)?)),
     ).unwrap();
     assert_eq!(result, ("inconclusive".into(), "pending".into()));
-    assert_eq!(codetwin_core::startup_recovery::recover_all(&db, 2).unwrap().repair_qa_validations, 0);
-    db.connection().execute("UPDATE repair_application_runs SET status='rolled_back' WHERE id='application'", []).unwrap();
-    assert_eq!(codetwin_core::startup_recovery::recover_all(&db, 3).unwrap().repair_qa_validations, 1);
-    let rollback: String = db.connection().query_row(
-        "SELECT rollback_status FROM repair_qa_validations WHERE application_id='application'",
-        [], |row| row.get(0),
-    ).unwrap();
+    assert_eq!(
+        codetwin_core::startup_recovery::recover_all(&db, 2)
+            .unwrap()
+            .repair_qa_validations,
+        0
+    );
+    db.connection()
+        .execute(
+            "UPDATE repair_application_runs SET status='rolled_back' WHERE id='application'",
+            [],
+        )
+        .unwrap();
+    assert_eq!(
+        codetwin_core::startup_recovery::recover_all(&db, 3)
+            .unwrap()
+            .repair_qa_validations,
+        1
+    );
+    let rollback: String = db
+        .connection()
+        .query_row(
+            "SELECT rollback_status FROM repair_qa_validations WHERE application_id='application'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
     assert_eq!(rollback, "rolled_back");
 }
-
 
 #[test]
 fn cargo_validation_receipts_are_single_use_and_manifest_bound() {
@@ -268,19 +299,23 @@ fn cargo_validation_receipts_are_single_use_and_manifest_bound() {
         )
         .unwrap();
     }
-    assert!(conn.execute(
-        "UPDATE repair_cargo_validations SET status='passed' WHERE application_id='cargo-app'",
-        [],
-    ).is_err());
+    assert!(conn
+        .execute(
+            "UPDATE repair_cargo_validations SET status='passed' WHERE application_id='cargo-app'",
+            [],
+        )
+        .is_err());
     assert!(conn.execute(
         "UPDATE repair_cargo_validations SET plan_json='changed' WHERE application_id='cargo-app'",
         [],
     ).is_err());
-    assert!(conn.execute(
-        "INSERT INTO repair_cargo_rollbacks(application_id,action,authorized,status)
+    assert!(conn
+        .execute(
+            "INSERT INTO repair_cargo_rollbacks(application_id,action,authorized,status)
          VALUES('cargo-app','build',0,'pending')",
-        [],
-    ).is_err());
+            [],
+        )
+        .is_err());
     conn.execute(
         "UPDATE repair_cargo_validations SET status='running' WHERE application_id='cargo-app'",
         [],
@@ -292,19 +327,23 @@ fn cargo_validation_receipts_are_single_use_and_manifest_bound() {
         [],
     )
     .unwrap();
-    assert!(conn.execute(
-        "UPDATE repair_cargo_rollbacks SET authorized=0 WHERE application_id='cargo-app'",
-        [],
-    ).is_err());
+    assert!(conn
+        .execute(
+            "UPDATE repair_cargo_rollbacks SET authorized=0 WHERE application_id='cargo-app'",
+            [],
+        )
+        .is_err());
     conn.execute(
         "UPDATE repair_cargo_validations SET status='passed' WHERE application_id='cargo-app'",
         [],
     )
     .unwrap();
-    assert!(conn.execute(
-        "UPDATE repair_cargo_validations SET status='running' WHERE application_id='cargo-app'",
-        [],
-    ).is_err());
+    assert!(conn
+        .execute(
+            "UPDATE repair_cargo_validations SET status='running' WHERE application_id='cargo-app'",
+            [],
+        )
+        .is_err());
     assert!(conn.execute(
         "UPDATE repair_cargo_validations SET result_json='changed' WHERE application_id='cargo-app'",
         [],
@@ -325,10 +364,12 @@ fn cargo_validation_receipts_are_single_use_and_manifest_bound() {
         [],
     )
     .unwrap();
-    assert!(conn.execute(
-        "UPDATE repair_cargo_rollbacks SET status='pending' WHERE application_id='cargo-app'",
-        [],
-    ).is_err());
+    assert!(conn
+        .execute(
+            "UPDATE repair_cargo_rollbacks SET status='pending' WHERE application_id='cargo-app'",
+            [],
+        )
+        .is_err());
 }
 
 #[test]
@@ -336,7 +377,12 @@ fn interrupted_cargo_validation_is_never_certified_or_replayed() {
     let db = Database::open_in_memory().expect("db");
     let (project_id, _) = seed_project(&db);
     let plan = VerifiedRepairService::new(&db)
-        .create_plan(&project_id, None, "Cargo repair", "Interrupted build fixture")
+        .create_plan(
+            &project_id,
+            None,
+            "Cargo repair",
+            "Interrupted build fixture",
+        )
         .expect("plan");
     let conn = db.connection();
     conn.execute(
@@ -363,13 +409,15 @@ fn interrupted_cargo_validation_is_never_certified_or_replayed() {
             .repair_qa_validations,
         1
     );
-    let (stage, rollback): (String, String) = conn.query_row(
-        "SELECT c.status,r.status FROM repair_cargo_validations c
+    let (stage, rollback): (String, String) = conn
+        .query_row(
+            "SELECT c.status,r.status FROM repair_cargo_validations c
          JOIN repair_cargo_rollbacks r ON r.application_id=c.application_id AND r.action=c.action
          WHERE c.application_id='cargo-crash'",
-        [],
-        |row| Ok((row.get(0)?, row.get(1)?)),
-    ).unwrap();
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
     assert_eq!(stage, "inconclusive");
     assert_eq!(rollback, "pending");
     conn.execute(
@@ -391,7 +439,6 @@ fn interrupted_cargo_validation_is_never_certified_or_replayed() {
     );
 }
 
-
 #[test]
 fn repository_context_ranks_active_project_symbols_and_hash_bound_edges() {
     use codetwin_core::repair_context::discover_repair_context;
@@ -402,7 +449,8 @@ fn repository_context_ranks_active_project_symbols_and_hash_bound_edges() {
         "INSERT INTO projects(id,root_path,display_name,path_identity)
          VALUES('outside','/tmp/outside-context','outside','/tmp/outside-context')",
         [],
-    ).unwrap();
+    )
+    .unwrap();
     for (id, project, path, active) in [
         ("helper", project_id.as_str(), "src/helper.py", 1),
         ("stale", project_id.as_str(), "src/stale.py", 1),
@@ -424,7 +472,8 @@ fn repository_context_ranks_active_project_symbols_and_hash_bound_edges() {
         "INSERT INTO analysis_runs(id,project_id,status,analyzer_version,run_kind)
          VALUES('context-run',?1,'completed','test','index')",
         [&project_id],
-    ).unwrap();
+    )
+    .unwrap();
     for (id, target, target_hash) in [
         ("fresh-edge", "helper", hash(b"old")),
         ("stale-edge", "stale", hash(b"new")),
@@ -438,25 +487,44 @@ fn repository_context_ranks_active_project_symbols_and_hash_bound_edges() {
             rusqlite::params![id, project_id, file_id, target, hash(b"old"), target_hash],
         ).unwrap();
     }
-    let candidates = discover_repair_context(&db, &project_id, "repair_target", None, &[file_id.clone()]).unwrap();
+    let candidates =
+        discover_repair_context(&db, &project_id, "repair_target", None, &[file_id.clone()])
+            .unwrap();
     assert!(candidates.iter().any(|c| c.file_id == file_id));
-    assert!(candidates.iter().any(|c| c.file_id == "helper" && c.reasons.iter().any(|r| r.contains("symbol reference"))));
-    assert!(!candidates.iter().any(|c| ["stale", "inactive", "outside-file"].contains(&c.file_id.as_str())));
-    assert!(discover_repair_context(&db, &project_id, "repair_target", None, &["outside-file".into()]).is_err());
+    assert!(
+        candidates
+            .iter()
+            .any(|c| c.file_id == "helper"
+                && c.reasons.iter().any(|r| r.contains("symbol reference")))
+    );
+    assert!(!candidates
+        .iter()
+        .any(|c| ["stale", "inactive", "outside-file"].contains(&c.file_id.as_str())));
+    assert!(discover_repair_context(
+        &db,
+        &project_id,
+        "repair_target",
+        None,
+        &["outside-file".into()]
+    )
+    .is_err());
 }
-
 
 #[test]
 fn sequence_journal_never_certifies_partial_or_interrupted_execution() {
     use codetwin_core::repair_sequence_journal::RepairSequenceJournal;
     let db = Database::open_in_memory().expect("db");
     let (project_id, _) = seed_project(&db);
-    let plan = VerifiedRepairService::new(&db).create_plan(&project_id, None, "Repair", "Sequence fixture").unwrap();
+    let plan = VerifiedRepairService::new(&db)
+        .create_plan(&project_id, None, "Repair", "Sequence fixture")
+        .unwrap();
     let conn = db.connection();
     conn.execute(
         "INSERT INTO repair_application_runs(id,repair_id,project_id,status,backup_dir_name)
-         VALUES('seq-app',?1,?2,'applied','backup')", rusqlite::params![plan.id, project_id],
-    ).unwrap();
+         VALUES('seq-app',?1,?2,'applied','backup')",
+        rusqlite::params![plan.id, project_id],
+    )
+    .unwrap();
     conn.execute(
         "INSERT INTO qa_execution_plans(id,project_id,runner_kind,status,request_json,toolchain_json,
          policy_json,capabilities_json,command_json,provenance_json)
@@ -464,19 +532,30 @@ fn sequence_journal_never_certifies_partial_or_interrupted_execution() {
     ).unwrap();
     let journal = RepairSequenceJournal(&db);
     let digest = "a".repeat(64);
-    let id = journal.start("seq-app", "seq-qa", &digest, "{}", true, 3).unwrap();
-    assert!(journal.start("seq-app", "seq-qa", &digest, "{}", false, 1).is_err());
+    let id = journal
+        .start("seq-app", "seq-qa", &digest, "{}", true, 3)
+        .unwrap();
+    assert!(journal
+        .start("seq-app", "seq-qa", &digest, "{}", false, 1)
+        .is_err());
     assert!(journal.finish(id, "passed", "test", "premature").is_err());
     assert!(journal.progress(id, 2, "lint").is_err());
     journal.progress(id, 1, "build").unwrap();
-    assert!(conn.execute("UPDATE repair_sequence_journal SET rollback_authorized=0 WHERE id=?1", [id]).is_err());
+    assert!(conn
+        .execute(
+            "UPDATE repair_sequence_journal SET rollback_authorized=0 WHERE id=?1",
+            [id]
+        )
+        .is_err());
     codetwin_core::startup_recovery::recover_all(&db, 1).unwrap();
     let rows = journal.list("seq-app").unwrap();
     assert_eq!(rows[0].status, "interrupted");
     assert_eq!(rows[0].completed_steps, 1);
     assert!(journal.progress(id, 2, "lint").is_err());
     assert!(journal.finish(id, "passed", "test", "replay").is_err());
-    let next = journal.start("seq-app", "seq-qa", &digest, "{}", false, 1).unwrap();
+    let next = journal
+        .start("seq-app", "seq-qa", &digest, "{}", false, 1)
+        .unwrap();
     journal.progress(next, 1, "test").unwrap();
     journal.finish(next, "passed", "test", "fixture").unwrap();
     assert_eq!(journal.list("seq-app").unwrap()[0].status, "passed");

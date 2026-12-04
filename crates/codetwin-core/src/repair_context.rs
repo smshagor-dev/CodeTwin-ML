@@ -25,10 +25,13 @@ pub struct RepairContextCandidate {
 }
 
 fn terms(objective: &str) -> Vec<String> {
-    let stop = ["the", "and", "for", "with", "fix", "error", "this", "from",
-        "that", "into", "when", "code", "file", "failed", "test", "build"];
+    let stop = [
+        "the", "and", "for", "with", "fix", "error", "this", "from", "that", "into", "when",
+        "code", "file", "failed", "test", "build",
+    ];
     let mut seen = BTreeSet::new();
-    objective.split(|c: char| !c.is_alphanumeric() && c != '_')
+    objective
+        .split(|c: char| !c.is_alphanumeric() && c != '_')
         .filter(|s| s.len() >= 3 && s.len() <= 80)
         .map(str::to_lowercase)
         .filter(|s| !stop.contains(&s.as_str()) && seen.insert(s.clone()))
@@ -36,53 +39,121 @@ fn terms(objective: &str) -> Vec<String> {
         .collect()
 }
 
-fn add(scores: &mut BTreeMap<String, (u32, BTreeSet<String>)>, id: String, weight: u32, reason: &str) {
-    if scores.len() >= MAX_CANDIDATES && !scores.contains_key(&id) { return; }
+fn add(
+    scores: &mut BTreeMap<String, (u32, BTreeSet<String>)>,
+    id: String,
+    weight: u32,
+    reason: &str,
+) {
+    if scores.len() >= MAX_CANDIDATES && !scores.contains_key(&id) {
+        return;
+    }
     let entry = scores.entry(id).or_default();
-    if entry.1.insert(reason.to_string()) { entry.0 = entry.0.saturating_add(weight); }
+    if entry.1.insert(reason.to_string()) {
+        entry.0 = entry.0.saturating_add(weight);
+    }
 }
 
 pub fn discover_repair_context(
-    db: &Database, project_id: &str, objective: &str, finding_id: Option<&str>, seeds: &[String],
+    db: &Database,
+    project_id: &str,
+    objective: &str,
+    finding_id: Option<&str>,
+    seeds: &[String],
 ) -> Result<Vec<RepairContextCandidate>, String> {
-    if objective.len() > 2_000 || seeds.len() > MAX_ANCHORS || (objective.trim().is_empty() && finding_id.is_none() && seeds.is_empty()) {
+    if objective.len() > 2_000
+        || seeds.len() > MAX_ANCHORS
+        || (objective.trim().is_empty() && finding_id.is_none() && seeds.is_empty())
+    {
         return Err("Supply a bounded repair objective, finding or selected file.".into());
     }
     let conn = db.connection();
-    let exists: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM projects WHERE id=?1)", [project_id], |r| r.get(0)).map_err(|e| e.to_string())?;
-    if !exists { return Err("Unknown project.".into()); }
+    let exists: bool = conn
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM projects WHERE id=?1)",
+            [project_id],
+            |r| r.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+    if !exists {
+        return Err("Unknown project.".into());
+    }
     let mut scores = BTreeMap::new();
     for seed in seeds {
-        let active: bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM files WHERE id=?1 AND project_id=?2 AND is_active=1)", params![seed, project_id], |r| r.get(0)).map_err(|e| e.to_string())?;
-        if !active { return Err("Seed is not an active file in the selected project.".into()); }
+        let active: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM files WHERE id=?1 AND project_id=?2 AND is_active=1)",
+                params![seed, project_id],
+                |r| r.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        if !active {
+            return Err("Seed is not an active file in the selected project.".into());
+        }
         add(&mut scores, seed.clone(), 100, "User-selected anchor");
     }
     if let Some(finding_id) = finding_id {
-        let file: Option<String> = conn.query_row(
-            "SELECT file_id FROM findings WHERE id=?1 AND project_id=?2",
-            params![finding_id, project_id], |r| r.get(0),
-        ).optional().map_err(|e| e.to_string())?.ok_or("Finding is outside this project.")?;
-        if let Some(id) = file { add(&mut scores, id, 120, "Finding source file"); }
+        let file: Option<String> = conn
+            .query_row(
+                "SELECT file_id FROM findings WHERE id=?1 AND project_id=?2",
+                params![finding_id, project_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?
+            .ok_or("Finding is outside this project.")?;
+        if let Some(id) = file {
+            add(&mut scores, id, 120, "Finding source file");
+        }
     }
     for term in terms(objective) {
-        let mut stmt = conn.prepare(
-            "SELECT id FROM files WHERE project_id=?1 AND is_active=1
+        let mut stmt = conn
+            .prepare(
+                "SELECT id FROM files WHERE project_id=?1 AND is_active=1
              AND instr(lower(relative_path),?2)>0 ORDER BY relative_path LIMIT ?3",
-        ).map_err(|e| e.to_string())?;
-        let rows = stmt.query_map(params![project_id, term, MAX_MATCHES], |r| r.get::<_, String>(0)).map_err(|e| e.to_string())?;
-        for row in rows { add(&mut scores, row.map_err(|e| e.to_string())?, 18, &format!("Path matches {term}")); }
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(params![project_id, term, MAX_MATCHES], |r| {
+                r.get::<_, String>(0)
+            })
+            .map_err(|e| e.to_string())?;
+        for row in rows {
+            add(
+                &mut scores,
+                row.map_err(|e| e.to_string())?,
+                18,
+                &format!("Path matches {term}"),
+            );
+        }
 
-        let mut stmt = conn.prepare(
-            "SELECT DISTINCT f.id FROM symbols s JOIN files f ON f.id=s.file_id
+        let mut stmt = conn
+            .prepare(
+                "SELECT DISTINCT f.id FROM symbols s JOIN files f ON f.id=s.file_id
              WHERE f.project_id=?1 AND f.is_active=1 AND s.is_active=1
              AND (lower(s.name)=?2 OR lower(s.qualified_name)=?2)
              ORDER BY f.id LIMIT ?3",
-        ).map_err(|e| e.to_string())?;
-        let rows = stmt.query_map(params![project_id, term, MAX_MATCHES], |r| r.get::<_, String>(0)).map_err(|e| e.to_string())?;
-        for row in rows { add(&mut scores, row.map_err(|e| e.to_string())?, 35, &format!("Indexed symbol matches {term}")); }
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(params![project_id, term, MAX_MATCHES], |r| {
+                r.get::<_, String>(0)
+            })
+            .map_err(|e| e.to_string())?;
+        for row in rows {
+            add(
+                &mut scores,
+                row.map_err(|e| e.to_string())?,
+                35,
+                &format!("Indexed symbol matches {term}"),
+            );
+        }
     }
-    let mut anchors: Vec<_> = scores.iter().map(|(id, (score,_))| (id.clone(), *score)).collect();
-    anchors.sort_by(|a,b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    let mut anchors: Vec<_> = scores
+        .iter()
+        .map(|(id, (score, _))| (id.clone(), *score))
+        .collect();
+    anchors.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     anchors.truncate(MAX_ANCHORS);
     // One hop in either direction. Hash-bound semantic edges are admitted
     // only when both endpoint hashes equal the current indexed files.
@@ -138,21 +209,34 @@ pub fn discover_repair_context(
         }
     }
     let mut ranked: Vec<_> = scores.into_iter().collect();
-    ranked.sort_by(|a,b| b.1.0.cmp(&a.1.0).then_with(|| a.0.cmp(&b.0)));
+    ranked.sort_by(|a, b| b.1 .0.cmp(&a.1 .0).then_with(|| a.0.cmp(&b.0)));
     let mut result = Vec::new();
-    for (file_id, (score,reasons)) in ranked {
-        let candidate = conn.query_row(
-            "SELECT relative_path,language,content_hash,byte_size FROM files
+    for (file_id, (score, reasons)) in ranked {
+        let candidate = conn
+            .query_row(
+                "SELECT relative_path,language,content_hash,byte_size FROM files
              WHERE id=?1 AND project_id=?2 AND is_active=1 AND byte_size BETWEEN 1 AND 1048576",
-            params![file_id, project_id],
-            |r| Ok(RepairContextCandidate {
-                file_id: file_id.clone(), relative_path: r.get(0)?, language: r.get(1)?,
-                content_hash: r.get(2)?, byte_size: r.get(3)?, score,
-                reasons: reasons.iter().cloned().collect(),
-            }),
-        ).optional().map_err(|e| e.to_string())?;
-        if let Some(candidate) = candidate { result.push(candidate); }
-        if result.len() >= MAX_RESULTS { break; }
+                params![file_id, project_id],
+                |r| {
+                    Ok(RepairContextCandidate {
+                        file_id: file_id.clone(),
+                        relative_path: r.get(0)?,
+                        language: r.get(1)?,
+                        content_hash: r.get(2)?,
+                        byte_size: r.get(3)?,
+                        score,
+                        reasons: reasons.iter().cloned().collect(),
+                    })
+                },
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        if let Some(candidate) = candidate {
+            result.push(candidate);
+        }
+        if result.len() >= MAX_RESULTS {
+            break;
+        }
     }
     Ok(result)
 }
