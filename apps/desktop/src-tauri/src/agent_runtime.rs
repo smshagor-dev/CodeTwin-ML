@@ -238,7 +238,7 @@ pub fn ensure_agent_runtime(app: tauri::AppHandle) -> Result<String, String> {
     #[cfg(not(windows))]
     {
         let _ = app;
-        Err("the bundled agent runtime is Windows-only; configure a local server endpoint instead".into())
+        Err("bundled runtime is Windows-only; configure a local endpoint instead".into())
     }
 }
 
@@ -388,7 +388,7 @@ fn connect_blocking(file: String, app: tauri::AppHandle) -> Result<AgentStatus, 
 
 #[cfg(not(windows))]
 fn launch_bundled_agent(_gguf: PathBuf, _app: tauri::AppHandle) -> Result<AgentStatus, String> {
-    Err("the bundled agent runtime is Windows-only; configure a local server endpoint instead".into())
+    Err("bundled runtime is Windows-only; configure a local endpoint instead".into())
 }
 
 #[cfg(windows)]
