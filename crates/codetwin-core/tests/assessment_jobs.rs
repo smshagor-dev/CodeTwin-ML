@@ -94,7 +94,11 @@ fn revisions_and_immutable_binding_prevent_old_plan_execution() {
 }
 #[test]
 fn rejects_unsupported_tools_duplicates_budget_overflow_and_scope_path_changes() {
-    let (_root, db, project) = fixture();
+    let (root, db, project) = fixture();
+    fs::write(root.path().join("second.ts"), "export const second = 2;").unwrap();
+    ProjectIndexService::new(&db)
+        .index_project(root.path())
+        .unwrap();
     let jobs = AssessmentJobs::new(&db);
     for tools in [
         vec![],
@@ -106,11 +110,21 @@ fn rejects_unsupported_tools_duplicates_budget_overflow_and_scope_path_changes()
         assert!(jobs.create_plan(req).is_err());
     }
     let mut req = request(&project);
-    req.max_files = 2001;
-    assert!(jobs.create_plan(req).is_err());
+    req.max_files = 1;
+    assert!(jobs
+        .create_plan(req)
+        .unwrap_err()
+        .contains("indexed file count exceeds"));
     let mut req = request(&project);
+    req.max_files = 2001;
+    assert_eq!(jobs.create_plan(req).unwrap().file_count, 2);
+    let mut req = request(&project);
+    req.max_files = 0;
     req.budget_seconds = 0;
-    assert!(jobs.create_plan(req).is_err());
+    let unlimited = jobs.create_plan(req).unwrap();
+    assert_eq!(unlimited.file_count, 2);
+    assert_eq!(unlimited.max_files, 0);
+    assert_eq!(unlimited.budget_seconds, 0);
     let plan = jobs.create_plan(request(&project)).unwrap();
     db.connection()
         .execute(

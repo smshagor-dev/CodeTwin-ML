@@ -73,6 +73,7 @@ const origin = 'http://127.0.0.1:4174';
       } };
     });
     await page.goto(origin + '/#/projects');
+    await page.getByRole('button', { name: 'Validation project', exact: false }).click();
     const panel = page.getByRole('region', { name: 'Git change review' });
     await panel.getByRole('button', { name: 'Load Git changes', exact: true }).click();
     await panel.getByText('feature/review', { exact: true }).waitFor();

@@ -262,10 +262,19 @@ impl Lab {
         // processing needs separate processes on every OS.
         let mut servers = Vec::new();
         let mut backends = Vec::new();
-        for _ in 0..workers.max(1) {
+        for worker in 0..workers.max(1) {
             let port = free_port();
+            // The Windows CLI OPcache uses shared memory across processes.
+            // Isolate concurrent workers from that optional optimization.
+            let flags = if cfg!(windows) && workers > 1 {
+                &[][..]
+            } else {
+                opcache_flags()
+            };
+            let log = std::fs::File::create(root.join(format!("php-worker-{worker}.log")))
+                .expect("create isolated PHP worker log");
             let mut server = Command::new(php())
-                .args(opcache_flags())
+                .args(flags)
                 .args([
                     "-S",
                     &format!("127.0.0.1:{port}"),
@@ -277,7 +286,7 @@ impl Lab {
                 .envs(env.iter().cloned())
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
-                .stderr(Stdio::null())
+                .stderr(Stdio::from(log))
                 .spawn()
                 .expect("php -S could not start");
             wait_ready(port, "/up", &mut server, "Laravel lab worker");
@@ -359,9 +368,23 @@ impl Lab {
 impl Drop for Lab {
     fn drop(&mut self) {
         self.balancer.stop();
-        for server in &mut self.servers {
+        for (worker, server) in self.servers.iter_mut().enumerate() {
+            if let Ok(Some(status)) = server.try_wait() {
+                eprintln!("Laravel lab worker {worker} exited early: {status}");
+            }
             let _ = server.kill();
             let _ = server.wait();
+            if std::thread::panicking() {
+                if let Ok(log) =
+                    std::fs::read_to_string(self.root.join(format!("php-worker-{worker}.log")))
+                {
+                    let tail: Vec<_> = log.lines().rev().take(30).collect();
+                    eprintln!(
+                        "Laravel lab worker {worker} stderr:\n{}",
+                        tail.into_iter().rev().collect::<Vec<_>>().join("\n")
+                    );
+                }
+            }
         }
         // Remove the link itself first so cleanup can never reach the shared vendor tree.
         let link = self.root.join("vendor");
