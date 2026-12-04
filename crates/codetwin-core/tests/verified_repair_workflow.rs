@@ -487,9 +487,14 @@ fn repository_context_ranks_active_project_symbols_and_hash_bound_edges() {
             rusqlite::params![id, project_id, file_id, target, hash(b"old"), target_hash],
         ).unwrap();
     }
-    let candidates =
-        discover_repair_context(&db, &project_id, "repair_target", None, &[file_id.clone()])
-            .unwrap();
+    let candidates = discover_repair_context(
+        &db,
+        &project_id,
+        "repair_target",
+        None,
+        std::slice::from_ref(&file_id),
+    )
+    .unwrap();
     assert!(candidates.iter().any(|c| c.file_id == file_id));
     assert!(
         candidates

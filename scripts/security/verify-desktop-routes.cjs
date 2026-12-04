@@ -7,7 +7,7 @@ const root = path.resolve(__dirname, '../..');
 const origin = 'http://127.0.0.1:4173';
 const socFixture = require(path.join(root, 'apps/desktop/src/workspace/security/__fixtures__/soc-dashboard.json'));
 const primaryRoutes = ['dashboard', 'projects', 'websites', 'agents', 'code-analysis', 'security', 'tools', 'testing', 'deployments', 'integrations', 'settings', 'documentation', 'support'];
-const securityModes = ['Developer Security Test', 'Expert Web Testing', 'Network Assessment', 'Secrets & Dependencies', 'Dataset Benchmarks', 'Endpoint Security Operations'];
+const securityModes = ['Developer Security Test', 'Expert Web Testing', 'Network Assessment', 'Static Source Analysis', 'Secrets & Dependencies', 'Dataset Benchmarks', 'Endpoint Security Operations'];
 const routes = ['engineering', 'web-security', 'database', 'runtime', 'qa', 'ml', 'repair', 'repair-apply'];
 (async () => {
   const server = spawn(process.execPath, [path.join(root, 'node_modules/vite/bin/vite.js'), 'preview', '--host', '127.0.0.1', '--port', '4173', '--strictPort'], { cwd: path.join(root, 'apps/desktop'), stdio: 'pipe' });
@@ -133,7 +133,7 @@ const routes = ['engineering', 'web-security', 'database', 'runtime', 'qa', 'ml'
         await page.keyboard.press('Escape');
       }
     }
-    console.log('PASS all 21 routes, six security modes, editable integration accordion and disclosures at desktop/mobile in light/dark');
+    console.log('PASS all 21 routes, seven security modes, editable integration accordion and disclosures at desktop/mobile in light/dark');
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto(`${origin}/#/web-security`);
     await page.locator('.ws-advanced-shell h1').waitFor();
