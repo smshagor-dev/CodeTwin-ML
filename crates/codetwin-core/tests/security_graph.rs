@@ -26,17 +26,33 @@ fn graph_reflects_taint_and_authz_from_a_real_scan_with_history() {
 
     // Taint flow is an edge carrying its CWE and evidence rung.
     let taint: Vec<_> = g.edges.iter().filter(|e| e.category == "taint").collect();
-    assert!(!taint.is_empty(), "the request->os.system taint flow is an edge: {:?}", g.edges);
     assert!(
-        taint.iter().any(|e| e.cwe.as_deref() == Some("CWE-78") && e.evidence_rung == Some(4)),
+        !taint.is_empty(),
+        "the request->os.system taint flow is an edge: {:?}",
+        g.edges
+    );
+    assert!(
+        taint
+            .iter()
+            .any(|e| e.cwe.as_deref() == Some("CWE-78") && e.evidence_rung == Some(4)),
         "the command-injection flow is CWE-78 at rung 4: {taint:?}"
     );
 
     // Authorization finding is anchored on the handler file node.
-    let node = g.nodes.iter().find(|n| n.id == "file:app.py").expect("app.py node");
-    assert!(node.finding_count >= 1, "authz finding anchored at app.py: {node:?}");
+    let node = g
+        .nodes
+        .iter()
+        .find(|n| n.id == "file:app.py")
+        .expect("app.py node");
     assert!(
-        node.findings.iter().any(|f| f.class == "missing_authorization" && f.sensitive_operation.as_deref() == Some("refund")),
+        node.finding_count >= 1,
+        "authz finding anchored at app.py: {node:?}"
+    );
+    assert!(
+        node.findings
+            .iter()
+            .any(|f| f.class == "missing_authorization"
+                && f.sensitive_operation.as_deref() == Some("refund")),
         "the unguarded refund is a missing_authorization finding: {:?}",
         node.findings
     );
@@ -54,7 +70,9 @@ fn graph_reflects_taint_and_authz_from_a_real_scan_with_history() {
     let gb = build_graph(db.connection(), &b.project_id, &GraphQuery::default()).unwrap();
     assert_eq!(gb.run_id, b.run_id);
     assert!(
-        gb.edges.iter().all(|e| e.cwe.as_deref() != Some("CWE-78") || e.sanitized),
+        gb.edges
+            .iter()
+            .all(|e| e.cwe.as_deref() != Some("CWE-78") || e.sanitized),
         "run B has no live CWE-78 taint edge after sanitizing: {:?}",
         gb.edges
     );
@@ -63,7 +81,10 @@ fn graph_reflects_taint_and_authz_from_a_real_scan_with_history() {
     let ga = build_graph(
         db.connection(),
         &a.project_id,
-        &GraphQuery { run_id: Some(a.run_id.clone()), ..Default::default() },
+        &GraphQuery {
+            run_id: Some(a.run_id.clone()),
+            ..Default::default()
+        },
     )
     .unwrap();
     assert!(
@@ -82,11 +103,19 @@ fn category_filter_through_the_real_graph_api() {
     let dir = tempfile::tempdir().unwrap();
     fs::write(dir.path().join("app.py"), vulnerable_source()).unwrap();
     let db = Database::open_in_memory().unwrap();
-    let run = ProjectIndexService::new(&db).index_project(dir.path()).unwrap();
+    let run = ProjectIndexService::new(&db)
+        .index_project(dir.path())
+        .unwrap();
 
     // Only authz requested → no taint edges, but the authz finding is present.
-    let q = GraphQuery { categories: Some(vec!["authz".to_string()]), ..Default::default() };
+    let q = GraphQuery {
+        categories: Some(vec!["authz".to_string()]),
+        ..Default::default()
+    };
     let g = build_graph(db.connection(), &run.project_id, &q).unwrap();
-    assert!(g.edges.iter().all(|e| e.category != "taint"), "taint excluded by filter");
+    assert!(
+        g.edges.iter().all(|e| e.category != "taint"),
+        "taint excluded by filter"
+    );
     assert!(g.summary.authz_findings >= 1, "authz still included");
 }

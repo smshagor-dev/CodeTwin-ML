@@ -217,19 +217,38 @@ fn security_flow_labeled_benchmark_measures_real_precision_and_recall() {
     .expect("write results.json");
     fs::write(
         out_dir.join("REPORT.md"),
-        render_report(&metrics, unsupported_total, unsupported_flagged, &case_results),
+        render_report(
+            &metrics,
+            unsupported_total,
+            unsupported_flagged,
+            &case_results,
+        ),
     )
     .expect("write REPORT.md");
 
     // --- Honest, measured assertions (no fabricated numbers) ---
     // Every supported case was evaluated into the confusion matrix.
     let supported = manifest.cases.iter().filter(|c| c.supported).count() as u64;
-    assert_eq!(confusion.total(), supported, "every supported case is scored exactly once");
-    assert!(unsupported_total >= 1, "the unsupported bucket is exercised");
+    assert_eq!(
+        confusion.total(),
+        supported,
+        "every supported case is scored exactly once"
+    );
+    assert!(
+        unsupported_total >= 1,
+        "the unsupported bucket is exercised"
+    );
 
     // Secure controls must not be flagged: precision is perfect (no false positives).
-    assert_eq!(confusion.false_positive, 0, "no secure control is falsely flagged");
-    assert_eq!(scores.precision, Some(1.0), "precision = 1.0 on this corpus");
+    assert_eq!(
+        confusion.false_positive, 0,
+        "no secure control is falsely flagged"
+    );
+    assert_eq!(
+        scores.precision,
+        Some(1.0),
+        "precision = 1.0 on this corpus"
+    );
     // Strong recall across the five supported CWEs.
     let recall = scores.recall.expect("recall");
     assert!(recall >= 0.9, "recall >= 0.9 (measured {recall})");
@@ -241,7 +260,10 @@ fn security_flow_labeled_benchmark_measures_real_precision_and_recall() {
     for cwe in ["CWE-78", "CWE-89", "CWE-22", "CWE-94", "CWE-502"] {
         if let Some(stats) = metrics.by_cwe.get(cwe) {
             assert!(stats.vulnerable_samples >= 1);
-            assert!(stats.recall_same_cwe.is_some(), "{cwe} reports same-CWE recall");
+            assert!(
+                stats.recall_same_cwe.is_some(),
+                "{cwe} reports same-CWE recall"
+            );
         }
     }
 }
@@ -287,7 +309,10 @@ fn benchmark_rescan_lifecycle_and_immutable_history() {
             |r| r.get(0),
         )
         .unwrap();
-    assert_eq!(findings_after_b, 1, "an unchanged rescan does not duplicate the finding");
+    assert_eq!(
+        findings_after_b, 1,
+        "an unchanged rescan does not duplicate the finding"
+    );
 
     // Fix the vulnerability and rescan C: the flow-level evidence reflects the fix.
     fs::write(
@@ -301,7 +326,10 @@ fn benchmark_rescan_lifecycle_and_immutable_history() {
         .into_iter()
         .filter(|f| f.confidence_rung == 4 && !f.sanitized)
         .count();
-    assert_eq!(c_unsan, 0, "after the fix there is no unsanitized flow in run C");
+    assert_eq!(
+        c_unsan, 0,
+        "after the fix there is no unsanitized flow in run C"
+    );
 
     // Immutable history: run A's flow evidence is unchanged by the later scans.
     let a_again = security_flow::list_flows(db.connection(), &a.project_id, &a.run_id)
@@ -328,31 +356,49 @@ fn render_report(
     out.push_str("## Overall (supported cases only)\n\n");
     out.push_str(&format!(
         "- TP={} FP={} TN={} FN={} (n={})\n",
-        c.true_positive, c.false_positive, c.true_negative, c.false_negative, c.total()
+        c.true_positive,
+        c.false_positive,
+        c.true_negative,
+        c.false_negative,
+        c.total()
     ));
     out.push_str(&format!(
         "- precision={} recall={} F1={} accuracy={} specificity={}\n",
-        fmt(s.precision), fmt(s.recall), fmt(s.f1), fmt(s.accuracy), fmt(s.specificity)
+        fmt(s.precision),
+        fmt(s.recall),
+        fmt(s.f1),
+        fmt(s.accuracy),
+        fmt(s.specificity)
     ));
     out.push_str(&format!(
         "- base_rate={} always-flag F1 baseline={}\n\n",
-        fmt(s.base_rate), fmt(s.always_flag_f1)
+        fmt(s.base_rate),
+        fmt(s.always_flag_f1)
     ));
     out.push_str("## By language\n\n| language | TP | FP | TN | FN | precision | recall | F1 |\n|---|---|---|---|---|---|---|---|\n");
     for (lang, st) in &metrics.by_language {
         out.push_str(&format!(
             "| {} | {} | {} | {} | {} | {} | {} | {} |\n",
-            lang, st.confusion.true_positive, st.confusion.false_positive,
-            st.confusion.true_negative, st.confusion.false_negative,
-            fmt(st.scores.precision), fmt(st.scores.recall), fmt(st.scores.f1)
+            lang,
+            st.confusion.true_positive,
+            st.confusion.false_positive,
+            st.confusion.true_negative,
+            st.confusion.false_negative,
+            fmt(st.scores.precision),
+            fmt(st.scores.recall),
+            fmt(st.scores.f1)
         ));
     }
     out.push_str("\n## By CWE (vulnerable cases)\n\n| CWE | samples | flagged (any) | same-CWE | recall_any | recall_same_cwe |\n|---|---|---|---|---|---|\n");
     for (cwe, st) in &metrics.by_cwe {
         out.push_str(&format!(
             "| {} | {} | {} | {} | {} | {} |\n",
-            cwe, st.vulnerable_samples, st.flagged, st.matched_cwe,
-            fmt(st.recall_any), fmt(st.recall_same_cwe)
+            cwe,
+            st.vulnerable_samples,
+            st.flagged,
+            st.matched_cwe,
+            fmt(st.recall_any),
+            fmt(st.recall_same_cwe)
         ));
     }
     out.push_str(&format!(
@@ -362,9 +408,12 @@ fn render_report(
     for r in cases {
         out.push_str(&format!(
             "| {} | {} | {} | {} | {} | {} |\n",
-            r.id, r.language, r.label,
+            r.id,
+            r.language,
+            r.label,
             r.expected_cwe.as_deref().unwrap_or("-"),
-            r.outcome, r.observed_cwes.join(", ")
+            r.outcome,
+            r.observed_cwes.join(", ")
         ));
     }
     out
