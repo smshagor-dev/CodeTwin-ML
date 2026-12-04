@@ -118,6 +118,7 @@ pub fn init(app: tauri::AppHandle, database: &Database) {
 /// Windows process priority class (as a `CreateProcess` creation flag) for the
 /// inference server, chosen so lower modes yield the CPU to the UI and the rest
 /// of the system. On non-Windows this is 0 (no flag).
+#[cfg(any(windows, test))]
 pub fn inference_priority_class(mode: PerformanceMode) -> u32 {
     #[cfg(windows)]
     {
@@ -164,6 +165,7 @@ pub fn apply_worker_thread_priority(mode: PerformanceMode) {
 /// This is the real CPU cap: confining a compute-bound process to N of C cores
 /// limits it to ~N/C of total capacity regardless of its thread count or OS
 /// priority. Maximum allows every core (no restriction).
+#[cfg(any(windows, test))]
 pub fn inference_affinity_cores(mode: PerformanceMode, logical_cores: u32) -> u32 {
     let budget = cpu_scheduler::CpuBudget::for_mode(mode, logical_cores);
     match mode {

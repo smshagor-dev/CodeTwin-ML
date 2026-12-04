@@ -13,9 +13,12 @@
 //! it with no further wiring.
 
 use std::path::PathBuf;
+#[cfg(windows)]
 use std::process::Command;
 use std::sync::atomic::AtomicBool;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(windows)]
+use std::time::Instant;
 
 use model_gateway::{ChatMessage, ChatRequest};
 use serde::Serialize;
@@ -26,6 +29,7 @@ use crate::AppState;
 
 /// Pinned llama.cpp Windows CPU build, verified locally to load the OpenMind
 /// GGUFs and serve `/v1/chat/completions`.
+#[cfg(windows)]
 const LLAMA_ZIP_URL: &str = "https://github.com/ggml-org/llama.cpp/releases/download/b12342/llama-b12342-bin-win-cpu-x64.zip";
 /// Loopback port for the local model server.
 const AGENT_PORT: u16 = 8091;
@@ -38,6 +42,7 @@ const MAX_REVIEW_LINES: usize = 160;
 const MAX_REVIEW_CHARS: usize = 14_000;
 /// Context window (tokens) the local server is launched with. Must hold the
 /// system prompt + the capped source payload + the model's answer.
+#[cfg(windows)]
 const AGENT_CONTEXT_TOKENS: u32 = 8192;
 /// Max context-sized windows reviewed per file. A file larger than this is
 /// still reviewed window-by-window up to this many passes — never rejected for
@@ -52,6 +57,7 @@ fn runtime_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     Ok(dir)
 }
+#[cfg(windows)]
 fn server_binary(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     Ok(runtime_dir(app)?.join("llamacpp").join("llama-server.exe"))
 }
@@ -60,6 +66,7 @@ fn pid_file(app: &tauri::AppHandle) -> Result<PathBuf, String> {
 }
 /// PID of the currently running inference server, if the pid file exists and is
 /// parseable. Used by the performance scheduler to re-prioritize a live model.
+#[cfg(windows)]
 pub(crate) fn running_pid(app: &tauri::AppHandle) -> Option<u32> {
     let path = pid_file(app).ok()?;
     std::fs::read_to_string(path)
@@ -204,7 +211,13 @@ fn loaded_model() -> Option<String> {
 
 #[tauri::command]
 pub fn agent_runtime_status(app: tauri::AppHandle) -> Result<AgentStatus, String> {
+    #[cfg(windows)]
     let runtime_present = server_binary(&app)?.exists();
+    #[cfg(not(windows))]
+    let runtime_present = {
+        let _ = &app;
+        false
+    };
     let connected = healthy();
     Ok(AgentStatus {
         runtime_present,
@@ -218,6 +231,19 @@ pub fn agent_runtime_status(app: tauri::AppHandle) -> Result<AgentStatus, String
 /// pinned Windows build once if needed. Returns the binary path.
 #[tauri::command]
 pub fn ensure_agent_runtime(app: tauri::AppHandle) -> Result<String, String> {
+    #[cfg(windows)]
+    {
+        ensure_windows_agent_runtime(app)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = app;
+        Err("the bundled agent runtime is Windows-only; configure a local server endpoint instead".into())
+    }
+}
+
+#[cfg(windows)]
+fn ensure_windows_agent_runtime(app: tauri::AppHandle) -> Result<String, String> {
     let bin = server_binary(&app)?;
     if bin.exists() {
         return Ok(bin.to_string_lossy().into_owned());
@@ -242,7 +268,6 @@ pub fn ensure_agent_runtime(app: tauri::AppHandle) -> Result<String, String> {
     std::fs::write(&zip, &bytes).map_err(|e| e.to_string())?;
 
     // Extract with PowerShell's Expand-Archive (no new crate dependency).
-    #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         let script = format!(
@@ -257,11 +282,6 @@ pub fn ensure_agent_runtime(app: tauri::AppHandle) -> Result<String, String> {
         if !status.success() {
             return Err("could not extract llama.cpp runtime".into());
         }
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = out;
-        return Err("the bundled agent runtime is Windows-only".into());
     }
     let _ = std::fs::remove_file(&zip);
     if !bin.exists() {
@@ -358,10 +378,21 @@ fn connect_blocking(file: String, app: tauri::AppHandle) -> Result<AgentStatus, 
             save_local_provider(&app, &gguf)?;
             return agent_runtime_status(app);
         }
-        // A different model is loaded; stop it before launching the new one.
+        // Only the Windows bundled runtime owns and can replace its child process.
+        #[cfg(windows)]
         let _ = agent_disconnect(app.clone());
     }
 
+    launch_bundled_agent(gguf, app)
+}
+
+#[cfg(not(windows))]
+fn launch_bundled_agent(_gguf: PathBuf, _app: tauri::AppHandle) -> Result<AgentStatus, String> {
+    Err("the bundled agent runtime is Windows-only; configure a local server endpoint instead".into())
+}
+
+#[cfg(windows)]
+fn launch_bundled_agent(gguf: PathBuf, app: tauri::AppHandle) -> Result<AgentStatus, String> {
     let bin = PathBuf::from(ensure_agent_runtime(app.clone())?);
     // Inference thread count and OS process priority follow the adaptive CPU
     // scheduler's current mode. Maximum preserves the historical clamp(1, 8)
@@ -374,7 +405,6 @@ fn connect_blocking(file: String, app: tauri::AppHandle) -> Result<AgentStatus, 
     let threads = thread_count.to_string();
     let priority_class = crate::performance_commands::inference_priority_class(mode);
 
-    #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         let mut cmd = Command::new(&bin);
@@ -400,12 +430,6 @@ fn connect_blocking(file: String, app: tauri::AppHandle) -> Result<AgentStatus, 
             .spawn()
             .map_err(|e| format!("could not start model server: {e}"))?;
         std::fs::write(pid_file(&app)?, child.id().to_string()).ok();
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = bin;
-        let _ = (threads, thread_count, priority_class);
-        return Err("the bundled agent runtime is Windows-only".into());
     }
 
     // Wait for the model to load (small models seconds; large can take minutes).

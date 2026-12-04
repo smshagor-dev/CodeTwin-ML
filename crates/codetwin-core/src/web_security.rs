@@ -2370,7 +2370,7 @@ mod tests {
             .generate_report(&scan.id, "markdown")
             .expect("markdown report");
         assert!(md.contains("Partial Coverage"));
-        assert!(md.contains("1_900") == false);
+        assert!(!md.contains("1_900"));
         assert!(md.contains("1900"));
         let json: serde_json::Value = serde_json::from_str(
             &store
