@@ -118,11 +118,16 @@ pub(crate) fn local_provider(app: &tauri::AppHandle) -> Result<Option<LocalProvi
     local_provider_with_timeout(app, false)
 }
 
-pub(crate) fn local_repair_provider(app: &tauri::AppHandle) -> Result<Option<LocalProvider>, String> {
+pub(crate) fn local_repair_provider(
+    app: &tauri::AppHandle,
+) -> Result<Option<LocalProvider>, String> {
     local_provider_with_timeout(app, true)
 }
 
-fn local_provider_with_timeout(app: &tauri::AppHandle, repair: bool) -> Result<Option<LocalProvider>, String> {
+fn local_provider_with_timeout(
+    app: &tauri::AppHandle,
+    repair: bool,
+) -> Result<Option<LocalProvider>, String> {
     let Some(s) = CloudSettings::new(&db(app)?).provider(LOCAL_PROVIDER)? else {
         return Ok(None);
     };
@@ -731,7 +736,9 @@ pub fn export_assessment_report(
         "sarif" => Ok(assessment_report::render_sarif(&report)),
         "html" => Ok(assessment_report::render_html(&report)),
         "json" => serde_json::to_string_pretty(&report).map_err(|e| e.to_string()),
-        other => Err(format!("unknown report format: {other} (expected sarif, html or json)")),
+        other => Err(format!(
+            "unknown report format: {other} (expected sarif, html or json)"
+        )),
     }
 }
 

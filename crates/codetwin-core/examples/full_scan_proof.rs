@@ -36,18 +36,33 @@ fn main() {
     println!("duration (wall)   : {:.2?}", wall);
     println!("files_scanned     : {}", summary.delta.files_scanned);
     println!("files_added       : {}", summary.delta.files_added);
-    println!("files_unchanged   : {}  (0 proves the reuse cache was bypassed)", summary.delta.files_unchanged);
-    println!("skipped_files     : {}  (e.g. a single file > 64 MiB; still reported, never dropped)", summary.delta.skipped_files);
+    println!(
+        "files_unchanged   : {}  (0 proves the reuse cache was bypassed)",
+        summary.delta.files_unchanged
+    );
+    println!(
+        "skipped_files     : {}  (e.g. a single file > 64 MiB; still reported, never dropped)",
+        summary.delta.skipped_files
+    );
     println!("parse_errors      : {}", summary.delta.parse_errors);
     println!("symbols_added     : {}", summary.delta.symbols_added);
-    println!("graph nodes/edges : {} / {}", summary.graph_node_count, summary.graph_edge_count);
+    println!(
+        "graph nodes/edges : {} / {}",
+        summary.graph_node_count, summary.graph_edge_count
+    );
     println!("run_id            : {}", summary.run_id);
 
     // These assertions would have failed under the old caps or any early
     // short-circuit: a capped scan returns Err or ends `Failed`.
     let status = format!("{:?}", summary.status);
-    assert_eq!(status, "Completed", "scan must reach Completed, got {status}");
-    assert!(summary.delta.files_scanned > 0, "must scan at least one file");
+    assert_eq!(
+        status, "Completed",
+        "scan must reach Completed, got {status}"
+    );
+    assert!(
+        summary.delta.files_scanned > 0,
+        "must scan at least one file"
+    );
 
     println!(
         "\nPROOF: Completed with {} files scanned in {:.2?} — no resource-limit, no file/time cap.",

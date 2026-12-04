@@ -49,10 +49,7 @@ fn now_epoch_seconds() -> String {
 }
 
 fn consent_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
-    let dir = app
-        .path()
-        .codetwin_data_dir()
-        .map_err(|e| e.to_string())?;
+    let dir = app.path().codetwin_data_dir().map_err(|e| e.to_string())?;
     Ok(dir.join("privacy-consent.json"))
 }
 

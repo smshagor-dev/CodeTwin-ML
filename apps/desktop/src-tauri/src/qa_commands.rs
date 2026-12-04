@@ -7,6 +7,7 @@ use std::{
 
 use sha2::{Digest, Sha256};
 
+use crate::data_dir::DataDirExt;
 use codetwin_core::{
     Database, QaArtifactRecord, QaDiscoveryRunRecord, QaDiscoveryRunSummary, QaDiscoveryService,
     QaExecutionAvailability, QaExecutionPlanRecord, QaExecutionRunRecord, QaExecutionService,
@@ -14,7 +15,6 @@ use codetwin_core::{
 };
 use qa_execution::{SandboxPolicy, TestExecutionRequest, TrustedToolchain};
 use tauri::Manager;
-use crate::data_dir::DataDirExt;
 
 static QA_DISCOVERY_RUNNING: AtomicBool = AtomicBool::new(false);
 static QA_EXECUTION_RUNNING: AtomicBool = AtomicBool::new(false);
@@ -215,7 +215,6 @@ pub fn cancel_qa_execution() -> bool {
     true
 }
 
-
 #[derive(Debug, Clone, serde::Serialize)]
 pub(crate) struct RepairQaValidation {
     application_id: String,
@@ -229,22 +228,39 @@ pub(crate) struct RepairQaValidation {
     finished_at: Option<String>,
 }
 
-fn read_repair_validations(database: &Database, repair_id: &str) -> Result<Vec<RepairQaValidation>, String> {
+fn read_repair_validations(
+    database: &Database,
+    repair_id: &str,
+) -> Result<Vec<RepairQaValidation>, String> {
     let mut stmt = database.connection().prepare(
         "SELECT v.application_id,v.qa_plan_id,v.qa_run_id,v.manifest_sha256,v.outcome,v.rollback_status,v.detail,v.created_at,v.finished_at
          FROM repair_qa_validations v JOIN repair_application_runs a ON a.id=v.application_id
          WHERE a.repair_id=?1 ORDER BY v.created_at DESC LIMIT 100",
     ).map_err(|e| e.to_string())?;
-    let rows = stmt.query_map([repair_id], |row| Ok(RepairQaValidation {
-        application_id: row.get(0)?, qa_plan_id: row.get(1)?, qa_run_id: row.get(2)?,
-        manifest_sha256: row.get(3)?, outcome: row.get(4)?, rollback_status: row.get(5)?,
-        detail: row.get(6)?, created_at: row.get(7)?, finished_at: row.get(8)?,
-    })).map_err(|e| e.to_string())?;
-    rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+    let rows = stmt
+        .query_map([repair_id], |row| {
+            Ok(RepairQaValidation {
+                application_id: row.get(0)?,
+                qa_plan_id: row.get(1)?,
+                qa_run_id: row.get(2)?,
+                manifest_sha256: row.get(3)?,
+                outcome: row.get(4)?,
+                rollback_status: row.get(5)?,
+                detail: row.get(6)?,
+                created_at: row.get(7)?,
+                finished_at: row.get(8)?,
+            })
+        })
+        .map_err(|e| e.to_string())?;
+    rows.collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-pub(crate) fn list_repair_qa_validations(repair_id: String, state: tauri::State<'_, crate::AppState>) -> Result<Vec<RepairQaValidation>, String> {
+pub(crate) fn list_repair_qa_validations(
+    repair_id: String,
+    state: tauri::State<'_, crate::AppState>,
+) -> Result<Vec<RepairQaValidation>, String> {
     crate::with_database(&state, |db| read_repair_validations(db, &repair_id))
 }
 
@@ -264,13 +280,17 @@ fn capture_repair_manifest(
     targets: &[qa_execution::ExecutionInputSnapshot],
     items: &[codetwin_core::RepairApplicationItemRecord],
 ) -> Result<String, String> {
-    let workspace = qa_execution::prepare_dependency_complete_workspace(root, std::env::temp_dir(), targets)
-        .map_err(|e| e.to_string())?;
+    let workspace =
+        qa_execution::prepare_dependency_complete_workspace(root, std::env::temp_dir(), targets)
+            .map_err(|e| e.to_string())?;
     let manifest = workspace.project_manifest_sha256.clone();
-    let matches_patch = !items.is_empty() && items.iter().all(|item| workspace.files.iter().any(|file| {
-        file.relative_path.replace('\\', "/") == item.relative_path.replace('\\', "/")
-            && file.sha256 == item.proposed_content_hash
-    }));
+    let matches_patch = !items.is_empty()
+        && items.iter().all(|item| {
+            workspace.files.iter().any(|file| {
+                file.relative_path.replace('\\', "/") == item.relative_path.replace('\\', "/")
+                    && file.sha256 == item.proposed_content_hash
+            })
+        });
     qa_execution::cleanup_detached_workspace(&workspace).map_err(|e| e.to_string())?;
     if !matches_patch {
         return Err("Project mirror does not contain every exact applied repair file.".into());
@@ -287,70 +307,141 @@ fn check_repair_manifest(
     let targets = qa_execution::snapshot_execution_inputs(root, &plan.request.targets)
         .map_err(|e| e.to_string())?;
     if capture_repair_manifest(root, &targets, items)? != expected_manifest {
-        return Err("The approved QA manifest is stale. Create a fresh QA plan after application.".into());
+        return Err(
+            "The approved QA manifest is stale. Create a fresh QA plan after application.".into(),
+        );
     }
     Ok(())
 }
 
 /// Cargo projects require both build and lint on the exact manifest used by
 /// the sandbox tests. Non-Cargo projects do not acquire a Cargo requirement.
-fn required_repair_actions(root_has_cargo: bool, paths: &[String]) -> Result<Vec<CargoAction>, String> {
+fn required_repair_actions(
+    root_has_cargo: bool,
+    paths: &[String],
+) -> Result<Vec<CargoAction>, String> {
     use CargoAction::*;
-    let has = |ext: &str| paths.iter().any(|path| Path::new(path).extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case(ext)));
-    if has("jsx") { return Err("JSX validation is not supported; no complete repair verification claim is available.".into()); }
-    if has("rs") && !root_has_cargo { return Err("Rust repairs require a root Cargo manifest.".into()); }
+    let has = |ext: &str| {
+        paths.iter().any(|path| {
+            Path::new(path)
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case(ext))
+        })
+    };
+    if has("jsx") {
+        return Err(
+            "JSX validation is not supported; no complete repair verification claim is available."
+                .into(),
+        );
+    }
+    if has("rs") && !root_has_cargo {
+        return Err("Rust repairs require a root Cargo manifest.".into());
+    }
     let mut actions = Vec::new();
-    if root_has_cargo { actions.extend([Build, Lint]); }
-    if has("py") { actions.extend([PythonSyntax, PythonLint]); }
-    if has("go") { actions.extend([GoBuild, GoVet]); }
-    if ["js", "mjs", "cjs"].iter().any(|ext| has(ext)) { actions.extend([JavaScriptSyntax, JavaScriptLint]); }
-    if ["ts", "tsx", "mts", "cts"].iter().any(|ext| has(ext)) { actions.extend([TypeScriptSyntax, TypeScriptTypecheck]); }
-    if has("php") { actions.push(PhpLint); }
+    if root_has_cargo {
+        actions.extend([Build, Lint]);
+    }
+    if has("py") {
+        actions.extend([PythonSyntax, PythonLint]);
+    }
+    if has("go") {
+        actions.extend([GoBuild, GoVet]);
+    }
+    if ["js", "mjs", "cjs"].iter().any(|ext| has(ext)) {
+        actions.extend([JavaScriptSyntax, JavaScriptLint]);
+    }
+    if ["ts", "tsx", "mts", "cts"].iter().any(|ext| has(ext)) {
+        actions.extend([TypeScriptSyntax, TypeScriptTypecheck]);
+    }
+    if has("php") {
+        actions.push(PhpLint);
+    }
     Ok(actions)
 }
 
-fn required_actions_for_application(db: &Database, application_id: &str, root: &Path) -> Result<Vec<CargoAction>, String> {
+fn required_actions_for_application(
+    db: &Database,
+    application_id: &str,
+    root: &Path,
+) -> Result<Vec<CargoAction>, String> {
     let mut stmt = db.connection().prepare("SELECT relative_path FROM repair_application_items WHERE run_id=?1 ORDER BY relative_path").map_err(|e| e.to_string())?;
-    let paths = stmt.query_map([application_id], |r| r.get::<_, String>(0)).map_err(|e| e.to_string())?
-        .collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())?;
-    if paths.is_empty() { return Err("Missing application item evidence.".into()); }
-    required_repair_actions(root.join("Cargo.toml").try_exists().map_err(|e| e.to_string())?, &paths)
+    let paths = stmt
+        .query_map([application_id], |r| r.get::<_, String>(0))
+        .map_err(|e| e.to_string())?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| e.to_string())?;
+    if paths.is_empty() {
+        return Err("Missing application item evidence.".into());
+    }
+    required_repair_actions(
+        root.join("Cargo.toml")
+            .try_exists()
+            .map_err(|e| e.to_string())?,
+        &paths,
+    )
 }
 
-fn require_cargo_checks(db: &Database, application_id: &str, root: &Path, manifest: &str) -> Result<(), String> {
+fn require_cargo_checks(
+    db: &Database,
+    application_id: &str,
+    root: &Path,
+    manifest: &str,
+) -> Result<(), String> {
     for action in required_actions_for_application(db, application_id, root)? {
         let passed: bool = db.connection().query_row(
             "SELECT EXISTS(SELECT 1 FROM repair_all_validation_receipts WHERE application_id=?1 AND manifest_sha256=?2 AND action=?3 AND status='passed')",
             rusqlite::params![application_id, manifest, action.as_str()], |row| row.get(0),
         ).map_err(|e| e.to_string())?;
-        if !passed { return Err(format!("Repair requires passing {} on the same project manifest.", action.as_str())); }
+        if !passed {
+            return Err(format!(
+                "Repair requires passing {} on the same project manifest.",
+                action.as_str()
+            ));
+        }
     }
     Ok(())
 }
 
 /// Prevent a prior passing QA receipt from verifying a changed live project.
-pub(crate) fn check_ai_repair_current_manifest(db: &Database, repair_id: &str) -> Result<(), String> {
-    let ai_repair: bool = db.connection().query_row(
-        "SELECT EXISTS(SELECT 1 FROM ai_repair_lineage WHERE repair_id=?1)",
-        [repair_id], |row| row.get(0),
-    ).map_err(|e| e.to_string())?;
+pub(crate) fn check_ai_repair_current_manifest(
+    db: &Database,
+    repair_id: &str,
+) -> Result<(), String> {
+    let ai_repair: bool = db
+        .connection()
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM ai_repair_lineage WHERE repair_id=?1)",
+            [repair_id],
+            |row| row.get(0),
+        )
+        .map_err(|e| e.to_string())?;
     if !ai_repair {
         return Ok(());
     }
-    let (application_id, qa_plan_id, manifest, root): (String, String, String, String) =
-        db.connection().query_row(
+    let (application_id, qa_plan_id, manifest, root): (String, String, String, String) = db
+        .connection()
+        .query_row(
             "SELECT a.id,v.qa_plan_id,v.manifest_sha256,p.root_path
              FROM repair_application_runs a
              JOIN repair_qa_validations v ON v.application_id=a.id
              JOIN projects p ON p.id=a.project_id
              WHERE a.repair_id=?1 AND a.status='applied' AND v.outcome='passed'
              ORDER BY a.created_at DESC LIMIT 1",
-            [repair_id], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?)),
-        ).map_err(|_| "AI repair verification requires a passing sandbox result for the applied patch.".to_string())?;
-    let plan = QaExecutionService::new(db).get_plan(&qa_plan_id)
-        .map_err(|e| e.to_string())?.ok_or("Approved QA plan missing.")?;
+            [repair_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .map_err(|_| {
+            "AI repair verification requires a passing sandbox result for the applied patch."
+                .to_string()
+        })?;
+    let plan = QaExecutionService::new(db)
+        .get_plan(&qa_plan_id)
+        .map_err(|e| e.to_string())?
+        .ok_or("Approved QA plan missing.")?;
     let items = codetwin_core::RepairApplicationService::new(db)
-        .application_items(&application_id, 501).map_err(|e| e.to_string())?;
+        .application_items(&application_id, 501)
+        .map_err(|e| e.to_string())?;
     if items.is_empty() || items.iter().any(|item| item.state != "applied") {
         return Err("Applied patch evidence is incomplete.".into());
     }
@@ -367,7 +458,9 @@ pub(crate) async fn validate_applied_repair(
     state: tauri::State<'_, crate::AppState>,
 ) -> Result<RepairQaValidation, String> {
     if !consent {
-        return Err("Explicit permission to execute the approved sandbox test plan is required.".into());
+        return Err(
+            "Explicit permission to execute the approved sandbox test plan is required.".into(),
+        );
     }
     if QA_EXECUTION_RUNNING.swap(true, Ordering::SeqCst) {
         return Err("Another QA execution is running.".into());
@@ -376,7 +469,11 @@ pub(crate) async fn validate_applied_repair(
         QA_EXECUTION_RUNNING.store(false, Ordering::SeqCst);
         return Err("Another repair application or rollback is running.".into());
     }
-    QA_EXECUTION_CANCELLED.store(REPAIR_SEQUENCE_RUNNING.load(Ordering::SeqCst) && REPAIR_SEQUENCE_CANCELLED.load(Ordering::SeqCst), Ordering::SeqCst);
+    QA_EXECUTION_CANCELLED.store(
+        REPAIR_SEQUENCE_RUNNING.load(Ordering::SeqCst)
+            && REPAIR_SEQUENCE_CANCELLED.load(Ordering::SeqCst),
+        Ordering::SeqCst,
+    );
     let guard = RepairQaGuard;
     let database_path = state.database_path.clone();
     tauri::async_runtime::spawn_blocking(move || {
@@ -487,7 +584,6 @@ pub(crate) async fn validate_applied_repair(
     }).await.map_err(|e| e.to_string())?
 }
 
-
 // Build and lint receipts are independent from test verdicts.
 use qa_execution::build_lint::{CargoAction, CargoValidationOutcome, CargoValidationPlan};
 
@@ -510,24 +606,56 @@ fn cargo_receipts(db: &Database, repair_id: &str) -> Result<Vec<RepairCargoRecei
          FROM repair_all_validation_receipts c JOIN repair_application_runs a ON a.id=c.application_id
          WHERE a.repair_id=?1 ORDER BY c.created_at DESC,c.action LIMIT 100",
     ).map_err(|e| e.to_string())?;
-    let rows = stmt.query_map([repair_id], |row| Ok((
-        row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?,
-        row.get::<_, String>(3)?, row.get::<_, String>(4)?, row.get::<_, Option<String>>(5)?,
-        row.get::<_, String>(6)?, row.get::<_, Option<String>>(7)?, row.get::<_, Option<String>>(8)?,
-    ))).map_err(|e| e.to_string())?;
-    rows.map(|row| {
-        let (application_id, action, plan, manifest_sha256, status, result, detail, rollback_status, rollback_detail) =
-            row.map_err(|e| e.to_string())?;
-        Ok(RepairCargoReceipt {
-            application_id, action, manifest_sha256, status, detail, rollback_status, rollback_detail,
-            plan: serde_json::from_str(&plan).map_err(|e| e.to_string())?,
-            result: result.map(|s| serde_json::from_str(&s)).transpose().map_err(|e| e.to_string())?,
+    let rows = stmt
+        .query_map([repair_id], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, Option<String>>(5)?,
+                row.get::<_, String>(6)?,
+                row.get::<_, Option<String>>(7)?,
+                row.get::<_, Option<String>>(8)?,
+            ))
         })
-    }).collect()
+        .map_err(|e| e.to_string())?;
+    rows.map(|row| {
+        let (
+            application_id,
+            action,
+            plan,
+            manifest_sha256,
+            status,
+            result,
+            detail,
+            rollback_status,
+            rollback_detail,
+        ) = row.map_err(|e| e.to_string())?;
+        Ok(RepairCargoReceipt {
+            application_id,
+            action,
+            manifest_sha256,
+            status,
+            detail,
+            rollback_status,
+            rollback_detail,
+            plan: serde_json::from_str(&plan).map_err(|e| e.to_string())?,
+            result: result
+                .map(|s| serde_json::from_str(&s))
+                .transpose()
+                .map_err(|e| e.to_string())?,
+        })
+    })
+    .collect()
 }
 
 #[tauri::command]
-pub(crate) fn list_repair_cargo_validations(repair_id: String, state: tauri::State<'_, crate::AppState>) -> Result<Vec<RepairCargoReceipt>, String> {
+pub(crate) fn list_repair_cargo_validations(
+    repair_id: String,
+    state: tauri::State<'_, crate::AppState>,
+) -> Result<Vec<RepairCargoReceipt>, String> {
     crate::with_database(&state, |db| cargo_receipts(db, &repair_id))
 }
 
@@ -536,32 +664,64 @@ fn refuse_pending_rollback(db: &Database, application_id: &str) -> Result<(), St
         "SELECT EXISTS(SELECT 1 FROM repair_rollback_intents WHERE application_id=?1 AND status IN ('pending','conflict'))",
         [application_id], |r| r.get(0),
     ).map_err(|e| e.to_string())?;
-    if blocked { return Err("An interrupted or conflicting rollback requires recovery before validation.".into()); }
+    if blocked {
+        return Err(
+            "An interrupted or conflicting rollback requires recovery before validation.".into(),
+        );
+    }
     Ok(())
 }
 
-fn cargo_application(db: &Database, application_id: &str) -> Result<(codetwin_core::RepairApplicationRunRecord, String, Vec<codetwin_core::RepairApplicationItemRecord>), String> {
+fn cargo_application(
+    db: &Database,
+    application_id: &str,
+) -> Result<
+    (
+        codetwin_core::RepairApplicationRunRecord,
+        String,
+        Vec<codetwin_core::RepairApplicationItemRecord>,
+    ),
+    String,
+> {
     let apps = codetwin_core::RepairApplicationService::new(db);
-    let application = apps.get_run(application_id).map_err(|e| e.to_string())?.ok_or("Unknown application.")?;
-    let plan = codetwin_core::VerifiedRepairService::new(db).get_plan(&application.repair_id)
-        .map_err(|e| e.to_string())?.ok_or("Unknown repair.")?;
-    if application.status != "applied" || plan.status != "applied"
+    let application = apps
+        .get_run(application_id)
+        .map_err(|e| e.to_string())?
+        .ok_or("Unknown application.")?;
+    let plan = codetwin_core::VerifiedRepairService::new(db)
+        .get_plan(&application.repair_id)
+        .map_err(|e| e.to_string())?
+        .ok_or("Unknown repair.")?;
+    if application.status != "applied"
+        || plan.status != "applied"
         || application.project_id != plan.project_id
-        || application.changes_total == 0 || application.changes_total != application.changes_applied
+        || application.changes_total == 0
+        || application.changes_total != application.changes_applied
     {
         return Err("Only a complete currently applied repair can be validated.".into());
     }
-    if codetwin_core::SecurityFixService::new(db).attempt_for_repair(&plan.id)
-        .map_err(|e| e.to_string())?.is_some()
+    if codetwin_core::SecurityFixService::new(db)
+        .attempt_for_repair(&plan.id)
+        .map_err(|e| e.to_string())?
+        .is_some()
     {
         return Err("Use Guided Security Fix for security-linked repair plans.".into());
     }
     refuse_pending_rollback(db, application_id)?;
-    let items = apps.application_items(application_id, 501).map_err(|e| e.to_string())?;
-    if items.len() != application.changes_total || items.iter().any(|item| item.state != "applied") {
+    let items = apps
+        .application_items(application_id, 501)
+        .map_err(|e| e.to_string())?;
+    if items.len() != application.changes_total || items.iter().any(|item| item.state != "applied")
+    {
         return Err("Incomplete application evidence.".into());
     }
-    let root: String = db.connection().query_row("SELECT root_path FROM projects WHERE id=?1", [&plan.project_id], |r| r.get(0))
+    let root: String = db
+        .connection()
+        .query_row(
+            "SELECT root_path FROM projects WHERE id=?1",
+            [&plan.project_id],
+            |r| r.get(0),
+        )
         .map_err(|e| e.to_string())?;
     Ok((application, root, items))
 }
@@ -569,33 +729,58 @@ fn cargo_application(db: &Database, application_id: &str) -> Result<(codetwin_co
 // Only static table names selected by the typed action; no SQL identifiers
 // originate in model output or user-provided strings.
 fn validation_tables(action: CargoAction) -> (&'static str, &'static str) {
-    if action.is_cargo() { ("repair_cargo_validations", "repair_cargo_rollbacks") }
-    else if action.is_web() { ("repair_web_validations", "repair_web_rollbacks") }
-    else { ("repair_language_validations", "repair_language_rollbacks") }
+    if action.is_cargo() {
+        ("repair_cargo_validations", "repair_cargo_rollbacks")
+    } else if action.is_web() {
+        ("repair_web_validations", "repair_web_rollbacks")
+    } else {
+        ("repair_language_validations", "repair_language_rollbacks")
+    }
 }
 
-fn action_targets(action: CargoAction, root: &Path, items: &[codetwin_core::RepairApplicationItemRecord]) -> Result<Vec<String>, String> {
-    if action.is_cargo() { return Ok(vec!["Cargo.toml".into(), "Cargo.lock".into()]); }
-    let mut targets: Vec<String> = items.iter()
+fn action_targets(
+    action: CargoAction,
+    root: &Path,
+    items: &[codetwin_core::RepairApplicationItemRecord],
+) -> Result<Vec<String>, String> {
+    if action.is_cargo() {
+        return Ok(vec!["Cargo.toml".into(), "Cargo.lock".into()]);
+    }
+    let mut targets: Vec<String> = items
+        .iter()
         .filter(|item| action.matches_source(&item.relative_path))
-        .map(|item| item.relative_path.replace('\\', "/")).collect();
-    if targets.is_empty() { return Err("No applied file matches this validation language.".into()); }
+        .map(|item| item.relative_path.replace('\\', "/"))
+        .collect();
+    if targets.is_empty() {
+        return Err("No applied file matches this validation language.".into());
+    }
     if action.extension() == Some("go") {
         // Root-module build/vet does not cover nested modules. Refuse rather
         // than certifying an unrelated parent module.
         for target in &targets {
             let mut parent = Path::new(target).parent();
             while let Some(dir) = parent {
-                if dir.as_os_str().is_empty() { break; }
-                if root.join(dir).join("go.mod").try_exists().map_err(|e| e.to_string())? {
-                    return Err("Nested Go module is outside the root-module validation scope.".into());
+                if dir.as_os_str().is_empty() {
+                    break;
+                }
+                if root
+                    .join(dir)
+                    .join("go.mod")
+                    .try_exists()
+                    .map_err(|e| e.to_string())?
+                {
+                    return Err(
+                        "Nested Go module is outside the root-module validation scope.".into(),
+                    );
                 }
                 parent = dir.parent();
             }
         }
         targets.push("go.mod".into());
     }
-    if action == CargoAction::TypeScriptTypecheck { targets.push("tsconfig.json".into()); }
+    if action == CargoAction::TypeScriptTypecheck {
+        targets.push("tsconfig.json".into());
+    }
     targets.sort();
     targets.dedup();
     Ok(targets)
@@ -609,17 +794,27 @@ fn acquire_cargo_guard() -> Result<RepairQaGuard, String> {
         QA_EXECUTION_RUNNING.store(false, Ordering::SeqCst);
         return Err("Another repair application or rollback is running.".into());
     }
-    QA_EXECUTION_CANCELLED.store(REPAIR_SEQUENCE_RUNNING.load(Ordering::SeqCst) && REPAIR_SEQUENCE_CANCELLED.load(Ordering::SeqCst), Ordering::SeqCst);
+    QA_EXECUTION_CANCELLED.store(
+        REPAIR_SEQUENCE_RUNNING.load(Ordering::SeqCst)
+            && REPAIR_SEQUENCE_CANCELLED.load(Ordering::SeqCst),
+        Ordering::SeqCst,
+    );
     Ok(RepairQaGuard)
 }
 
 #[tauri::command]
 pub(crate) async fn prepare_repair_cargo_validation(
-    application_id: String, action: CargoAction, mut toolchain: TrustedToolchain,
-    consent: bool, state: tauri::State<'_, crate::AppState>,
+    application_id: String,
+    action: CargoAction,
+    mut toolchain: TrustedToolchain,
+    consent: bool,
+    state: tauri::State<'_, crate::AppState>,
 ) -> Result<RepairCargoReceipt, String> {
     if !consent || !toolchain.trusted_by_user {
-        return Err("Explicit trust of the validation executable and declared runtime roots is required.".into());
+        return Err(
+            "Explicit trust of the validation executable and declared runtime roots is required."
+                .into(),
+        );
     }
     let guard = acquire_cargo_guard()?;
     let database_path = state.database_path.clone();
@@ -662,8 +857,12 @@ pub(crate) async fn prepare_repair_cargo_validation(
 
 #[tauri::command]
 pub(crate) async fn run_repair_cargo_validation(
-    application_id: String, action: CargoAction, reviewed_manifest: String,
-    consent: bool, rollback_on_nonpass: bool, state: tauri::State<'_, crate::AppState>,
+    application_id: String,
+    action: CargoAction,
+    reviewed_manifest: String,
+    consent: bool,
+    rollback_on_nonpass: bool,
+    state: tauri::State<'_, crate::AppState>,
 ) -> Result<RepairCargoReceipt, String> {
     if !consent {
         return Err("Explicit approval of the immutable validation plan is required.".into());
@@ -755,7 +954,6 @@ pub(crate) async fn run_repair_cargo_validation(
     }).await.map_err(|e| e.to_string())?
 }
 
-
 // A reviewed sequence coordinates only already prepared, immutable command
 // receipts. Every stage still enters its original strict execution boundary.
 // The sequence does not grant source mutation or model inference permission.
@@ -780,73 +978,149 @@ pub(crate) struct RepairSequencePreview {
     digest: String,
 }
 
-fn sequence_preview(db: &Database, application_id: &str, qa_plan_id: &str) -> Result<RepairSequencePreview, String> {
+fn sequence_preview(
+    db: &Database,
+    application_id: &str,
+    qa_plan_id: &str,
+) -> Result<RepairSequencePreview, String> {
     let (application, root, items) = cargo_application(db, application_id)?;
     let root = Path::new(&root);
     let qa = QaExecutionService::new(db);
     if !qa.availability().execution_enabled {
         return Err("Strict sandbox unavailable; sequence cannot execute.".into());
     }
-    let plan = qa.get_plan(qa_plan_id).map_err(|e| e.to_string())?.ok_or("Unknown QA plan.")?;
+    let plan = qa
+        .get_plan(qa_plan_id)
+        .map_err(|e| e.to_string())?
+        .ok_or("Unknown QA plan.")?;
     if plan.project_id != application.project_id
         || plan.status != qa_execution::ExecutionPlanStatus::Approved
-        || plan.superseded_at.is_some() || !plan.blocking_reasons.is_empty()
-        || !plan.toolchain.trusted_by_user || plan.command.uses_shell
-        || plan.capabilities != qa_execution::SandboxCapabilities::fully_enforced() {
+        || plan.superseded_at.is_some()
+        || !plan.blocking_reasons.is_empty()
+        || !plan.toolchain.trusted_by_user
+        || plan.command.uses_shell
+        || plan.capabilities != qa_execution::SandboxCapabilities::fully_enforced()
+    {
         return Err("Select an active, strict, user-approved QA plan for this application.".into());
     }
-    if read_repair_validations(db, &application.repair_id)?.iter().any(|v| v.application_id == application_id) {
+    if read_repair_validations(db, &application.repair_id)?
+        .iter()
+        .any(|v| v.application_id == application_id)
+    {
         return Err("This application already has a test receipt. Review existing evidence; never replay it.".into());
     }
-    let manifest = plan.approved_project_manifest.as_ref().ok_or("QA manifest missing.")?.sha256.clone();
-    let test_external_sha256 = plan.approved_external_read_surface.as_ref().ok_or("QA runtime provenance missing.")?.sha256.clone();
-    let test_toolchain_sha256 = plan.toolchain.sha256.clone().ok_or("QA toolchain hash missing.")?;
+    let manifest = plan
+        .approved_project_manifest
+        .as_ref()
+        .ok_or("QA manifest missing.")?
+        .sha256
+        .clone();
+    let test_external_sha256 = plan
+        .approved_external_read_surface
+        .as_ref()
+        .ok_or("QA runtime provenance missing.")?
+        .sha256
+        .clone();
+    let test_toolchain_sha256 = plan
+        .toolchain
+        .sha256
+        .clone()
+        .ok_or("QA toolchain hash missing.")?;
     check_repair_manifest(root, &plan, &items, &manifest)?;
     let required = required_actions_for_application(db, application_id, root)?;
     let receipts = cargo_receipts(db, &application.repair_id)?;
     let mut stages = Vec::new();
     let mut exact_plans = Vec::new();
     for action in required {
-        let receipt = receipts.iter().find(|r| r.application_id == application_id && r.action == action.as_str())
+        let receipt = receipts
+            .iter()
+            .find(|r| r.application_id == application_id && r.action == action.as_str())
             .ok_or_else(|| format!("Prepare {} before reviewing the sequence.", action.as_str()))?;
-        if receipt.plan.action != action || receipt.manifest_sha256 != manifest
-            || receipt.plan.sandbox.approved_project_manifest_sha256.as_deref() != Some(manifest.as_str())
+        if receipt.plan.action != action
+            || receipt.manifest_sha256 != manifest
+            || receipt
+                .plan
+                .sandbox
+                .approved_project_manifest_sha256
+                .as_deref()
+                != Some(manifest.as_str())
             || receipt.plan.sandbox.request.targets != action_targets(action, root, &items)?
-            || !matches!(receipt.status.as_str(), "planned" | "passed") {
-            return Err(format!("{} is stale, incomplete or not eligible for execution.", action.as_str()));
+            || !matches!(receipt.status.as_str(), "planned" | "passed")
+        {
+            return Err(format!(
+                "{} is stale, incomplete or not eligible for execution.",
+                action.as_str()
+            ));
         }
-        if receipt.status == "passed" && !receipt.result.as_ref().is_some_and(|result| result.action == action && result.command_passed == Some(true) && result.exit_code == Some(0)) {
-            return Err(format!("{} has no passing command evidence.", action.as_str()));
+        if receipt.status == "passed"
+            && !receipt.result.as_ref().is_some_and(|result| {
+                result.action == action
+                    && result.command_passed == Some(true)
+                    && result.exit_code == Some(0)
+            })
+        {
+            return Err(format!(
+                "{} has no passing command evidence.",
+                action.as_str()
+            ));
         }
-        if receipt.plan.sandbox.command.uses_shell || !receipt.plan.sandbox.toolchain.trusted_by_user
-            || receipt.plan.sandbox.capabilities != qa_execution::SandboxCapabilities::fully_enforced() {
+        if receipt.plan.sandbox.command.uses_shell
+            || !receipt.plan.sandbox.toolchain.trusted_by_user
+            || receipt.plan.sandbox.capabilities
+                != qa_execution::SandboxCapabilities::fully_enforced()
+        {
             return Err("Sequence includes an untrusted or non-strict command.".into());
         }
         stages.push(RepairSequenceStage {
             action: action.as_str().into(),
             status: receipt.status.clone(),
             command: receipt.plan.sandbox.command.clone(),
-            toolchain_sha256: receipt.plan.sandbox.toolchain.sha256.clone().ok_or("Stage toolchain hash missing.")?,
-            external_sha256: receipt.plan.sandbox.approved_external_read_surface.as_ref().ok_or("Stage runtime provenance missing.")?.sha256.clone(),
+            toolchain_sha256: receipt
+                .plan
+                .sandbox
+                .toolchain
+                .sha256
+                .clone()
+                .ok_or("Stage toolchain hash missing.")?,
+            external_sha256: receipt
+                .plan
+                .sandbox
+                .approved_external_read_surface
+                .as_ref()
+                .ok_or("Stage runtime provenance missing.")?
+                .sha256
+                .clone(),
         });
         exact_plans.push((&receipt.plan, &receipt.status));
     }
-    let digest_payload = serde_json::to_vec(&(application_id, qa_plan_id, &manifest, &exact_plans, &plan))
-        .map_err(|e| e.to_string())?;
+    let digest_payload =
+        serde_json::to_vec(&(application_id, qa_plan_id, &manifest, &exact_plans, &plan))
+            .map_err(|e| e.to_string())?;
     Ok(RepairSequencePreview {
-        application_id: application_id.into(), qa_plan_id: qa_plan_id.into(), manifest_sha256: manifest,
-        stages, test_command: plan.command, test_toolchain_sha256, test_external_sha256,
+        application_id: application_id.into(),
+        qa_plan_id: qa_plan_id.into(),
+        manifest_sha256: manifest,
+        stages,
+        test_command: plan.command,
+        test_toolchain_sha256,
+        test_external_sha256,
         digest: format!("{:x}", Sha256::digest(digest_payload)),
     })
 }
 
 #[tauri::command]
-pub(crate) async fn preview_repair_sequence(application_id: String, qa_plan_id: String, state: tauri::State<'_, crate::AppState>) -> Result<RepairSequencePreview, String> {
+pub(crate) async fn preview_repair_sequence(
+    application_id: String,
+    qa_plan_id: String,
+    state: tauri::State<'_, crate::AppState>,
+) -> Result<RepairSequencePreview, String> {
     let database_path = state.database_path.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let db = Database::open(database_path).map_err(|e| e.to_string())?;
         sequence_preview(&db, &application_id, &qa_plan_id)
-    }).await.map_err(|e| e.to_string())?
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 struct SequenceGuard;
@@ -866,7 +1140,9 @@ pub(crate) struct RepairSequenceResult {
 
 #[tauri::command]
 pub(crate) fn cancel_repair_sequence() -> bool {
-    if !REPAIR_SEQUENCE_RUNNING.load(Ordering::SeqCst) { return false; }
+    if !REPAIR_SEQUENCE_RUNNING.load(Ordering::SeqCst) {
+        return false;
+    }
     REPAIR_SEQUENCE_CANCELLED.store(true, Ordering::SeqCst);
     cancel_qa_execution();
     true
@@ -874,100 +1150,225 @@ pub(crate) fn cancel_repair_sequence() -> bool {
 
 #[tauri::command]
 pub(crate) async fn run_reviewed_repair_sequence(
-    application_id: String, qa_plan_id: String, reviewed_digest: String,
-    consent: bool, rollback_on_nonpass: bool, state: tauri::State<'_, crate::AppState>,
+    application_id: String,
+    qa_plan_id: String,
+    reviewed_digest: String,
+    consent: bool,
+    rollback_on_nonpass: bool,
+    state: tauri::State<'_, crate::AppState>,
 ) -> Result<RepairSequenceResult, String> {
-    if !consent { return Err("Explicit approval of the reviewed validation sequence is required.".into()); }
-    if REPAIR_SEQUENCE_RUNNING.swap(true, Ordering::SeqCst) { return Err("Another repair sequence is running.".into()); }
+    if !consent {
+        return Err("Explicit approval of the reviewed validation sequence is required.".into());
+    }
+    if REPAIR_SEQUENCE_RUNNING.swap(true, Ordering::SeqCst) {
+        return Err("Another repair sequence is running.".into());
+    }
     let _guard = SequenceGuard;
     REPAIR_SEQUENCE_CANCELLED.store(false, Ordering::SeqCst);
-    let preview = preview_repair_sequence(application_id.clone(), qa_plan_id.clone(), state.clone()).await?;
+    let preview =
+        preview_repair_sequence(application_id.clone(), qa_plan_id.clone(), state.clone()).await?;
     if preview.digest != reviewed_digest {
         return Err("Validation sequence changed after review. Load and review it again.".into());
     }
     let database_path = state.database_path.clone();
     let preview_json = serde_json::to_string(&preview).map_err(|e| e.to_string())?;
     let total = preview.stages.len() + 1;
-    let (app_id, test_id, digest) = (application_id.clone(), qa_plan_id.clone(), reviewed_digest.clone());
+    let (app_id, test_id, digest) = (
+        application_id.clone(),
+        qa_plan_id.clone(),
+        reviewed_digest.clone(),
+    );
     let journal_id = sequence_write(database_path.clone(), move |db| {
-        codetwin_core::repair_sequence_journal::RepairSequenceJournal(db)
-            .start(&app_id, &test_id, &digest, &preview_json, rollback_on_nonpass, total)
-    }).await?;
+        codetwin_core::repair_sequence_journal::RepairSequenceJournal(db).start(
+            &app_id,
+            &test_id,
+            &digest,
+            &preview_json,
+            rollback_on_nonpass,
+            total,
+        )
+    })
+    .await?;
     let mut completed = 0usize;
     let mut current = "approved".to_owned();
     let outcome: Result<RepairSequenceResult, String> = async {
         for stage in preview.stages {
             current = stage.action.clone();
-            sequence_progress(database_path.clone(), journal_id, completed, current.clone()).await?;
+            sequence_progress(
+                database_path.clone(),
+                journal_id,
+                completed,
+                current.clone(),
+            )
+            .await?;
             if REPAIR_SEQUENCE_CANCELLED.load(Ordering::SeqCst) {
-                return Ok(RepairSequenceResult { outcome: "cancelled".into(), stopped_stage: current.clone(), detail: "Cancelled before the next stage. Review existing receipts.".into() });
+                return Ok(RepairSequenceResult {
+                    outcome: "cancelled".into(),
+                    stopped_stage: current.clone(),
+                    detail: "Cancelled before the next stage. Review existing receipts.".into(),
+                });
             }
             if stage.status != "passed" {
-                let action: CargoAction = serde_json::from_value(serde_json::Value::String(stage.action.clone())).map_err(|e| e.to_string())?;
-                let receipt = run_repair_cargo_validation(application_id.clone(), action,
-                    preview.manifest_sha256.clone(), true, rollback_on_nonpass, state.clone()).await?;
+                let action: CargoAction =
+                    serde_json::from_value(serde_json::Value::String(stage.action.clone()))
+                        .map_err(|e| e.to_string())?;
+                let receipt = run_repair_cargo_validation(
+                    application_id.clone(),
+                    action,
+                    preview.manifest_sha256.clone(),
+                    true,
+                    rollback_on_nonpass,
+                    state.clone(),
+                )
+                .await?;
                 if receipt.status != "passed" {
-                    return Ok(RepairSequenceResult { outcome: receipt.status, stopped_stage: current.clone(),
-                        detail: format!("{} Rollback: {}", receipt.detail, receipt.rollback_status.as_deref().unwrap_or("not recorded")) });
+                    return Ok(RepairSequenceResult {
+                        outcome: receipt.status,
+                        stopped_stage: current.clone(),
+                        detail: format!(
+                            "{} Rollback: {}",
+                            receipt.detail,
+                            receipt.rollback_status.as_deref().unwrap_or("not recorded")
+                        ),
+                    });
                 }
             }
             completed += 1;
-            sequence_progress(database_path.clone(), journal_id, completed, current.clone()).await?;
+            sequence_progress(
+                database_path.clone(),
+                journal_id,
+                completed,
+                current.clone(),
+            )
+            .await?;
         }
         current = "test".into();
-        sequence_progress(database_path.clone(), journal_id, completed, current.clone()).await?;
+        sequence_progress(
+            database_path.clone(),
+            journal_id,
+            completed,
+            current.clone(),
+        )
+        .await?;
         if REPAIR_SEQUENCE_CANCELLED.load(Ordering::SeqCst) {
-            return Ok(RepairSequenceResult { outcome: "cancelled".into(), stopped_stage: current.clone(), detail: "Cancelled before tests. No final verification claim.".into() });
+            return Ok(RepairSequenceResult {
+                outcome: "cancelled".into(),
+                stopped_stage: current.clone(),
+                detail: "Cancelled before tests. No final verification claim.".into(),
+            });
         }
-        let result = validate_applied_repair(application_id, qa_plan_id, true, rollback_on_nonpass, state).await?;
+        let result =
+            validate_applied_repair(application_id, qa_plan_id, true, rollback_on_nonpass, state)
+                .await?;
         if result.outcome == "passed" {
             completed += 1;
-            sequence_progress(database_path.clone(), journal_id, completed, current.clone()).await?;
+            sequence_progress(
+                database_path.clone(),
+                journal_id,
+                completed,
+                current.clone(),
+            )
+            .await?;
         }
-        Ok(RepairSequenceResult { outcome: result.outcome, stopped_stage: current.clone(), detail: result.detail })
-    }.await;
+        Ok(RepairSequenceResult {
+            outcome: result.outcome,
+            stopped_stage: current.clone(),
+            detail: result.detail,
+        })
+    }
+    .await;
     let (status, stage, detail) = match &outcome {
-        Ok(result) => (result.outcome.clone(), result.stopped_stage.clone(), result.detail.clone()),
+        Ok(result) => (
+            result.outcome.clone(),
+            result.stopped_stage.clone(),
+            result.detail.clone(),
+        ),
         Err(error) => ("blocked".into(), current, error.clone()),
     };
     sequence_write(database_path, move |db| {
-        codetwin_core::repair_sequence_journal::RepairSequenceJournal(db).finish(journal_id, &status, &stage, &detail)
-    }).await?;
+        codetwin_core::repair_sequence_journal::RepairSequenceJournal(db)
+            .finish(journal_id, &status, &stage, &detail)
+    })
+    .await?;
     outcome
 }
 
 async fn sequence_write<T: Send + 'static>(
-    database_path: std::path::PathBuf, action: impl FnOnce(&Database) -> Result<T, String> + Send + 'static,
+    database_path: std::path::PathBuf,
+    action: impl FnOnce(&Database) -> Result<T, String> + Send + 'static,
 ) -> Result<T, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let db = Database::open(database_path).map_err(|e| e.to_string())?;
         action(&db)
-    }).await.map_err(|e| e.to_string())?
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
-async fn sequence_progress(database_path: std::path::PathBuf, id: i64, completed: usize, stage: String) -> Result<(), String> {
-    sequence_write(database_path, move |db| codetwin_core::repair_sequence_journal::RepairSequenceJournal(db).progress(id, completed, &stage)).await
+async fn sequence_progress(
+    database_path: std::path::PathBuf,
+    id: i64,
+    completed: usize,
+    stage: String,
+) -> Result<(), String> {
+    sequence_write(database_path, move |db| {
+        codetwin_core::repair_sequence_journal::RepairSequenceJournal(db)
+            .progress(id, completed, &stage)
+    })
+    .await
 }
 
 #[tauri::command]
-pub(crate) fn list_repair_sequence_history(application_id: String, state: tauri::State<'_, crate::AppState>) -> Result<Vec<codetwin_core::repair_sequence_journal::RepairSequenceJournalRecord>, String> {
-    crate::with_database(&state, |db| codetwin_core::repair_sequence_journal::RepairSequenceJournal(db).list(&application_id))
+pub(crate) fn list_repair_sequence_history(
+    application_id: String,
+    state: tauri::State<'_, crate::AppState>,
+) -> Result<Vec<codetwin_core::repair_sequence_journal::RepairSequenceJournalRecord>, String> {
+    crate::with_database(&state, |db| {
+        codetwin_core::repair_sequence_journal::RepairSequenceJournal(db).list(&application_id)
+    })
 }
-
 
 #[cfg(test)]
 mod repair_sequence_tests {
     use super::*;
     #[test]
     fn required_actions_are_ordered_and_deduplicated() {
-        let paths = ["src/lib.rs", "src/a.PY", "src/b.py", "src/main.go", "src/a.mjs", "src/b.cjs", "src/a.tsx", "src/b.mts", "src/a.php"].map(str::to_owned);
+        let paths = [
+            "src/lib.rs",
+            "src/a.PY",
+            "src/b.py",
+            "src/main.go",
+            "src/a.mjs",
+            "src/b.cjs",
+            "src/a.tsx",
+            "src/b.mts",
+            "src/a.php",
+        ]
+        .map(str::to_owned);
         let actions = required_repair_actions(true, &paths).unwrap();
-        assert_eq!(actions, [CargoAction::Build, CargoAction::Lint, CargoAction::PythonSyntax, CargoAction::PythonLint, CargoAction::GoBuild, CargoAction::GoVet, CargoAction::JavaScriptSyntax, CargoAction::JavaScriptLint, CargoAction::TypeScriptSyntax, CargoAction::TypeScriptTypecheck, CargoAction::PhpLint]);
+        assert_eq!(
+            actions,
+            [
+                CargoAction::Build,
+                CargoAction::Lint,
+                CargoAction::PythonSyntax,
+                CargoAction::PythonLint,
+                CargoAction::GoBuild,
+                CargoAction::GoVet,
+                CargoAction::JavaScriptSyntax,
+                CargoAction::JavaScriptLint,
+                CargoAction::TypeScriptSyntax,
+                CargoAction::TypeScriptTypecheck,
+                CargoAction::PhpLint
+            ]
+        );
     }
     #[test]
     fn unsupported_jsx_and_missing_rust_manifest_block_sequence() {
         assert!(required_repair_actions(false, &["a.jsx".into()]).is_err());
         assert!(required_repair_actions(false, &["a.rs".into()]).is_err());
-        assert!(required_repair_actions(false, &["README.md".into()]).unwrap().is_empty());
+        assert!(required_repair_actions(false, &["README.md".into()])
+            .unwrap()
+            .is_empty());
     }
 }

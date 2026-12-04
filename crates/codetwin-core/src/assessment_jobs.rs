@@ -483,20 +483,29 @@ impl<'a> AssessmentJobs<'a> {
         if !root.is_dir() {
             return Err("project root is not a directory".into());
         }
-        let mut statement = self.database.connection().prepare(
-            "SELECT relative_path,content_hash,byte_size,
+        let mut statement = self
+            .database
+            .connection()
+            .prepare(
+                "SELECT relative_path,content_hash,byte_size,
                     COALESCE(language,''),COALESCE(parse_state,''),
                     COALESCE(last_index_run_id,'')
              FROM files WHERE project_id=?1 AND is_active=1
-             ORDER BY relative_path,id"
-        ).map_err(err)?;
-        let files = statement.query_map([project_id], |r| {
-            Ok((
-                r.get::<_, String>(0)?, r.get::<_, String>(1)?,
-                r.get::<_, u64>(2)?, r.get::<_, String>(3)?,
-                r.get::<_, String>(4)?, r.get::<_, String>(5)?
-            ))
-        }).map_err(err)?;
+             ORDER BY relative_path,id",
+            )
+            .map_err(err)?;
+        let files = statement
+            .query_map([project_id], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, u64>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, String>(4)?,
+                    r.get::<_, String>(5)?,
+                ))
+            })
+            .map_err(err)?;
         let mut digest = Sha256::new();
         digest.update(b"assessment-v2:streamed-source-scope");
         digest.update(serde_json::to_vec(&(stored, root.to_string_lossy())).map_err(err)?);
@@ -505,7 +514,9 @@ impl<'a> AssessmentJobs<'a> {
             let file = file.map_err(err)?;
             count = count.saturating_add(1);
             if max_files != 0 && count > max_files {
-                return Err("indexed file count exceeds explicitly configured review budget".into());
+                return Err(
+                    "indexed file count exceeds explicitly configured review budget".into(),
+                );
             }
             let relative = Path::new(&file.0);
             if relative
@@ -579,7 +590,9 @@ fn stream_source_digest(file: &mut fs::File) -> Result<(u64, String), String> {
     let mut buffer = [0u8; 64 * 1024];
     loop {
         let count = file.read(&mut buffer).map_err(err)?;
-        if count == 0 { break; }
+        if count == 0 {
+            break;
+        }
         bytes = bytes.saturating_add(count as u64);
         digest.update(&buffer[..count]);
     }
@@ -611,15 +624,24 @@ mod tests {
         fs::write(root.path().join("one.js"), "export const value = 1;").unwrap();
         let database = Database::open_in_memory().unwrap();
         let project_id = crate::ProjectIndexService::new(&database)
-            .index_project(root.path()).unwrap().project_id;
+            .index_project(root.path())
+            .unwrap()
+            .project_id;
         let jobs = AssessmentJobs::new(&database);
-        let planned = jobs.create_plan(AssessmentPlanRequest {
-            project_id, tools: vec!["code.sast".into()],
-            max_files: 0, budget_seconds: 0,
-        }).expect("no project-wide file/time cap");
+        let planned = jobs
+            .create_plan(AssessmentPlanRequest {
+                project_id,
+                tools: vec!["code.sast".into()],
+                max_files: 0,
+                budget_seconds: 0,
+            })
+            .expect("no project-wide file/time cap");
         assert_eq!(planned.file_count, 1);
-        jobs.boundary(&planned, Instant::now() - std::time::Duration::from_secs(7200))
-            .expect("zero deadline must not expire");
+        jobs.boundary(
+            &planned,
+            Instant::now() - std::time::Duration::from_secs(7200),
+        )
+        .expect("zero deadline must not expire");
     }
 
     #[test]

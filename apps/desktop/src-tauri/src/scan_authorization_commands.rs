@@ -217,7 +217,10 @@ pub async fn verify_scan_authorization(app: tauri::AppHandle, id: String) -> Out
                 } else if body.contains(&token) {
                     ("verified", format!("token matched at {url}"))
                 } else {
-                    ("failed", format!("{url} did not contain the expected token"))
+                    (
+                        "failed",
+                        format!("{url} did not contain the expected token"),
+                    )
                 }
             }
             Err(e) => ("failed", format!("fetch failed: {e}")),

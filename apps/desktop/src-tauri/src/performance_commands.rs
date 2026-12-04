@@ -443,7 +443,10 @@ mod tests {
             assert!(eco >= 1 && eco <= cores);
             assert!(bal >= 1 && bal <= cores);
             assert!(eco <= bal);
-            assert_eq!(inference_affinity_cores(PerformanceMode::Maximum, cores), cores);
+            assert_eq!(
+                inference_affinity_cores(PerformanceMode::Maximum, cores),
+                cores
+            );
             if cores >= 4 {
                 assert!(bal < cores, "Balanced must cap below all cores on {cores}");
             }
@@ -581,8 +584,19 @@ mod tests {
         use std::os::windows::process::CommandExt;
         let mut server = std::process::Command::new(&llama)
             .args([
-                "-m", &model, "--host", "127.0.0.1", "--port", &port.to_string(),
-                "-c", "2048", "-t", &max_threads.to_string(), "-ngl", "0", "--no-webui",
+                "-m",
+                &model,
+                "--host",
+                "127.0.0.1",
+                "--port",
+                &port.to_string(),
+                "-c",
+                "2048",
+                "-t",
+                &max_threads.to_string(),
+                "-ngl",
+                "0",
+                "--no-webui",
             ])
             .creation_flags(0x0800_0000)
             .stdout(std::process::Stdio::null())
@@ -593,8 +607,12 @@ mod tests {
 
         let client = reqwest::blocking::Client::new();
         let healthy = |url: &str| {
-            client.get(url).timeout(Duration::from_secs(2)).send()
-                .map(|r| r.status().is_success()).unwrap_or(false)
+            client
+                .get(url)
+                .timeout(Duration::from_secs(2))
+                .send()
+                .map(|r| r.status().is_success())
+                .unwrap_or(false)
         };
         let health_url = format!("http://127.0.0.1:{port}/health");
         let deadline = Instant::now() + Duration::from_secs(240);
@@ -612,10 +630,12 @@ mod tests {
                 let url = format!("http://127.0.0.1:{port}/completion");
                 let body = r#"{"prompt":"Write a long, detailed technical essay about how operating system CPU schedulers work, covering priorities, affinity and fairness.","n_predict":512,"stream":false}"#;
                 while !stop.load(Ordering::Relaxed) {
-                    let _ = c.post(&url)
+                    let _ = c
+                        .post(&url)
                         .header("content-type", "application/json")
                         .body(body)
-                        .timeout(Duration::from_secs(120)).send();
+                        .timeout(Duration::from_secs(120))
+                        .send();
                 }
             })
         };
@@ -676,7 +696,10 @@ mod tests {
         // affinity (not priority) is doing real work. Allow headroom for sampling
         // noise and core granularity (one core = 100/cores %).
         let core_pct = 100.0 / cores as f32;
-        assert!(bal_avg < max_avg - core_pct, "Balanced did not reduce CPU vs Maximum");
+        assert!(
+            bal_avg < max_avg - core_pct,
+            "Balanced did not reduce CPU vs Maximum"
+        );
         assert!(eco_avg < bal_avg + 1.0, "Eco should be <= Balanced");
         assert!(
             bal_avg <= bal_target + core_pct + 5.0,

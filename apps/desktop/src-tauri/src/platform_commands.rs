@@ -75,7 +75,9 @@ pub fn local_model_status(app: tauri::AppHandle) -> Result<LocalModelStatus, Str
 /// no local model has been connected before.
 pub fn last_local_model_path(app: &tauri::AppHandle) -> Option<String> {
     let database = db(app).ok()?;
-    let settings = CloudSettings::new(&database).provider(LOCAL_PROVIDER).ok()??;
+    let settings = CloudSettings::new(&database)
+        .provider(LOCAL_PROVIDER)
+        .ok()??;
     settings.role_models.default_local
 }
 
