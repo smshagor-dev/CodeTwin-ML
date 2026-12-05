@@ -1,0 +1,25 @@
+services:
+  research-tests:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        PYTHON_BASE: "${PYTHON_BASE:?Set an independently reviewed Python image digest}"
+    network_mode: none
+    read_only: true
+    user: "65534:65534"
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 64
+    mem_limit: 512m
+    cpus: 1.0
+    tmpfs:
+      - /tmp:rw,nosuid,nodev,size=64m
+    volumes:
+      - type: bind
+        source: ../..
+        target: /study
+        read_only: true
+    environment:
+      PYTHONDONTWRITEBYTECODE: "1"
