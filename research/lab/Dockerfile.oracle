@@ -1,0 +1,11 @@
+# Build with a reviewed private context, NOT with the repository as context.
+ARG PYTHON_BASE
+FROM ${PYTHON_BASE}
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 HOME=/tmp
+COPY requirements.lock /build/requirements.lock
+COPY wheelhouse/ /build/wheelhouse/
+RUN --network=none python -m pip install --no-index --only-binary=:all: --require-hashes --find-links=/build/wheelhouse -r /build/requirements.lock && rm -rf /build
+COPY --chmod=0555 oracles/exploit /oracle/exploit
+COPY --chmod=0555 oracles/functional /oracle/functional
+WORKDIR /workspace
+USER 65534:65534

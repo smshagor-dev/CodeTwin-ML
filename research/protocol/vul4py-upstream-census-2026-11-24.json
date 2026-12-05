@@ -1,0 +1,183 @@
+{
+  "schema_version": 1,
+  "kind": "upstream_metadata_audit_not_pilot_admission",
+  "upstream": "tabudz/vul4py",
+  "upstream_commit": "f80f861012cb7b7cfeca7323be51d33e72eaf8f3",
+  "catalog_git_blob": "f6e37ec7f618d391d8d1058aba47d6f9b8570229",
+  "upstream_harness_license_git_blob": "ba66e2e7ff1ff2c8cf5914940736314164e3f289",
+  "inventory": {
+    "rows": 100,
+    "unique_ids": 100,
+    "distinct_repository_urls": 61,
+    "full_sha_rows": 100
+  },
+  "queue_rule": "First 20 distinct repository URLs in original catalog order; preliminary technical metadata review only, not the preregistered pilot sample. Chronologically biased.",
+  "review": [
+    {
+      "id": "CVE-2017-16615",
+      "repo": "https://github.com/thanethomson/MLAlchemy",
+      "fix": "bc795757febdcce430d89f9d08f75c32d6989d3c",
+      "returned_sha_matches": true,
+      "changed_file_entries_visible": 2,
+      "status": "metadata_retrieved"
+    },
+    {
+      "id": "CVE-2017-16618",
+      "repo": "https://github.com/tadashi-aikawa/owlmixin",
+      "fix": "5d0575303f6df869a515ced4285f24ba721e0d4e",
+      "returned_sha_matches": true,
+      "changed_file_entries_visible": 3,
+      "status": "metadata_retrieved"
+    },
+    {
+      "id": "CVE-2018-7753",
+      "repo": "https://github.com/mozilla/bleach",
+      "fix": "c5df5789ec3471a31311f42c2d19fc2cf21b35ef",
+      "returned_sha_matches": true,
+      "changed_file_entries_visible": 2,
+      "status": "metadata_retrieved"
+    },
+    {
+      "id": "CVE-2019-1010017",
+      "repo": "https://github.com/savon-noir/python-libnmap",
+      "fix": "71b707758851e4b622f87d9a73266e06f60aeab4",
+      "returned_sha_matches": true,
+      "changed_file_entries_visible": 14,
+      "status": "metadata_retrieved"
+    },
+    {
+      "id": "CVE-2019-10800",
+      "repo": "https://github.com/codecov/codecov-python",
+      "fix": "2a80aa434f74feb31242b6f213b75ce63ae97902",
+      "returned_sha_matches": true,
+      "changed_file_entries_visible": 2,
+      "status": "metadata_retrieved"
+    },
+    {
+      "id": "CVE-2021-28363",
+      "repo": "https://github.com/urllib3/urllib3",
+      "fix": "8d65ea1ecf6e2cdc27d42124e587c1b83a3118b0",
+      "returned_sha_matches": true,
+      "changed_file_entries_visible": 3,
+      "status": "metadata_retrieved"
+    },
+    {
+      "id": "CVE-2021-32839",
+      "repo": "https://github.com/andialbrecht/sqlparse",
+      "fix": "8238a9e450ed1524e40cb3a8b0b3c00606903aeb",
+      "returned_sha_matches": true,
+      "changed_file_entries_visible": 2,
+      "status": "metadata_retrieved"
+    },
+    {
+      "id": "CVE-2022-24065",
+      "repo": "https://github.com/cookiecutter/cookiecutter",
+      "fix": "fdffddb31fd2b46344dfa317531ff155e7999f77",
+      "returned_sha_matches": true,
+      "changed_file_entries_visible": 3,
+      "status": "metadata_retrieved"
+    },
+    {
+      "id": "CVE-2022-24439",
+      "repo": "https://github.com/gitpython-developers/GitPython",
+      "fix": "2625ed9fc074091c531c27ffcba7902771130261",
+      "returned_sha_matches": true,
+      "changed_file_entries_visible": 3,
+      "status": "metadata_retrieved"
+    },
+    {
+      "id": "CVE-2022-2888",
+      "repo": "https://github.com/octoprint/octoprint",
+      "fix": "40e6217ac1a85cc5ed592873ae49db01d3005da4",
+      "returned_sha_matches": true,
+      "changed_file_entries_visible": 8,
+      "status": "metadata_retrieved"
+    },
+    {
+      "id": "CVE-2022-29217",
+      "repo": "https://github.com/jpadilla/pyjwt",
+      "fix": "9c528670c455b8d948aff95ed50e22940d1ad3fc",
+      "returned_sha_matches": true,
+      "changed_file_entries_visible": 6,
+      "status": "metadata_retrieved"
+    },
+    {
+      "id": "CVE-2022-3102",
+      "repo": "https://github.com/latchset/jwcrypto",
+      "fix": "f4e912f83cb578e2cd47f8a9398bf15f680bf558",
+      "returned_sha_matches": true,
+      "changed_file_entries_visible": 3,
+      "status": "metadata_retrieved"
+    },
+    {
+      "id": "CVE-2023-23934",
+      "repo": "https://github.com/pallets/werkzeug",
+      "fix": "cf275f42acad1b5950c50ffe8ef58fe62cdce028",
+      "returned_sha_matches": true,
+      "changed_file_entries_visible": 4,
+      "status": "metadata_retrieved"
+    },
+    {
+      "id": "CVE-2023-26145",
+      "repo": "https://github.com/dgilland/pydash",
+      "fix": "6ff0831ad285fff937cafd2a853f20cc9ae92021",
+      "returned_sha_matches": true,
+      "changed_file_entries_visible": 2,
+      "status": "metadata_retrieved"
+    },
+    {
+      "id": "CVE-2023-26302",
+      "repo": "https://github.com/executablebooks/markdown-it-py",
+      "fix": "53ca3e9c2b9e9b295f6abf7f4ad2730a9b70f68c",
+      "returned_sha_matches": true,
+      "changed_file_entries_visible": 2,
+      "status": "metadata_retrieved"
+    },
+    {
+      "id": "CVE-2023-29483",
+      "repo": "https://github.com/rthalley/dnspython",
+      "fix": "0ea5ad0a4583e1f519b9bcc67cfac381230d9cf2",
+      "returned_sha_matches": true,
+      "changed_file_entries_visible": 4,
+      "status": "metadata_retrieved"
+    },
+    {
+      "id": "CVE-2023-32303",
+      "repo": "https://github.com/planetlabs/planet-client-python",
+      "fix": "d71415a83119c5e89d7b80d5f940d162376ee3b7",
+      "returned_sha_matches": true,
+      "changed_file_entries_visible": 2,
+      "status": "metadata_retrieved"
+    },
+    {
+      "id": "CVE-2023-32309",
+      "repo": "https://github.com/facelessuser/pymdown-extensions",
+      "fix": "b7bb4878d6017c03c8dc97c42d8d3bb6ee81db9d",
+      "returned_sha_matches": true,
+      "changed_file_entries_visible": 6,
+      "status": "metadata_retrieved"
+    },
+    {
+      "id": "CVE-2023-32681",
+      "repo": "https://github.com/psf/requests",
+      "fix": "74ea7cf7a6a27a4eeb2ae24e162bcc942a6706d5",
+      "returned_sha_matches": true,
+      "changed_file_entries_visible": 2,
+      "status": "metadata_retrieved"
+    },
+    {
+      "id": "CVE-2023-34457",
+      "repo": "https://github.com/MechanicalSoup/MechanicalSoup",
+      "fix": "d57c4a269bba3b9a0c5bfa20292955b849006d9e",
+      "returned_sha_matches": true,
+      "changed_file_entries_visible": 5,
+      "status": "metadata_retrieved"
+    }
+  ],
+  "limitations": [
+    "Commit metadata and visible changed file entry count only; file status, parent revision, patch bytes, per-project license and runtime not established.",
+    "The upstream harness license does not license third-party projects.",
+    "No scan, JUnit, Docker, CodeTwin repair, vulnerability execution or policy verdict.",
+    "Do not use as admitted pilot cases or modify seeded selection based on results."
+  ]
+}

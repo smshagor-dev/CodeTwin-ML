@@ -1,0 +1,234 @@
+{
+  "kind": "connector_source_byte_identity_observation",
+  "case_id": "CVE-2021-32839",
+  "repository": "andialbrecht/sqlparse",
+  "method": "Retrieved each unique package file at its pinned revision as base64 from GitHub; decoded bytes, recomputed Git SHA-1 over blob header and content, compared to pinned inventory SHA and byte count. SHA-1 implementation checked against standard abc test vector.",
+  "package_file_references": 42,
+  "unique_blobs": 22,
+  "matched": 22,
+  "files": [
+    {
+      "path": "sqlparse/__init__.py",
+      "git_blob": "bb9b88a53cce16737c3f3d553055b810d25f23a1",
+      "bytes": 2185,
+      "matched_recomputed_git_sha1": true,
+      "revisions": [
+        "e66046785b816e5c2d22f101f36faefd19c4a771",
+        "8238a9e450ed1524e40cb3a8b0b3c00606903aeb"
+      ]
+    },
+    {
+      "path": "sqlparse/__main__.py",
+      "git_blob": "2bf25132fc87fc8d26d2fb49c50970f885a3b1e0",
+      "bytes": 610,
+      "matched_recomputed_git_sha1": true,
+      "revisions": [
+        "e66046785b816e5c2d22f101f36faefd19c4a771",
+        "8238a9e450ed1524e40cb3a8b0b3c00606903aeb"
+      ]
+    },
+    {
+      "path": "sqlparse/cli.py",
+      "git_blob": "7a8aacbf51a2df2835faf417e3c6e087a877ce8e",
+      "bytes": 5712,
+      "matched_recomputed_git_sha1": true,
+      "revisions": [
+        "e66046785b816e5c2d22f101f36faefd19c4a771",
+        "8238a9e450ed1524e40cb3a8b0b3c00606903aeb"
+      ]
+    },
+    {
+      "path": "sqlparse/engine/__init__.py",
+      "git_blob": "6d54d5141bc802f867c3b9472ef376360d65fb87",
+      "bytes": 447,
+      "matched_recomputed_git_sha1": true,
+      "revisions": [
+        "e66046785b816e5c2d22f101f36faefd19c4a771",
+        "8238a9e450ed1524e40cb3a8b0b3c00606903aeb"
+      ]
+    },
+    {
+      "path": "sqlparse/engine/filter_stack.py",
+      "git_blob": "9665a224ab11ec60e04bab498b2c7a6f73299b77",
+      "bytes": 1193,
+      "matched_recomputed_git_sha1": true,
+      "revisions": [
+        "e66046785b816e5c2d22f101f36faefd19c4a771",
+        "8238a9e450ed1524e40cb3a8b0b3c00606903aeb"
+      ]
+    },
+    {
+      "path": "sqlparse/engine/grouping.py",
+      "git_blob": "175ae8e5f300ce0b4b1c5ddda5e3bf67f23a9785",
+      "bytes": 13492,
+      "matched_recomputed_git_sha1": true,
+      "revisions": [
+        "e66046785b816e5c2d22f101f36faefd19c4a771",
+        "8238a9e450ed1524e40cb3a8b0b3c00606903aeb"
+      ]
+    },
+    {
+      "path": "sqlparse/engine/statement_splitter.py",
+      "git_blob": "a991959a3a344099519d2cb270e92a1f408cd3eb",
+      "bytes": 3758,
+      "matched_recomputed_git_sha1": true,
+      "revisions": [
+        "e66046785b816e5c2d22f101f36faefd19c4a771",
+        "8238a9e450ed1524e40cb3a8b0b3c00606903aeb"
+      ]
+    },
+    {
+      "path": "sqlparse/exceptions.py",
+      "git_blob": "11285da0f2598dad0b62631abfb3c8f4556aa39f",
+      "bytes": 342,
+      "matched_recomputed_git_sha1": true,
+      "revisions": [
+        "e66046785b816e5c2d22f101f36faefd19c4a771",
+        "8238a9e450ed1524e40cb3a8b0b3c00606903aeb"
+      ]
+    },
+    {
+      "path": "sqlparse/filters/__init__.py",
+      "git_blob": "5bd6b32502de10ce5ce045f1039b214c743e2efb",
+      "bytes": 1242,
+      "matched_recomputed_git_sha1": true,
+      "revisions": [
+        "e66046785b816e5c2d22f101f36faefd19c4a771",
+        "8238a9e450ed1524e40cb3a8b0b3c00606903aeb"
+      ]
+    },
+    {
+      "path": "sqlparse/filters/aligned_indent.py",
+      "git_blob": "dc60926390781758f50c0e01e190a60b1b794443",
+      "bytes": 5110,
+      "matched_recomputed_git_sha1": true,
+      "revisions": [
+        "e66046785b816e5c2d22f101f36faefd19c4a771",
+        "8238a9e450ed1524e40cb3a8b0b3c00606903aeb"
+      ]
+    },
+    {
+      "path": "sqlparse/filters/others.py",
+      "git_blob": "e0e1ca1976c3b74464ed4bb6dbbc86e961d878b3",
+      "bytes": 5012,
+      "matched_recomputed_git_sha1": true,
+      "revisions": [
+        "e66046785b816e5c2d22f101f36faefd19c4a771"
+      ]
+    },
+    {
+      "path": "sqlparse/filters/output.py",
+      "git_blob": "253537e04ccf1b1b5526fe4485c9bd1d441967ae",
+      "bytes": 4001,
+      "matched_recomputed_git_sha1": true,
+      "revisions": [
+        "e66046785b816e5c2d22f101f36faefd19c4a771",
+        "8238a9e450ed1524e40cb3a8b0b3c00606903aeb"
+      ]
+    },
+    {
+      "path": "sqlparse/filters/reindent.py",
+      "git_blob": "9fb232f02dd46ffcec64ec3fc770818c35929938",
+      "bytes": 9549,
+      "matched_recomputed_git_sha1": true,
+      "revisions": [
+        "e66046785b816e5c2d22f101f36faefd19c4a771",
+        "8238a9e450ed1524e40cb3a8b0b3c00606903aeb"
+      ]
+    },
+    {
+      "path": "sqlparse/filters/right_margin.py",
+      "git_blob": "3e670562342b12ab812eb28b0dff41839a87374f",
+      "bytes": 1543,
+      "matched_recomputed_git_sha1": true,
+      "revisions": [
+        "e66046785b816e5c2d22f101f36faefd19c4a771",
+        "8238a9e450ed1524e40cb3a8b0b3c00606903aeb"
+      ]
+    },
+    {
+      "path": "sqlparse/filters/tokens.py",
+      "git_blob": "cc00a844f2e9f3ff1041acf8777641c66a3ce6d4",
+      "bytes": 1553,
+      "matched_recomputed_git_sha1": true,
+      "revisions": [
+        "e66046785b816e5c2d22f101f36faefd19c4a771",
+        "8238a9e450ed1524e40cb3a8b0b3c00606903aeb"
+      ]
+    },
+    {
+      "path": "sqlparse/formatter.py",
+      "git_blob": "1d1871cf802d2307105923db53634f982418886e",
+      "bytes": 7566,
+      "matched_recomputed_git_sha1": true,
+      "revisions": [
+        "e66046785b816e5c2d22f101f36faefd19c4a771",
+        "8238a9e450ed1524e40cb3a8b0b3c00606903aeb"
+      ]
+    },
+    {
+      "path": "sqlparse/keywords.py",
+      "git_blob": "68506282339fc368e47a28d06253695dc09cfd76",
+      "bytes": 29560,
+      "matched_recomputed_git_sha1": true,
+      "revisions": [
+        "e66046785b816e5c2d22f101f36faefd19c4a771",
+        "8238a9e450ed1524e40cb3a8b0b3c00606903aeb"
+      ]
+    },
+    {
+      "path": "sqlparse/lexer.py",
+      "git_blob": "4397f18547638ddf7bdf002459ccdb921a680f05",
+      "bytes": 2453,
+      "matched_recomputed_git_sha1": true,
+      "revisions": [
+        "e66046785b816e5c2d22f101f36faefd19c4a771",
+        "8238a9e450ed1524e40cb3a8b0b3c00606903aeb"
+      ]
+    },
+    {
+      "path": "sqlparse/sql.py",
+      "git_blob": "6a32c26a34c70ad0f406ffbe093c3a5823c8eb42",
+      "bytes": 20472,
+      "matched_recomputed_git_sha1": true,
+      "revisions": [
+        "e66046785b816e5c2d22f101f36faefd19c4a771",
+        "8238a9e450ed1524e40cb3a8b0b3c00606903aeb"
+      ]
+    },
+    {
+      "path": "sqlparse/tokens.py",
+      "git_blob": "d92bbdcfd473e18b43e743df01b5ff124b9388ba",
+      "bytes": 1661,
+      "matched_recomputed_git_sha1": true,
+      "revisions": [
+        "e66046785b816e5c2d22f101f36faefd19c4a771",
+        "8238a9e450ed1524e40cb3a8b0b3c00606903aeb"
+      ]
+    },
+    {
+      "path": "sqlparse/utils.py",
+      "git_blob": "299a84cc464afdd27c925d86c7a4fdd3f66b3048",
+      "bytes": 3441,
+      "matched_recomputed_git_sha1": true,
+      "revisions": [
+        "e66046785b816e5c2d22f101f36faefd19c4a771",
+        "8238a9e450ed1524e40cb3a8b0b3c00606903aeb"
+      ]
+    },
+    {
+      "path": "sqlparse/filters/others.py",
+      "git_blob": "6905f2d6b80219c38e90859fc44ad79821ae63d9",
+      "bytes": 5180,
+      "matched_recomputed_git_sha1": true,
+      "revisions": [
+        "8238a9e450ed1524e40cb3a8b0b3c00606903aeb"
+      ]
+    }
+  ],
+  "limitations": [
+    "Only sqlparse package files, not complete repository trees or tests",
+    "Bytes verified in connector execution; not materialized in the local Python runtime",
+    "No source execution, independent attestation, or benchmark admission"
+  ]
+}

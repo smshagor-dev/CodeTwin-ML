@@ -1,0 +1,4 @@
+# Research artifacts may contain confidential source code and sensitive test data.
+outputs/
+evidence/private/
+evidence/raw/

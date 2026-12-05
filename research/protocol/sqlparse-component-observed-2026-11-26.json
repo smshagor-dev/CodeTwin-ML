@@ -1,0 +1,178 @@
+{
+  "kind": "bounded_upstream_component_microbenchmark",
+  "project": "andialbrecht/sqlparse",
+  "case_id": "CVE-2021-32839",
+  "upstream_pins": {
+    "before": "e66046785b816e5c2d22f101f36faefd19c4a771",
+    "after": "8238a9e450ed1524e40cb3a8b0b3c00606903aeb"
+  },
+  "source_path": "sqlparse/filters/others.py",
+  "python": "3.13.5 (main, Jul 15 2026, 20:25:40) [GCC 14.2.0]",
+  "platform": "Linux-6.18.57-x86_64-with-glibc2.41",
+  "clock": "perf_counter_ns",
+  "controls": [
+    {
+      "before": null,
+      "after": null,
+      "equal": true
+    },
+    {
+      "before": "\n",
+      "after": "\n",
+      "equal": true
+    },
+    {
+      "before": "\r",
+      "after": "\r",
+      "equal": true
+    },
+    {
+      "before": "\r\n",
+      "after": "\r\n",
+      "equal": true
+    },
+    {
+      "before": "\r\n\r\n",
+      "after": "\r\n\r\n",
+      "equal": true
+    },
+    {
+      "before": "\n",
+      "after": "\n",
+      "equal": true
+    }
+  ],
+  "rows": [
+    {
+      "crlf_pairs": 4,
+      "samples_ns": {
+        "before": [
+          8203,
+          6419,
+          6510,
+          5819,
+          5828,
+          5849,
+          5869,
+          5829,
+          5899
+        ],
+        "after": [
+          2875,
+          2053,
+          2083,
+          1883,
+          1792,
+          2003,
+          1763,
+          1723,
+          1753
+        ]
+      },
+      "median_ns": {
+        "before": 5869,
+        "after": 1883
+      }
+    },
+    {
+      "crlf_pairs": 8,
+      "samples_ns": {
+        "before": [
+          104637,
+          103356,
+          101684,
+          104187,
+          101292,
+          101122,
+          101012,
+          101353,
+          102324
+        ],
+        "after": [
+          6349,
+          5528,
+          5548,
+          58078,
+          5358,
+          5408,
+          5338,
+          5258,
+          5859
+        ]
+      },
+      "median_ns": {
+        "before": 101684,
+        "after": 5528
+      }
+    },
+    {
+      "crlf_pairs": 12,
+      "samples_ns": {
+        "before": [
+          1713590,
+          1753219,
+          1925639,
+          1757546,
+          1690265,
+          1777436,
+          1691167,
+          1679960,
+          1679789
+        ],
+        "after": [
+          12509,
+          11827,
+          12949,
+          11868,
+          12769,
+          12038,
+          12519,
+          11617,
+          11998
+        ]
+      },
+      "median_ns": {
+        "before": 1713590,
+        "after": 12038
+      }
+    },
+    {
+      "crlf_pairs": 16,
+      "samples_ns": {
+        "before": [
+          28027156,
+          27526453,
+          27525441,
+          27353367,
+          26670144,
+          27053601,
+          26775272,
+          26934561,
+          27108493
+        ],
+        "after": [
+          25619,
+          21072,
+          23756,
+          19119,
+          23145,
+          19990,
+          24587,
+          19750,
+          23485
+        ]
+      },
+      "median_ns": {
+        "before": 27108493,
+        "after": 23145
+      }
+    }
+  ],
+  "limitations": [
+    "isolated regex expressions only",
+    "not full project execution",
+    "no Docker or independent oracle",
+    "no CodeTwin baseline or proposed method comparison",
+    "single environment; descriptive timings only"
+  ]
+}
