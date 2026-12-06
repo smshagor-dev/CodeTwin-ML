@@ -24,16 +24,25 @@ fn real_scan_detects_python_request_to_os_system_flow() {
 
     let flows = security_flow::list_flows(db.connection(), &a.project_id, &a.run_id).unwrap();
     // One unsanitized rung-4 flow in vuln.py, one sanitized flow in safe.py.
-    let vuln: Vec<_> = flows.iter().filter(|f| f.source_relative_path == "vuln.py").collect();
+    let vuln: Vec<_> = flows
+        .iter()
+        .filter(|f| f.source_relative_path == "vuln.py")
+        .collect();
     assert_eq!(vuln.len(), 1);
     assert_eq!(vuln[0].confidence_rung, 4, "verified data-flow rung");
     assert!(!vuln[0].sanitized);
     assert_eq!(vuln[0].cwe.as_deref(), Some("CWE-78"));
     assert_eq!(vuln[0].sink_symbol.as_deref(), Some("os.system"));
 
-    let safe: Vec<_> = flows.iter().filter(|f| f.source_relative_path == "safe.py").collect();
+    let safe: Vec<_> = flows
+        .iter()
+        .filter(|f| f.source_relative_path == "safe.py")
+        .collect();
     assert_eq!(safe.len(), 1);
-    assert!(safe[0].sanitized, "the sanitized control is not a confirmed vulnerability");
+    assert!(
+        safe[0].sanitized,
+        "the sanitized control is not a confirmed vulnerability"
+    );
 
     // The security-flow stage has its own completed execution record.
     let run = security_flow::load_run(db.connection(), &a.project_id, &a.run_id)
@@ -50,13 +59,19 @@ fn real_scan_detects_python_request_to_os_system_flow() {
     let b = service.index_project(dir.path()).unwrap();
     let flows_b = security_flow::list_flows(db.connection(), &b.project_id, &b.run_id).unwrap();
     assert!(
-        flows_b.iter().filter(|f| f.source_relative_path == "vuln.py").all(|f| f.sanitized),
+        flows_b
+            .iter()
+            .filter(|f| f.source_relative_path == "vuln.py")
+            .all(|f| f.sanitized),
         "the fixed file no longer has an unsanitized flow"
     );
 
     // Historical A immutable.
-    let flows_a_again = security_flow::list_flows(db.connection(), &a.project_id, &a.run_id).unwrap();
-    assert!(flows_a_again.iter().any(|f| f.source_relative_path == "vuln.py" && !f.sanitized));
+    let flows_a_again =
+        security_flow::list_flows(db.connection(), &a.project_id, &a.run_id).unwrap();
+    assert!(flows_a_again
+        .iter()
+        .any(|f| f.source_relative_path == "vuln.py" && !f.sanitized));
 }
 
 #[test]
@@ -68,9 +83,14 @@ fn real_scan_detects_js_request_to_exec_flow() {
     )
     .unwrap();
     let db = Database::open_in_memory().unwrap();
-    let run = ProjectIndexService::new(&db).index_project(dir.path()).unwrap();
+    let run = ProjectIndexService::new(&db)
+        .index_project(dir.path())
+        .unwrap();
     let flows = security_flow::list_flows(db.connection(), &run.project_id, &run.run_id).unwrap();
-    let js: Vec<_> = flows.iter().filter(|f| f.language == "JavaScript").collect();
+    let js: Vec<_> = flows
+        .iter()
+        .filter(|f| f.language == "JavaScript")
+        .collect();
     assert_eq!(js.len(), 1, "one JS command-injection flow");
     assert_eq!(js[0].cwe.as_deref(), Some("CWE-78"));
     assert!(!js[0].sanitized);
@@ -90,7 +110,9 @@ fn real_scan_detects_go_formvalue_to_exec_flow() {
     )
     .unwrap();
     let db = Database::open_in_memory().unwrap();
-    let run = ProjectIndexService::new(&db).index_project(dir.path()).unwrap();
+    let run = ProjectIndexService::new(&db)
+        .index_project(dir.path())
+        .unwrap();
     let go: Vec<_> = security_flow::list_flows(db.connection(), &run.project_id, &run.run_id)
         .unwrap()
         .into_iter()
@@ -110,7 +132,9 @@ fn real_scan_detects_java_get_parameter_to_exec_flow() {
     )
     .unwrap();
     let db = Database::open_in_memory().unwrap();
-    let run = ProjectIndexService::new(&db).index_project(dir.path()).unwrap();
+    let run = ProjectIndexService::new(&db)
+        .index_project(dir.path())
+        .unwrap();
     let java: Vec<_> = security_flow::list_flows(db.connection(), &run.project_id, &run.run_id)
         .unwrap()
         .into_iter()
@@ -191,14 +215,12 @@ fn real_scan_interprocedural_ambiguous_or_missing_callee_produces_no_flow() {
         "import os\ndef run_cmd(cmd):\n    os.system(cmd)\n",
     )
     .unwrap();
-    fs::write(
-        dir.path().join("b.py"),
-        "def run_cmd(other):\n    pass\n",
-    )
-    .unwrap();
+    fs::write(dir.path().join("b.py"), "def run_cmd(other):\n    pass\n").unwrap();
 
     let db = Database::open_in_memory().unwrap();
-    let run = ProjectIndexService::new(&db).index_project(dir.path()).unwrap();
+    let run = ProjectIndexService::new(&db)
+        .index_project(dir.path())
+        .unwrap();
     let flows = security_flow::list_flows(db.connection(), &run.project_id, &run.run_id).unwrap();
     assert!(
         !flows
@@ -245,7 +267,10 @@ fn real_scan_cross_boundary_rest_egress_is_rung3_and_requires_resolution() {
         .collect();
     assert_eq!(egress_a.len(), 1, "exactly one resolved REST crossing; the dynamic external call is unresolved and not a crossing");
     let f = &egress_a[0];
-    assert_eq!(f.confidence_rung, 3, "a boundary crossing is rung-3, never rung-4");
+    assert_eq!(
+        f.confidence_rung, 3,
+        "a boundary crossing is rung-3, never rung-4"
+    );
     assert_eq!(f.source_relative_path, "gateway.ts");
     assert_eq!(f.source_symbol.as_deref(), Some("req.query"));
     assert_eq!(f.sink_relative_path, "server.py");
@@ -276,7 +301,10 @@ fn real_scan_cross_boundary_rest_egress_is_rung3_and_requires_resolution() {
         .into_iter()
         .filter(|f| f.sink_kind == "rest_boundary_egress")
         .count();
-    assert_eq!(egress_b, 0, "an unresolved boundary carries no taint across");
+    assert_eq!(
+        egress_b, 0,
+        "an unresolved boundary carries no taint across"
+    );
 
     // Historical A is immutable.
     let egress_a_again = security_flow::list_flows(db.connection(), &a.project_id, &a.run_id)
@@ -284,7 +312,10 @@ fn real_scan_cross_boundary_rest_egress_is_rung3_and_requires_resolution() {
         .into_iter()
         .filter(|f| f.sink_kind == "rest_boundary_egress")
         .count();
-    assert_eq!(egress_a_again, 1, "A's cross-boundary history is unchanged by the rescan");
+    assert_eq!(
+        egress_a_again, 1,
+        "A's cross-boundary history is unchanged by the rescan"
+    );
 }
 
 #[test]
@@ -303,7 +334,9 @@ fn real_scan_rung4_flow_is_written_to_the_findings_store() {
     )
     .unwrap();
     let db = Database::open_in_memory().unwrap();
-    let run = ProjectIndexService::new(&db).index_project(dir.path()).unwrap();
+    let run = ProjectIndexService::new(&db)
+        .index_project(dir.path())
+        .unwrap();
 
     let (count, cwe, severity, akey): (i64, Option<String>, String, String) = db
         .connection()
@@ -314,7 +347,10 @@ fn real_scan_rung4_flow_is_written_to_the_findings_store() {
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )
         .unwrap();
-    assert_eq!(count, 1, "exactly the one unsanitized flow becomes a finding (safe.py does not)");
+    assert_eq!(
+        count, 1,
+        "exactly the one unsanitized flow becomes a finding (safe.py does not)"
+    );
     assert_eq!(cwe.as_deref(), Some("CWE-78"));
     assert_eq!(severity, "critical");
     assert_eq!(akey, "security_flow");
@@ -330,7 +366,11 @@ fn real_scan_rung4_flow_is_written_to_the_findings_store() {
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .unwrap();
-    assert_eq!(sink_file.as_deref(), Some("vuln.py"), "finding anchored at the sink file");
+    assert_eq!(
+        sink_file.as_deref(),
+        Some("vuln.py"),
+        "finding anchored at the sink file"
+    );
     let evidence: i64 = db
         .connection()
         .query_row(
@@ -347,7 +387,9 @@ fn project_without_python_records_unavailable_security_flow() {
     let dir = tempfile::tempdir().unwrap();
     fs::write(dir.path().join("README.md"), "# docs\n").unwrap();
     let db = Database::open_in_memory().unwrap();
-    let run = ProjectIndexService::new(&db).index_project(dir.path()).unwrap();
+    let run = ProjectIndexService::new(&db)
+        .index_project(dir.path())
+        .unwrap();
     let rec = security_flow::load_run(db.connection(), &run.project_id, &run.run_id)
         .unwrap()
         .expect("record even when no python");

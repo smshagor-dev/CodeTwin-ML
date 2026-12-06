@@ -24,8 +24,14 @@ fn spring_controller_routes_are_indexed_with_rescan_and_history() {
     let service = ProjectIndexService::new(&db);
     let a = service.index_project(dir.path()).unwrap();
     let a_routes = routes(&db, &a.project_id, &a.run_id);
-    assert!(a_routes.contains(&"GET /api/users/{id}".to_string()), "spring GET: {a_routes:?}");
-    assert!(a_routes.contains(&"POST /api/users".to_string()), "spring POST: {a_routes:?}");
+    assert!(
+        a_routes.contains(&"GET /api/users/{id}".to_string()),
+        "spring GET: {a_routes:?}"
+    );
+    assert!(
+        a_routes.contains(&"POST /api/users".to_string()),
+        "spring POST: {a_routes:?}"
+    );
 
     // Rescan B: replace the GET handler with a DELETE one.
     fs::write(
@@ -35,12 +41,21 @@ fn spring_controller_routes_are_indexed_with_rescan_and_history() {
     .unwrap();
     let b = service.index_project(dir.path()).unwrap();
     let b_routes = routes(&db, &b.project_id, &b.run_id);
-    assert!(b_routes.contains(&"DELETE /api/users/{id}".to_string()), "spring DELETE after rescan: {b_routes:?}");
-    assert!(!b_routes.contains(&"GET /api/users/{id}".to_string()), "the removed GET is gone from B");
+    assert!(
+        b_routes.contains(&"DELETE /api/users/{id}".to_string()),
+        "spring DELETE after rescan: {b_routes:?}"
+    );
+    assert!(
+        !b_routes.contains(&"GET /api/users/{id}".to_string()),
+        "the removed GET is gone from B"
+    );
 
     // Historical run A is immutable.
     let a_again = routes(&db, &a.project_id, &a.run_id);
-    assert!(a_again.contains(&"GET /api/users/{id}".to_string()), "run A route history unchanged");
+    assert!(
+        a_again.contains(&"GET /api/users/{id}".to_string()),
+        "run A route history unchanged"
+    );
 }
 
 #[test]
@@ -52,9 +67,14 @@ fn nestjs_controller_routes_are_indexed() {
     )
     .unwrap();
     let db = Database::open_in_memory().unwrap();
-    let run = ProjectIndexService::new(&db).index_project(dir.path()).unwrap();
+    let run = ProjectIndexService::new(&db)
+        .index_project(dir.path())
+        .unwrap();
     let r = routes(&db, &run.project_id, &run.run_id);
-    assert!(r.contains(&"GET /users/:id".to_string()), "nestjs GET: {r:?}");
+    assert!(
+        r.contains(&"GET /users/:id".to_string()),
+        "nestjs GET: {r:?}"
+    );
     assert!(r.contains(&"POST /users".to_string()), "nestjs POST: {r:?}");
 }
 
@@ -70,8 +90,14 @@ fn aspnet_controller_routes_are_indexed_with_rescan_and_history() {
     let service = ProjectIndexService::new(&db);
     let a = service.index_project(dir.path()).unwrap();
     let a_routes = routes(&db, &a.project_id, &a.run_id);
-    assert!(a_routes.contains(&"GET /api/users/{id}".to_string()), "aspnet GET: {a_routes:?}");
-    assert!(a_routes.contains(&"POST /api/users".to_string()), "aspnet POST: {a_routes:?}");
+    assert!(
+        a_routes.contains(&"GET /api/users/{id}".to_string()),
+        "aspnet GET: {a_routes:?}"
+    );
+    assert!(
+        a_routes.contains(&"POST /api/users".to_string()),
+        "aspnet POST: {a_routes:?}"
+    );
 
     // Rescan B: swap the GET for a DELETE.
     fs::write(
@@ -81,11 +107,20 @@ fn aspnet_controller_routes_are_indexed_with_rescan_and_history() {
     .unwrap();
     let b = service.index_project(dir.path()).unwrap();
     let b_routes = routes(&db, &b.project_id, &b.run_id);
-    assert!(b_routes.contains(&"DELETE /api/users/{id}".to_string()), "aspnet DELETE: {b_routes:?}");
-    assert!(!b_routes.contains(&"GET /api/users/{id}".to_string()), "removed GET gone from B");
+    assert!(
+        b_routes.contains(&"DELETE /api/users/{id}".to_string()),
+        "aspnet DELETE: {b_routes:?}"
+    );
+    assert!(
+        !b_routes.contains(&"GET /api/users/{id}".to_string()),
+        "removed GET gone from B"
+    );
 
     let a_again = routes(&db, &a.project_id, &a.run_id);
-    assert!(a_again.contains(&"GET /api/users/{id}".to_string()), "run A immutable");
+    assert!(
+        a_again.contains(&"GET /api/users/{id}".to_string()),
+        "run A immutable"
+    );
 }
 
 #[test]
@@ -98,12 +133,23 @@ fn rails_routes_rb_is_indexed_with_namespace_and_resources() {
     )
     .unwrap();
     let db = Database::open_in_memory().unwrap();
-    let run = ProjectIndexService::new(&db).index_project(dir.path()).unwrap();
+    let run = ProjectIndexService::new(&db)
+        .index_project(dir.path())
+        .unwrap();
     let r = routes(&db, &run.project_id, &run.run_id);
     assert!(r.contains(&"GET /users".to_string()), "rails index: {r:?}");
-    assert!(r.contains(&"DELETE /users/:id".to_string()), "rails destroy: {r:?}");
-    assert!(r.contains(&"GET /admin/reports".to_string()), "rails namespaced: {r:?}");
-    assert!(r.contains(&"GET /login".to_string()), "rails verb route: {r:?}");
+    assert!(
+        r.contains(&"DELETE /users/:id".to_string()),
+        "rails destroy: {r:?}"
+    );
+    assert!(
+        r.contains(&"GET /admin/reports".to_string()),
+        "rails namespaced: {r:?}"
+    );
+    assert!(
+        r.contains(&"GET /login".to_string()),
+        "rails verb route: {r:?}"
+    );
 }
 
 #[test]
@@ -115,6 +161,11 @@ fn plain_java_class_contributes_no_routes() {
     )
     .unwrap();
     let db = Database::open_in_memory().unwrap();
-    let run = ProjectIndexService::new(&db).index_project(dir.path()).unwrap();
-    assert!(routes(&db, &run.project_id, &run.run_id).is_empty(), "a non-controller class yields no routes");
+    let run = ProjectIndexService::new(&db)
+        .index_project(dir.path())
+        .unwrap();
+    assert!(
+        routes(&db, &run.project_id, &run.run_id).is_empty(),
+        "a non-controller class yields no routes"
+    );
 }

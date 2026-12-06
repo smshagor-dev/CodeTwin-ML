@@ -21,26 +21,40 @@ fn record_observation(
     let value_digest = salted_digest(project_id, value);
     let fingerprint = deterministic_id(
         "secret-finding",
-        &[project_id, observation.rule_id, relative_path, &value_digest],
+        &[
+            project_id,
+            observation.rule_id,
+            relative_path,
+            &value_digest,
+        ],
     );
-    let prior: Option<(String, Option<String>)> = tx.query_row(
-        "SELECT id,last_run_id FROM findings
+    let prior: Option<(String, Option<String>)> = tx
+        .query_row(
+            "SELECT id,last_run_id FROM findings
          WHERE project_id=?1 AND fingerprint=?2 AND analyzer_key=?3",
-        params![project_id, fingerprint, ANALYZER_KEY],
-        |row| Ok((row.get(0)?, row.get(1)?)),
-    ).optional()?;
+            params![project_id, fingerprint, ANALYZER_KEY],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
     // Deduplicate even if a secret appears repeatedly in one file, without
     // retaining a project-sized BTreeSet of all secret fingerprints.
-    if prior.as_ref().is_some_and(|(_, previous_run)| previous_run.as_deref() == Some(run_id)) {
+    if prior
+        .as_ref()
+        .is_some_and(|(_, previous_run)| previous_run.as_deref() == Some(run_id))
+    {
         return Ok(None);
     }
-    let finding_id = prior.as_ref().map(|(id, _)| id.clone())
+    let finding_id = prior
+        .as_ref()
+        .map(|(id, _)| id.clone())
         .unwrap_or_else(|| deterministic_id("finding", &[project_id, ANALYZER_KEY, &fingerprint]));
-    let file_id: Option<String> = tx.query_row(
-        "SELECT id FROM files WHERE project_id=?1 AND relative_path=?2 AND is_active=1",
-        params![project_id, relative_path],
-        |row| row.get(0),
-    ).optional()?;
+    let file_id: Option<String> = tx
+        .query_row(
+            "SELECT id FROM files WHERE project_id=?1 AND relative_path=?2 AND is_active=1",
+            params![project_id, relative_path],
+            |row| row.get(0),
+        )
+        .optional()?;
     let description = format!(
         "{} in {} (line {}). Preview: {}.{}",
         observation.title,
@@ -72,10 +86,19 @@ fn record_observation(
            rule_version=excluded.rule_version,last_seen=CURRENT_TIMESTAMP,
            last_run_id=excluded.last_run_id,resolved_at=NULL",
         params![
-            finding_id,project_id,run_id,observation.rule_id,
-            observation.severity.as_str(),observation.confidence,
-            observation.title,description,file_id,to_i64(observation.line),
-            fingerprint,secret_scanner::RULESET_VERSION,ANALYZER_KEY,
+            finding_id,
+            project_id,
+            run_id,
+            observation.rule_id,
+            observation.severity.as_str(),
+            observation.confidence,
+            observation.title,
+            description,
+            file_id,
+            to_i64(observation.line),
+            fingerprint,
+            secret_scanner::RULESET_VERSION,
+            ANALYZER_KEY,
         ],
     )?;
     tx.execute(
@@ -88,7 +111,9 @@ fn record_observation(
          ) VALUES(?1,?2,'secret_match',?3,?4,?4,?5,?6)",
         params![
             deterministic_id("secret-evidence", &[&finding_id]),
-            finding_id,relative_path,to_i64(observation.line),
+            finding_id,
+            relative_path,
+            to_i64(observation.line),
             format!("Redacted value: {}", observation.redacted),
             json!({
                 "rule_id":observation.rule_id,
@@ -96,7 +121,8 @@ fn record_observation(
                 "in_test_path":observation.in_test_path,
                 "remediation":observation.remediation,
                 "raw_value_persisted":false,
-            }).to_string(),
+            })
+            .to_string(),
         ],
     )?;
     Ok(Some(prior.is_none()))
@@ -149,7 +175,10 @@ pub(super) fn scan_streamed(
             continue;
         }
         files_considered = files_considered.saturating_add(1);
-        let Some(relative_path) = entry.path().strip_prefix(root).ok()
+        let Some(relative_path) = entry
+            .path()
+            .strip_prefix(root)
+            .ok()
             .and_then(|path| path.to_str())
             .and_then(|path| normalize_relative_path(path, false))
         else {
@@ -158,8 +187,13 @@ pub(super) fn scan_streamed(
             continue;
         };
         let before = match fs::symlink_metadata(entry.path()) {
-            Ok(value) if value.is_file() && !value.file_type().is_symlink()
-                && value.len() <= MAX_FILE_BYTES => value,
+            Ok(value)
+                if value.is_file()
+                    && !value.file_type().is_symlink()
+                    && value.len() <= MAX_FILE_BYTES =>
+            {
+                value
+            }
             _ => {
                 coverage_complete = false;
                 files_skipped = files_skipped.saturating_add(1);
@@ -221,20 +255,22 @@ pub(super) fn scan_streamed(
         }
         files_scanned = files_scanned.saturating_add(1);
         for finding in secret_scanner::scan_text(&relative_path, &text) {
-            if text.get(finding.secret_range.0..finding.secret_range.1).is_none() {
+            if text
+                .get(finding.secret_range.0..finding.secret_range.1)
+                .is_none()
+            {
                 coverage_complete = false;
                 continue;
             }
             // Every new/changed redacted evidence receipt is persisted
             // immediately in the one atomic run transaction.
             // Already-seen or invalid findings return None; never double-count.
-            if let Some(new) = record_observation(
-                &tx, project_id, run_id, &relative_path, &text, &finding,
-            )? {
+            if let Some(new) =
+                record_observation(&tx, project_id, run_id, &relative_path, &text, &finding)?
+            {
                 observations = observations.saturating_add(1);
                 if finding.in_test_path {
-                    observations_in_test_paths =
-                        observations_in_test_paths.saturating_add(1);
+                    observations_in_test_paths = observations_in_test_paths.saturating_add(1);
                 }
                 if new {
                     findings_opened = findings_opened.saturating_add(1);
@@ -250,7 +286,7 @@ pub(super) fn scan_streamed(
                     last_run_id=?3
              WHERE project_id=?1 AND analyzer_key=?2 AND status='open'
                AND (last_run_id IS NULL OR last_run_id<>?3)",
-            params![project_id,ANALYZER_KEY,run_id],
+            params![project_id, ANALYZER_KEY, run_id],
         )?
     } else {
         0
@@ -263,21 +299,35 @@ pub(super) fn scan_streamed(
            findings_refreshed,findings_resolved
          ) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
         params![
-            run_id, i64::from(coverage_complete), to_i64(files_considered),
-            to_i64(files_scanned),to_i64(files_skipped),to_i64(observations),
-            to_i64(observations_in_test_paths),to_i64(findings_opened),
-            to_i64(findings_refreshed),to_i64(findings_resolved),
+            run_id,
+            i64::from(coverage_complete),
+            to_i64(files_considered),
+            to_i64(files_scanned),
+            to_i64(files_skipped),
+            to_i64(observations),
+            to_i64(observations_in_test_paths),
+            to_i64(findings_opened),
+            to_i64(findings_refreshed),
+            to_i64(findings_resolved),
         ],
     )?;
     let duration_ms = elapsed_ms(started);
     finish_run(&tx, run_id, AnalysisStatus::Completed, duration_ms)?;
     tx.commit()?;
     Ok(SecretScanSummary {
-        project_id:project_id.to_owned(),run_id:run_id.to_owned(),
-        status:AnalysisStatus::Completed,coverage_complete,
-        files_considered,files_scanned,files_skipped,observations,
-        observations_in_test_paths,findings_opened,findings_refreshed,
-        findings_resolved,duration_ms,
+        project_id: project_id.to_owned(),
+        run_id: run_id.to_owned(),
+        status: AnalysisStatus::Completed,
+        coverage_complete,
+        files_considered,
+        files_scanned,
+        files_skipped,
+        observations,
+        observations_in_test_paths,
+        findings_opened,
+        findings_refreshed,
+        findings_resolved,
+        duration_ms,
     })
 }
 
@@ -287,38 +337,49 @@ mod tests {
 
     #[test]
     fn repeated_secret_is_deduplicated_and_partial_scan_never_resolves_it() {
-        let folder=tempfile::tempdir().unwrap();
-        let token=format!(
-            "ghp_{}", "Ab3dE6gH9jK2mN5pQ8sT1vW4yZ7cF0".chars()
-                .cycle().take(36).collect::<String>()
+        let folder = tempfile::tempdir().unwrap();
+        let token = format!(
+            "ghp_{}",
+            "Ab3dE6gH9jK2mN5pQ8sT1vW4yZ7cF0"
+                .chars()
+                .cycle()
+                .take(36)
+                .collect::<String>()
         );
         fs::write(
             folder.path().join("credentials.js"),
             format!("const token = '{token}';\nconst copy = '{token}';\n"),
-        ).unwrap();
-        let db=Database::open_in_memory().unwrap();
-        let project=crate::ProjectIndexService::new(&db)
-            .index_project(folder.path()).unwrap().project_id;
-        let service=SecretScanningService::new(&db);
-        let first=service.scan_project(&project).unwrap();
-        assert_eq!(first.observations,1);
-        assert_eq!(first.findings_opened,1);
-        let again=service.scan_project(&project).unwrap();
-        assert_eq!(again.observations,1);
-        assert_eq!(again.findings_refreshed,1);
-        assert_eq!(again.findings_opened,0);
-        fs::write(folder.path().join("credentials.js"),"export const ok = 1;").unwrap();
-        let extra=fs::File::create(folder.path().join("too_large.txt")).unwrap();
-        extra.set_len(MAX_FILE_BYTES+1).unwrap();
-        let partial=service.scan_project(&project).unwrap();
+        )
+        .unwrap();
+        let db = Database::open_in_memory().unwrap();
+        let project = crate::ProjectIndexService::new(&db)
+            .index_project(folder.path())
+            .unwrap()
+            .project_id;
+        let service = SecretScanningService::new(&db);
+        let first = service.scan_project(&project).unwrap();
+        assert_eq!(first.observations, 1);
+        assert_eq!(first.findings_opened, 1);
+        let again = service.scan_project(&project).unwrap();
+        assert_eq!(again.observations, 1);
+        assert_eq!(again.findings_refreshed, 1);
+        assert_eq!(again.findings_opened, 0);
+        fs::write(folder.path().join("credentials.js"), "export const ok = 1;").unwrap();
+        let extra = fs::File::create(folder.path().join("too_large.txt")).unwrap();
+        extra.set_len(MAX_FILE_BYTES + 1).unwrap();
+        let partial = service.scan_project(&project).unwrap();
         assert!(!partial.coverage_complete);
-        assert_eq!(partial.findings_resolved,0);
-        let retained:String=db.connection().query_row(
-            "SELECT status FROM findings WHERE project_id=?1
+        assert_eq!(partial.findings_resolved, 0);
+        let retained: String = db
+            .connection()
+            .query_row(
+                "SELECT status FROM findings WHERE project_id=?1
              AND analyzer_key='secret_scanning' LIMIT 1",
-            [&project],|row|row.get(0),
-        ).unwrap();
-        assert_eq!(retained,"open");
+                [&project],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(retained, "open");
     }
 
     #[test]
@@ -327,7 +388,9 @@ mod tests {
         fs::write(folder.path().join("root.js"), "const nothing = 1;").unwrap();
         let db = Database::open_in_memory().unwrap();
         let id = crate::ProjectIndexService::new(&db)
-            .index_project(folder.path()).unwrap().project_id;
+            .index_project(folder.path())
+            .unwrap()
+            .project_id;
         let mut nested = folder.path().to_path_buf();
         for _ in 0..26 {
             nested.push("d");
@@ -345,13 +408,22 @@ mod tests {
         fs::write(folder.path().join("root.js"), "export const value = 1;").unwrap();
         let db = Database::open_in_memory().unwrap();
         let id = crate::ProjectIndexService::new(&db)
-            .index_project(folder.path()).unwrap().project_id;
-        fs::write(folder.path().join("long.js"), "a".repeat(secret_scanner::MAX_LINE_BYTES + 1))
-            .unwrap();
+            .index_project(folder.path())
+            .unwrap()
+            .project_id;
+        fs::write(
+            folder.path().join("long.js"),
+            "a".repeat(secret_scanner::MAX_LINE_BYTES + 1),
+        )
+        .unwrap();
         fs::write(
             folder.path().join("suppressed.js"),
-            format!("const value = true; // {}\n", secret_scanner::SUPPRESSION_MARKER),
-        ).unwrap();
+            format!(
+                "const value = true; // {}\n",
+                secret_scanner::SUPPRESSION_MARKER
+            ),
+        )
+        .unwrap();
         let summary = SecretScanningService::new(&db).scan_project(&id).unwrap();
         assert!(!summary.coverage_complete);
         assert_eq!(summary.findings_resolved, 0);
@@ -364,7 +436,9 @@ mod tests {
         fs::write(folder.path().join("root.js"), "const nothing = 1;").unwrap();
         let db = Database::open_in_memory().unwrap();
         let id = crate::ProjectIndexService::new(&db)
-            .index_project(folder.path()).unwrap().project_id;
+            .index_project(folder.path())
+            .unwrap()
+            .project_id;
         let file = fs::File::create(folder.path().join("large.txt")).unwrap();
         file.set_len(MAX_FILE_BYTES + 1).unwrap();
         let scan = SecretScanningService::new(&db).scan_project(&id).unwrap();

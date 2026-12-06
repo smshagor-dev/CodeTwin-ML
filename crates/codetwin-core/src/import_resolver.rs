@@ -42,12 +42,16 @@ pub fn resolve_import_with_php_psr4(
     php_psr4_roots: &[PhpPsr4Root],
 ) -> ResolvedImport {
     resolve_import_with_lookup(
-        source_relative_path, source_language, raw_specifier,
-        case_insensitive, php_psr4_roots,
-        |identity| Ok::<Option<String>, std::convert::Infallible>(
-            files_by_identity.get(identity).cloned()
-        ),
-    ).expect("in-memory import lookup cannot fail")
+        source_relative_path,
+        source_language,
+        raw_specifier,
+        case_insensitive,
+        php_psr4_roots,
+        |identity| {
+            Ok::<Option<String>, std::convert::Infallible>(files_by_identity.get(identity).cloned())
+        },
+    )
+    .expect("in-memory import lookup cannot fail")
 }
 
 /// Resolve using an on-demand target identity lookup, so a multi-million-file
@@ -128,7 +132,6 @@ pub fn resolve_import_with_lookup<E>(
         target_file_id: None,
     })
 }
-
 
 fn relative_import_base(source_relative_path: &str, specifier: &str) -> Option<String> {
     let normalized_source = normalize_relative_path(source_relative_path, false)?;

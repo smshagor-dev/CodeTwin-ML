@@ -276,9 +276,8 @@ impl CoreToolRuntime {
                 }))
             }
             "coverage.summary" => {
-                let Some(run_id) =
-                    crate::line_ledger::latest_run_id(db.connection(), project_id)
-                        .map_err(|e| e.to_string())?
+                let Some(run_id) = crate::line_ledger::latest_run_id(db.connection(), project_id)
+                    .map_err(|e| e.to_string())?
                 else {
                     return Ok(json!({
                         "available": false,
@@ -331,9 +330,8 @@ impl CoreToolRuntime {
                 }
                 // No assessment snapshot yet: compute on the fly for the latest
                 // index run (routes/lines snapshot-scoped; findings = that run's).
-                let Some(run_id) =
-                    crate::line_ledger::latest_run_id(db.connection(), project_id)
-                        .map_err(|e| e.to_string())?
+                let Some(run_id) = crate::line_ledger::latest_run_id(db.connection(), project_id)
+                    .map_err(|e| e.to_string())?
                 else {
                     return Ok(json!({
                         "available": false,
@@ -363,8 +361,7 @@ impl CoreToolRuntime {
                 }
                 let language = args.get("language").and_then(Value::as_str);
                 let limit = Self::limit(args, 5, 20);
-                let catalog =
-                    dataset_benchmark::Catalog::embedded().map_err(|e| e.to_string())?;
+                let catalog = dataset_benchmark::Catalog::embedded().map_err(|e| e.to_string())?;
                 let result = dataset_benchmark::retrieval::retrieve_by_cwe(
                     &catalog, root, cwe, language, limit,
                 );

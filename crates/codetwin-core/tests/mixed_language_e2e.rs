@@ -28,7 +28,11 @@ fn build_fixture(root: &Path) {
         "src/lib.rs",
         "#[link(name = \"crypto\")]\nextern \"C\" {\n    fn encrypt(x: i32) -> i32;\n    fn missing_symbol(x: i32) -> i32;\n}\n\n#[no_mangle]\npub extern \"C\" fn rust_entry(x: i32) -> i32 { x + 1 }\n",
     );
-    write(root, "native/crypto.c", "int encrypt(int x) {\n  return x ^ 7;\n}\n");
+    write(
+        root,
+        "native/crypto.c",
+        "int encrypt(int x) {\n  return x ^ 7;\n}\n",
+    );
 
     // ---- REST: a TS gateway calls a Python FastAPI route (resolved) and an
     //      external API (unresolved). ----
@@ -102,7 +106,11 @@ fn build_fixture(root: &Path) {
 }
 
 fn taint_edges(graph: &SecurityGraph) -> Vec<&codetwin_core::security_graph::GraphEdge> {
-    graph.edges.iter().filter(|e| e.category == "taint").collect()
+    graph
+        .edges
+        .iter()
+        .filter(|e| e.category == "taint")
+        .collect()
 }
 
 #[test]
@@ -111,16 +119,42 @@ fn mixed_language_project_exercises_every_boundary_end_to_end() {
     build_fixture(dir.path());
 
     let db = Database::open_in_memory().unwrap();
-    let run = ProjectIndexService::new(&db).index_project(dir.path()).unwrap();
+    let run = ProjectIndexService::new(&db)
+        .index_project(dir.path())
+        .unwrap();
     let g = build_graph(db.connection(), &run.project_id, &GraphQuery::default()).unwrap();
 
     // Every boundary category is represented (FFI + REST + gRPC + IPC + taint + authz).
-    assert!(g.summary.ffi_edges >= 1, "FFI edges present: {:?}", g.summary);
-    assert!(g.summary.rest_edges >= 1, "REST edges present: {:?}", g.summary);
-    assert!(g.summary.grpc_edges >= 1, "gRPC edges present: {:?}", g.summary);
-    assert!(g.summary.ipc_edges >= 1, "IPC edges present: {:?}", g.summary);
-    assert!(g.summary.taint_edges >= 2, "python + js taint flows present: {:?}", g.summary);
-    assert!(g.summary.authz_findings >= 1, "authorization findings present: {:?}", g.summary);
+    assert!(
+        g.summary.ffi_edges >= 1,
+        "FFI edges present: {:?}",
+        g.summary
+    );
+    assert!(
+        g.summary.rest_edges >= 1,
+        "REST edges present: {:?}",
+        g.summary
+    );
+    assert!(
+        g.summary.grpc_edges >= 1,
+        "gRPC edges present: {:?}",
+        g.summary
+    );
+    assert!(
+        g.summary.ipc_edges >= 1,
+        "IPC edges present: {:?}",
+        g.summary
+    );
+    assert!(
+        g.summary.taint_edges >= 2,
+        "python + js taint flows present: {:?}",
+        g.summary
+    );
+    assert!(
+        g.summary.authz_findings >= 1,
+        "authorization findings present: {:?}",
+        g.summary
+    );
 
     // gRPC: the Go client stub call resolves to the proto service (never invented).
     assert!(
@@ -128,7 +162,10 @@ fn mixed_language_project_exercises_every_boundary_end_to_end() {
             && e.resolution_state.as_deref() == Some("resolved")
             && e.target_path.as_deref() == Some("rpc/greeter.proto")),
         "resolved Go→proto gRPC edge: {:?}",
-        g.edges.iter().filter(|e| e.category == "grpc").collect::<Vec<_>>()
+        g.edges
+            .iter()
+            .filter(|e| e.category == "grpc")
+            .collect::<Vec<_>>()
     );
     // IPC: the Node fork resolves to the worker's message handler.
     assert!(
@@ -136,7 +173,10 @@ fn mixed_language_project_exercises_every_boundary_end_to_end() {
             && e.resolution_state.as_deref() == Some("resolved")
             && e.target_path.as_deref() == Some("ipc/worker.js")),
         "resolved Node fork→worker IPC edge: {:?}",
-        g.edges.iter().filter(|e| e.category == "ipc").collect::<Vec<_>>()
+        g.edges
+            .iter()
+            .filter(|e| e.category == "ipc")
+            .collect::<Vec<_>>()
     );
 
     // FFI: the Rust import of a defined C symbol resolves to the C file.
@@ -145,60 +185,87 @@ fn mixed_language_project_exercises_every_boundary_end_to_end() {
             && e.resolution_state.as_deref() == Some("resolved")
             && e.target_path.as_deref() == Some("native/crypto.c")),
         "resolved Rust→C FFI edge: {:?}",
-        g.edges.iter().filter(|e| e.category == "ffi").collect::<Vec<_>>()
+        g.edges
+            .iter()
+            .filter(|e| e.category == "ffi")
+            .collect::<Vec<_>>()
     );
     // FFI: the missing symbol stays unresolved (external node, no invented target).
     assert!(
-        g.edges.iter().any(|e| e.category == "ffi" && e.resolution_state.as_deref() == Some("unresolved")),
+        g.edges
+            .iter()
+            .any(|e| e.category == "ffi" && e.resolution_state.as_deref() == Some("unresolved")),
         "the missing C symbol is an unresolved FFI edge"
     );
 
     // REST: the /users/{id} client call resolves to the FastAPI route; the
     // external github call is unresolved (never invented).
     assert!(
-        g.edges.iter().any(|e| e.category == "rest" && e.resolution_state.as_deref() == Some("resolved")),
+        g.edges
+            .iter()
+            .any(|e| e.category == "rest" && e.resolution_state.as_deref() == Some("resolved")),
         "resolved REST edge to the FastAPI route"
     );
     assert!(
-        g.edges.iter().any(|e| e.category == "rest" && e.resolution_state.as_deref() == Some("unresolved")),
+        g.edges
+            .iter()
+            .any(|e| e.category == "rest" && e.resolution_state.as_deref() == Some("unresolved")),
         "the external API call is an unresolved REST edge"
     );
 
     // ---- Precision / recall over a labeled set (vulnerable vs secure control) ----
     let taint = taint_edges(&g);
     // Vulnerable taint recall: python os.system + js exec, both CWE-78.
-    let py_taint = taint.iter().any(|e| e.source_path == "jobs/vuln.py" && e.cwe.as_deref() == Some("CWE-78"));
-    let js_taint = taint.iter().any(|e| e.source_path == "web/gateway.ts" && e.cwe.as_deref() == Some("CWE-78"));
+    let py_taint = taint
+        .iter()
+        .any(|e| e.source_path == "jobs/vuln.py" && e.cwe.as_deref() == Some("CWE-78"));
+    let js_taint = taint
+        .iter()
+        .any(|e| e.source_path == "web/gateway.ts" && e.cwe.as_deref() == Some("CWE-78"));
     assert!(py_taint, "python command-injection detected: {taint:?}");
     assert!(js_taint, "js command-injection detected: {taint:?}");
     // Precision: the sanitized control must NOT appear as a live taint edge.
-    let secure_fp = taint.iter().any(|e| e.source_path == "jobs/secure.py" && !e.sanitized);
-    assert!(!secure_fp, "the sanitized handler must not be a live taint edge (false positive)");
+    let secure_fp = taint
+        .iter()
+        .any(|e| e.source_path == "jobs/secure.py" && !e.sanitized);
+    assert!(
+        !secure_fp,
+        "the sanitized handler must not be a live taint edge (false positive)"
+    );
 
     // Authorization recall: the unguarded /refund is flagged.
-    let authz_nodes: Vec<_> = g
-        .nodes
-        .iter()
-        .flat_map(|n| n.findings.iter())
-        .collect();
+    let authz_nodes: Vec<_> = g.nodes.iter().flat_map(|n| n.findings.iter()).collect();
     let refund_flagged = authz_nodes
         .iter()
         .any(|f| f.file == "services/api.py" && f.class == "missing_authorization");
-    assert!(refund_flagged, "the unguarded refund route is a missing_authorization finding: {authz_nodes:?}");
+    assert!(
+        refund_flagged,
+        "the unguarded refund route is a missing_authorization finding: {authz_nodes:?}"
+    );
     // Rails payout inherits authentication only → authentication_only (not missing).
-    let payout_authn_only = authz_nodes
-        .iter()
-        .any(|f| f.file == "app/controllers/payments_controller.rb" && f.class == "authentication_only");
-    assert!(payout_authn_only, "Rails payout is authentication_only: {authz_nodes:?}");
+    let payout_authn_only = authz_nodes.iter().any(|f| {
+        f.file == "app/controllers/payments_controller.rb" && f.class == "authentication_only"
+    });
+    assert!(
+        payout_authn_only,
+        "Rails payout is authentication_only: {authz_nodes:?}"
+    );
     // Precision: the @admin_required Python control is NOT flagged.
     let secure_admin_fp = authz_nodes.iter().any(|f| f.file == "secure_admin.py");
-    assert!(!secure_admin_fp, "a guarded admin handler must not be flagged (false positive)");
+    assert!(
+        !secure_admin_fp,
+        "a guarded admin handler must not be flagged (false positive)"
+    );
     // Precision: the authorized Rails refund (require_admin, only: [:refund]) is
     // NOT flagged — any refund finding on that controller is a false positive.
-    let rails_refund_fp = authz_nodes
-        .iter()
-        .any(|f| f.file == "app/controllers/payments_controller.rb" && f.sensitive_operation.as_deref() == Some("refund"));
-    assert!(!rails_refund_fp, "the authorized Rails refund must not be flagged (false positive)");
+    let rails_refund_fp = authz_nodes.iter().any(|f| {
+        f.file == "app/controllers/payments_controller.rb"
+            && f.sensitive_operation.as_deref() == Some("refund")
+    });
+    assert!(
+        !rails_refund_fp,
+        "the authorized Rails refund must not be flagged (false positive)"
+    );
 
     // Aggregate precision/recall over the labeled set.
     // Vulnerable (4): py taint, js taint, refund authz, payout authn-only.
@@ -207,11 +274,17 @@ fn mixed_language_project_exercises_every_boundary_end_to_end() {
         .iter()
         .filter(|x| **x)
         .count();
-    let fp = [secure_fp, secure_admin_fp, rails_refund_fp].iter().filter(|x| **x).count();
+    let fp = [secure_fp, secure_admin_fp, rails_refund_fp]
+        .iter()
+        .filter(|x| **x)
+        .count();
     let precision = tp as f64 / (tp + fp) as f64;
     let recall = tp as f64 / 4.0;
     assert_eq!(fp, 0, "no false positives on any secure control");
-    assert!((precision - 1.0).abs() < f64::EPSILON, "precision = {precision}");
+    assert!(
+        (precision - 1.0).abs() < f64::EPSILON,
+        "precision = {precision}"
+    );
     assert!(recall >= 0.75, "recall = {recall} (tp={tp})");
 }
 
@@ -247,13 +320,20 @@ fn fixed_vulnerabilities_do_not_remain_open_after_rescan() {
         .edges
         .iter()
         .any(|e| e.category == "taint" && e.source_path == "jobs/vuln.py" && !e.sanitized);
-    assert!(a_taint_open, "scan A sees the live taint flow: {:?}", taint_edges(&g_a));
+    assert!(
+        a_taint_open,
+        "scan A sees the live taint flow: {:?}",
+        taint_edges(&g_a)
+    );
     let a_authz_open = g_a
         .nodes
         .iter()
         .flat_map(|n| n.findings.iter())
         .any(|f| f.file == "api/refund.py" && f.class == "missing_authorization");
-    assert!(a_authz_open, "scan A sees the missing-authorization finding");
+    assert!(
+        a_authz_open,
+        "scan A sees the missing-authorization finding"
+    );
 
     // ---- Fix BOTH in source, then rescan (B). ----
     // Taint: sanitize the command with shlex.quote. Authz: add an authorization guard.
@@ -279,19 +359,29 @@ fn fixed_vulnerabilities_do_not_remain_open_after_rescan() {
         .edges
         .iter()
         .any(|e| e.category == "taint" && e.source_path == "jobs/vuln.py" && !e.sanitized);
-    assert!(!b_taint_open, "the fixed taint flow is not open in B: {:?}", taint_edges(&g_b));
+    assert!(
+        !b_taint_open,
+        "the fixed taint flow is not open in B: {:?}",
+        taint_edges(&g_b)
+    );
     let b_authz_open = g_b
         .nodes
         .iter()
         .flat_map(|n| n.findings.iter())
         .any(|f| f.file == "api/refund.py" && f.class == "missing_authorization");
-    assert!(!b_authz_open, "the fixed route is not a missing-authorization finding in B");
+    assert!(
+        !b_authz_open,
+        "the fixed route is not a missing-authorization finding in B"
+    );
 
     // ---- Historical immutability: A still shows the original findings. ----
     let g_a_again = build_graph(
         db.connection(),
         &a.project_id,
-        &GraphQuery { run_id: Some(a.run_id.clone()), ..Default::default() },
+        &GraphQuery {
+            run_id: Some(a.run_id.clone()),
+            ..Default::default()
+        },
     )
     .unwrap();
     assert!(

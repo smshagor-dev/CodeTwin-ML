@@ -184,9 +184,11 @@ fn vulnerable_laravel_lab_findings_trace_to_source_and_runtime() {
         "ownership_check_missing",
         "PATCH /api/orders/{reference}/note",
     );
+    // The authorization decision is missing at the actual updateNote mutation,
+    // not at the preceding input-validation statement.
     assert_eq!(
         note.hypothesis.as_ref().unwrap().decision_point,
-        "app/Http/Controllers/OrderController.php:51"
+        "app/Http/Controllers/OrderController.php:52"
     );
     cause(
         &inv,

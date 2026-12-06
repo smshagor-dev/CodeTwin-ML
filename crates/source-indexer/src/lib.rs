@@ -66,11 +66,16 @@ pub enum StreamEntry {
     /// Existing regular file without a registered native parser. Record its
     /// presence and coverage gap instead of silently dropping it.
     Unparsed(SkippedFile),
-    Unchanged { relative_path: String, content_hash: String },
-    ReuseStaged { relative_path: String, content_hash: String },
+    Unchanged {
+        relative_path: String,
+        content_hash: String,
+    },
+    ReuseStaged {
+        relative_path: String,
+        content_hash: String,
+    },
     Skipped(SkippedFile),
 }
-
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -184,7 +189,6 @@ pub struct IndexProgress {
     pub percent: Option<u8>,
     pub current_file: Option<String>,
 }
-
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct IndexResult {
@@ -419,7 +423,10 @@ fn index_project_with_limits_and_cancel(
     let mut source_bytes_seen = 0u64;
     let mut files_processed = 0u64;
     let started = Instant::now();
-    emit(&mut progress, ScanProgress::whole(ScanPhase::Discovery, 0, 0));
+    emit(
+        &mut progress,
+        ScanProgress::whole(ScanPhase::Discovery, 0, 0),
+    );
     let walker = WalkDir::new(root)
         .follow_links(false)
         .into_iter()
@@ -489,7 +496,11 @@ fn index_project_with_limits_and_cancel(
                     relative_path: Some(relative_path.clone()),
                     disposition: Some("unparsed".to_string()),
                     detail: Some(format!("no_native_parser:ext={ext}")),
-                    ..ScanProgress::whole(ScanPhase::FileUnparsed, files_processed, source_bytes_seen)
+                    ..ScanProgress::whole(
+                        ScanPhase::FileUnparsed,
+                        files_processed,
+                        source_bytes_seen,
+                    )
                 },
             );
             result.inventoried_unparsed.push(SkippedFile {
@@ -522,10 +533,17 @@ fn index_project_with_limits_and_cancel(
                         language: Some(language.to_string()),
                         disposition: Some("skipped".to_string()),
                         detail: Some(reason.clone()),
-                        ..ScanProgress::whole(ScanPhase::FileSkipped, files_processed, source_bytes_seen)
+                        ..ScanProgress::whole(
+                            ScanPhase::FileSkipped,
+                            files_processed,
+                            source_bytes_seen,
+                        )
                     },
                 );
-                result.skipped_files.push(SkippedFile { relative_path, reason });
+                result.skipped_files.push(SkippedFile {
+                    relative_path,
+                    reason,
+                });
                 continue;
             }};
         }
@@ -565,7 +583,11 @@ fn index_project_with_limits_and_cancel(
                     language: Some(language.to_string()),
                     disposition: Some("unchanged".to_string()),
                     detail: Some("cached_analysis_reused".to_string()),
-                    ..ScanProgress::whole(ScanPhase::FileUnchanged, files_processed, source_bytes_seen)
+                    ..ScanProgress::whole(
+                        ScanPhase::FileUnchanged,
+                        files_processed,
+                        source_bytes_seen,
+                    )
                 },
             );
             result.unchanged_files.push(relative_path);
@@ -593,7 +615,11 @@ fn index_project_with_limits_and_cancel(
                         disposition: Some("indexed".to_string()),
                         symbols: Some(indexed.symbols.len() as u64),
                         routes: Some(indexed.routes.len() as u64),
-                        ..ScanProgress::whole(ScanPhase::FileIndexed, files_processed, source_bytes_seen)
+                        ..ScanProgress::whole(
+                            ScanPhase::FileIndexed,
+                            files_processed,
+                            source_bytes_seen,
+                        )
                     },
                 );
                 result.indexed_files.push(indexed);
@@ -620,7 +646,6 @@ fn index_project_with_limits_and_cancel(
     Ok(result)
 }
 
-
 const STREAM_PROGRESS_EVERY: usize = 32;
 
 /// Stream source indexing into a durable consumer one file at a time.
@@ -644,80 +669,115 @@ pub fn index_project_to_sink(
     }
     let mut total = 0usize;
     progress(IndexProgress {
-        phase: "discovering".into(), files_discovered: 0, files_processed: 0,
-        files_total: None, percent: None, current_file: None,
+        phase: "discovering".into(),
+        files_discovered: 0,
+        files_processed: 0,
+        files_total: None,
+        percent: None,
+        current_file: None,
     });
-    for entry in WalkDir::new(root).follow_links(false)
-        .into_iter().filter_entry(|entry| !should_prune(entry)) {
-        if cancelled.load(Ordering::SeqCst) { return Err(IndexError::Cancelled); }
+    for entry in WalkDir::new(root)
+        .follow_links(false)
+        .into_iter()
+        .filter_entry(|entry| !should_prune(entry))
+    {
+        if cancelled.load(Ordering::SeqCst) {
+            return Err(IndexError::Cancelled);
+        }
         let entry = entry.map_err(|e| IndexError::Traversal(e.to_string()))?;
         if entry.file_type().is_file() {
             total = total.saturating_add(1);
             if total.is_multiple_of(256) {
                 progress(IndexProgress {
-                    phase: "discovering".into(), files_discovered: total,
-                    files_processed: 0, files_total: None,
-                    percent: None, current_file: None,
+                    phase: "discovering".into(),
+                    files_discovered: total,
+                    files_processed: 0,
+                    files_total: None,
+                    percent: None,
+                    current_file: None,
                 });
             }
         }
     }
     progress(IndexProgress {
-        phase: "indexing".into(), files_discovered: total, files_processed: 0,
-        files_total: Some(total), percent: Some(0), current_file: None,
+        phase: "indexing".into(),
+        files_discovered: total,
+        files_processed: 0,
+        files_total: Some(total),
+        percent: Some(0),
+        current_file: None,
     });
 
     let mut processed = 0usize;
-    for entry in WalkDir::new(root).follow_links(false)
-        .into_iter().filter_entry(|entry| !should_prune(entry)) {
-        if cancelled.load(Ordering::SeqCst) { return Err(IndexError::Cancelled); }
+    for entry in WalkDir::new(root)
+        .follow_links(false)
+        .into_iter()
+        .filter_entry(|entry| !should_prune(entry))
+    {
+        if cancelled.load(Ordering::SeqCst) {
+            return Err(IndexError::Cancelled);
+        }
         let entry = entry.map_err(|e| IndexError::Traversal(e.to_string()))?;
-        if !entry.file_type().is_file() { continue; }
+        if !entry.file_type().is_file() {
+            continue;
+        }
         let path = entry.path();
         let relative_path = normalized_relative_path(root, path);
         let spec = language_spec(path);
-        let indexed = if let Some(spec) = spec { match entry.metadata() {
-            Err(e) => StreamEntry::Skipped(SkippedFile {
-                relative_path: relative_path.clone(), reason: format!("metadata_error:{e}"),
-            }),
-            Ok(metadata) if metadata.len() > MAX_SOURCE_BYTES => {
-                StreamEntry::Skipped(SkippedFile {
-                    relative_path: relative_path.clone(),
-                    reason: format!("source_too_large:{}", metadata.len()),
-                })
-            }
-            Ok(metadata) => match fs::read(path) {
+        let indexed = if let Some(spec) = spec {
+            match entry.metadata() {
                 Err(e) => StreamEntry::Skipped(SkippedFile {
-                    relative_path: relative_path.clone(), reason: format!("read_error:{e}"),
+                    relative_path: relative_path.clone(),
+                    reason: format!("metadata_error:{e}"),
                 }),
-                Ok(bytes) => {
-                    let content_hash = sha256_hex(&bytes);
-                    match disposition(&relative_path, &content_hash)
-                        .map_err(IndexError::Staging)? {
-                        StreamDisposition::ReuseStaged => StreamEntry::ReuseStaged {
-                            relative_path: relative_path.clone(), content_hash,
-                        },
-                        StreamDisposition::Unchanged => StreamEntry::Unchanged {
-                            relative_path: relative_path.clone(), content_hash,
-                        },
-                        StreamDisposition::Parse => match String::from_utf8(bytes) {
-                            Err(_) => StreamEntry::Skipped(SkippedFile {
-                                relative_path: relative_path.clone(),
-                                reason: "invalid_utf8".into(),
-                            }),
-                            Ok(source) => match parse_source(
-                                relative_path.clone(), &source, spec, content_hash, metadata.len(),
-                            ) {
-                                Ok(file) => StreamEntry::Indexed(file),
-                                Err(reason) => StreamEntry::Skipped(SkippedFile {
-                                    relative_path: relative_path.clone(), reason,
-                                }),
-                            },
-                        },
-                    }
+                Ok(metadata) if metadata.len() > MAX_SOURCE_BYTES => {
+                    StreamEntry::Skipped(SkippedFile {
+                        relative_path: relative_path.clone(),
+                        reason: format!("source_too_large:{}", metadata.len()),
+                    })
                 }
-            },
-        }} else {
+                Ok(metadata) => match fs::read(path) {
+                    Err(e) => StreamEntry::Skipped(SkippedFile {
+                        relative_path: relative_path.clone(),
+                        reason: format!("read_error:{e}"),
+                    }),
+                    Ok(bytes) => {
+                        let content_hash = sha256_hex(&bytes);
+                        match disposition(&relative_path, &content_hash)
+                            .map_err(IndexError::Staging)?
+                        {
+                            StreamDisposition::ReuseStaged => StreamEntry::ReuseStaged {
+                                relative_path: relative_path.clone(),
+                                content_hash,
+                            },
+                            StreamDisposition::Unchanged => StreamEntry::Unchanged {
+                                relative_path: relative_path.clone(),
+                                content_hash,
+                            },
+                            StreamDisposition::Parse => match String::from_utf8(bytes) {
+                                Err(_) => StreamEntry::Skipped(SkippedFile {
+                                    relative_path: relative_path.clone(),
+                                    reason: "invalid_utf8".into(),
+                                }),
+                                Ok(source) => match parse_source(
+                                    relative_path.clone(),
+                                    &source,
+                                    spec,
+                                    content_hash,
+                                    metadata.len(),
+                                ) {
+                                    Ok(file) => StreamEntry::Indexed(file),
+                                    Err(reason) => StreamEntry::Skipped(SkippedFile {
+                                        relative_path: relative_path.clone(),
+                                        reason,
+                                    }),
+                                },
+                            },
+                        }
+                    }
+                },
+            }
+        } else {
             StreamEntry::Unparsed(SkippedFile {
                 relative_path: relative_path.clone(),
                 reason: "no_registered_native_parser".into(),
@@ -727,8 +787,10 @@ pub fn index_project_to_sink(
         processed += 1;
         if processed.is_multiple_of(STREAM_PROGRESS_EVERY) || processed == total {
             progress(IndexProgress {
-                phase: "indexing".into(), files_discovered: total,
-                files_processed: processed, files_total: Some(total),
+                phase: "indexing".into(),
+                files_discovered: total,
+                files_processed: processed,
+                files_total: Some(total),
                 percent: Some((processed.saturating_mul(80) / total.max(1)).min(80) as u8),
                 current_file: Some(relative_path),
             });
@@ -740,12 +802,15 @@ pub fn index_project_to_sink(
         )));
     }
     progress(IndexProgress {
-        phase: "indexing".into(), files_discovered: total, files_processed: processed,
-        files_total: Some(total), percent: Some(80), current_file: None,
+        phase: "indexing".into(),
+        files_discovered: total,
+        files_processed: processed,
+        files_total: Some(total),
+        percent: Some(80),
+        current_file: None,
     });
     Ok(processed)
 }
-
 
 fn parse_source(
     relative_path: String,
@@ -1099,8 +1164,9 @@ mod tests {
 
     use super::{
         index_project, index_project_with_cancel, index_project_with_cancel_and_progress,
-        index_project_with_limits, index_project_with_limits_and_cancel, language_spec, parse_source,
-        sha256_hex, IndexError, IndexLimits, IndexedFile, ParseState, ScanPhase, ScanProgress,
+        index_project_with_limits, index_project_with_limits_and_cancel, language_spec,
+        parse_source, sha256_hex, IndexError, IndexLimits, IndexedFile, ParseState, ScanPhase,
+        ScanProgress,
     };
 
     fn parse_fixture(path: &str, source: &str) -> IndexedFile {
@@ -1505,8 +1571,16 @@ export const exportedArrow = async () => 3;
         let result = index_project(dir.path(), &BTreeMap::new()).expect("index");
         super::set_extra_excluded_dirs(Vec::<String>::new()); // reset for other tests
 
-        let paths: Vec<&str> = result.indexed_files.iter().map(|f| f.relative_path.as_str()).collect();
-        assert_eq!(paths, vec!["src/app.js"], "vendor and storage must be skipped");
+        let paths: Vec<&str> = result
+            .indexed_files
+            .iter()
+            .map(|f| f.relative_path.as_str())
+            .collect();
+        assert_eq!(
+            paths,
+            vec!["src/app.js"],
+            "vendor and storage must be skipped"
+        );
     }
 
     fn collect_progress(
@@ -1526,7 +1600,11 @@ export const exportedArrow = async () => 3;
     fn progress_reports_each_disposition_with_monotonic_counts() {
         let dir = tempdir().expect("tempdir");
         fs::create_dir_all(dir.path().join("src")).unwrap();
-        fs::write(dir.path().join("src/app.ts"), "export function run() { return 1; }").unwrap();
+        fs::write(
+            dir.path().join("src/app.ts"),
+            "export function run() { return 1; }",
+        )
+        .unwrap();
         fs::write(dir.path().join("notes.txt"), "plain text, no parser").unwrap();
         // Oversized relative to an explicit small per-file cap, so the "too large"
         // skip path is exercised without allocating a 64 MiB fixture (the real
@@ -1538,7 +1616,10 @@ export const exportedArrow = async () => 3;
         index_project_with_limits_and_cancel(
             dir.path(),
             &BTreeMap::new(),
-            IndexLimits { max_file_bytes: 1_024, ..IndexLimits::default() },
+            IndexLimits {
+                max_file_bytes: 1_024,
+                ..IndexLimits::default()
+            },
             Some(&flag),
             Some(&mut |event| events.push(event)),
         )
@@ -1548,13 +1629,25 @@ export const exportedArrow = async () => 3;
         assert_eq!(events.first().map(|e| e.phase), Some(ScanPhase::Discovery));
         assert_eq!(events.last().map(|e| e.phase), Some(ScanPhase::Completed));
         let phases: Vec<ScanPhase> = events.iter().map(|e| e.phase).collect();
-        assert!(phases.contains(&ScanPhase::FileIndexed), "a parsed file is reported");
-        assert!(phases.contains(&ScanPhase::FileUnparsed), "an unparsed file is reported");
-        assert!(phases.contains(&ScanPhase::FileSkipped), "an oversized file is reported skipped");
+        assert!(
+            phases.contains(&ScanPhase::FileIndexed),
+            "a parsed file is reported"
+        );
+        assert!(
+            phases.contains(&ScanPhase::FileUnparsed),
+            "an unparsed file is reported"
+        );
+        assert!(
+            phases.contains(&ScanPhase::FileSkipped),
+            "an oversized file is reported skipped"
+        );
 
         // The indexed TS file reports its language and real symbol count; no
         // fabricated line numbers.
-        let indexed = events.iter().find(|e| e.phase == ScanPhase::FileIndexed).unwrap();
+        let indexed = events
+            .iter()
+            .find(|e| e.phase == ScanPhase::FileIndexed)
+            .unwrap();
         assert_eq!(indexed.language.as_deref(), Some("TypeScript"));
         assert_eq!(indexed.disposition.as_deref(), Some("indexed"));
         assert!(indexed.symbols.unwrap() >= 1);
@@ -1618,7 +1711,9 @@ export const exportedArrow = async () => 3;
             !result.enumeration_errors.is_empty(),
             "an unreadable directory must be reported, not dropped"
         );
-        assert!(events.iter().any(|e| e.phase == ScanPhase::EnumerationError));
+        assert!(events
+            .iter()
+            .any(|e| e.phase == ScanPhase::EnumerationError));
 
         // Restore permissions so the tempdir can be cleaned up.
         fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).ok();

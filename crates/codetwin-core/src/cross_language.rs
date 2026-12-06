@@ -91,7 +91,11 @@ fn is_c_like(language: &str) -> bool {
 
 /// 1-based line number of a byte offset in `text`.
 fn line_of(text: &str, offset: usize) -> i64 {
-    (text[..offset.min(text.len())].bytes().filter(|&b| b == b'\n').count() + 1) as i64
+    (text[..offset.min(text.len())]
+        .bytes()
+        .filter(|&b| b == b'\n')
+        .count()
+        + 1) as i64
 }
 
 /// Replace comment content with spaces (newlines preserved), so FFI-looking
@@ -181,8 +185,20 @@ struct CSymbol {
 }
 
 const C_KEYWORDS: &[&str] = &[
-    "if", "for", "while", "switch", "return", "sizeof", "do", "else", "case", "typedef", "struct",
-    "union", "enum", "static_assert",
+    "if",
+    "for",
+    "while",
+    "switch",
+    "return",
+    "sizeof",
+    "do",
+    "else",
+    "case",
+    "typedef",
+    "struct",
+    "union",
+    "enum",
+    "static_assert",
 ];
 
 /// Collect C/C++ exported function definitions and header declarations, keyed by
@@ -219,8 +235,7 @@ fn collect_c_symbols(files: &[SourceFile]) -> BTreeMap<String, Vec<CSymbol>> {
             if !gated {
                 return true;
             }
-            extern_c.iter().any(|(a, b)| offset >= *a && offset < *b)
-                || lead.contains("extern")
+            extern_c.iter().any(|(a, b)| offset >= *a && offset < *b) || lead.contains("extern")
         };
         let mut record = |name: &str, lead: &str, is_definition: bool| {
             if C_KEYWORDS.contains(&name) {
@@ -282,7 +297,8 @@ pub fn analyze_rust_c_ffi(files: &[SourceFile]) -> Vec<CrossLanguageEdge> {
     let c_symbols = collect_c_symbols(files);
 
     // Rust `extern "C" { ... }` / `extern { ... }` blocks (imports of C symbols).
-    let extern_block = Regex::new(r#"(?s)extern\s*(?:"C"\s*)?\{(?P<body>.*?)\}"#).expect("extern block");
+    let extern_block =
+        Regex::new(r#"(?s)extern\s*(?:"C"\s*)?\{(?P<body>.*?)\}"#).expect("extern block");
     // A `fn NAME(` inside an extern block, optionally preceded by
     // `#[link_name = "X"]` — the actual linked C symbol is then X, not NAME.
     let extern_fn = Regex::new(
@@ -343,7 +359,9 @@ pub fn analyze_rust_c_ffi(files: &[SourceFile]) -> Vec<CrossLanguageEdge> {
                     resolution_state: state.to_string(),
                     resolution_detail: detail,
                     confidence,
-                    evidence: format!("Rust extern \"C\" import of `{name}`{link_evidence}{link_note}"),
+                    evidence: format!(
+                        "Rust extern \"C\" import of `{name}`{link_evidence}{link_note}"
+                    ),
                 });
             }
         }
@@ -353,7 +371,10 @@ pub fn analyze_rust_c_ffi(files: &[SourceFile]) -> Vec<CrossLanguageEdge> {
             let name = caps["name"].to_string();
             // `#[export_name = "Y"]` sets the exported symbol to Y; otherwise
             // `#[no_mangle]` exports the fn name verbatim.
-            let exported = caps.name("exp").map(|m| m.as_str().to_string()).unwrap_or_else(|| name.clone());
+            let exported = caps
+                .name("exp")
+                .map(|m| m.as_str().to_string())
+                .unwrap_or_else(|| name.clone());
             let line = line_of(&content, caps.get(0).unwrap().start());
             let attr = if caps.name("exp").is_some() {
                 format!("#[export_name = \"{exported}\"]")
@@ -374,9 +395,13 @@ pub fn analyze_rust_c_ffi(files: &[SourceFile]) -> Vec<CrossLanguageEdge> {
                 boundary_type: "rust_c_export".to_string(),
                 trust_boundary: "exposes_native_entrypoint".to_string(),
                 resolution_state: STATE_RESOLVED.to_string(),
-                resolution_detail: Some("exported symbol; external callers are outside the source".to_string()),
+                resolution_detail: Some(
+                    "exported symbol; external callers are outside the source".to_string(),
+                ),
                 confidence: 0.6,
-                evidence: format!("Rust `{attr} extern \"C\" fn {name}` exports native symbol `{exported}`"),
+                evidence: format!(
+                    "Rust `{attr} extern \"C\" fn {name}` exports native symbol `{exported}`"
+                ),
             });
         }
     }
@@ -406,8 +431,10 @@ pub fn analyze_python_native(files: &[SourceFile]) -> Vec<CrossLanguageEdge> {
     // ctypes.CDLL("lib") / CDLL(...) / WinDLL / cdll.LoadLibrary("lib") /
     // cffi ffi.dlopen("lib") / ctypes.util.find_library("name").
     let loaders = [
-        Regex::new(r#"(?:ctypes\s*\.\s*)?(?:CDLL|WinDLL|OleDLL|PyDLL)\s*\(\s*["'](?P<lib>[^"']+)["']"#)
-            .expect("cdll regex"),
+        Regex::new(
+            r#"(?:ctypes\s*\.\s*)?(?:CDLL|WinDLL|OleDLL|PyDLL)\s*\(\s*["'](?P<lib>[^"']+)["']"#,
+        )
+        .expect("cdll regex"),
         Regex::new(r#"(?:cdll|windll|oledll)\s*\.\s*LoadLibrary\s*\(\s*["'](?P<lib>[^"']+)["']"#)
             .expect("loadlibrary regex"),
         Regex::new(r#"\.\s*dlopen\s*\(\s*["'](?P<lib>[^"']+)["']"#).expect("dlopen regex"),
@@ -423,7 +450,8 @@ pub fn analyze_python_native(files: &[SourceFile]) -> Vec<CrossLanguageEdge> {
                 let line = line_of(&content, caps.get(0).unwrap().start());
                 // A load referring to an in-project path hints at a local native
                 // artifact; still a candidate (symbols resolve at runtime).
-                let looks_local = lib.starts_with("./") || lib.starts_with("../") || lib.contains('/');
+                let looks_local =
+                    lib.starts_with("./") || lib.starts_with("../") || lib.contains('/');
                 edges.push(CrossLanguageEdge {
                     source_relative_path: file.relative_path.to_string(),
                     source_language: "Python".to_string(),
@@ -448,11 +476,16 @@ pub fn analyze_python_native(files: &[SourceFile]) -> Vec<CrossLanguageEdge> {
         }
     }
     edges.sort_by(|a, b| {
-        (&a.source_relative_path, a.source_start_line, &a.source_symbol).cmp(&(
-            &b.source_relative_path,
-            b.source_start_line,
-            &b.source_symbol,
-        ))
+        (
+            &a.source_relative_path,
+            a.source_start_line,
+            &a.source_symbol,
+        )
+            .cmp(&(
+                &b.source_relative_path,
+                b.source_start_line,
+                &b.source_symbol,
+            ))
     });
     edges
 }
@@ -516,9 +549,10 @@ pub fn analyze_go_cgo(files: &[SourceFile]) -> Vec<CrossLanguageEdge> {
             let defined = pre_defined.contains_key(&name) || project_defs >= 1;
             let declared = pre_declared.contains_key(&name)
                 || project_c.get(&name).is_some_and(|v| !v.is_empty());
-            let ambiguous = project_defs > 1
-                || (project_defs == 1 && pre_defined.contains_key(&name));
-            let (state, detail, confidence, target_path, target_lang, target_symbol) = if ambiguous {
+            let ambiguous =
+                project_defs > 1 || (project_defs == 1 && pre_defined.contains_key(&name));
+            let (state, detail, confidence, target_path, target_lang, target_symbol) = if ambiguous
+            {
                 (
                     STATE_AMBIGUOUS,
                     Some("defined in more than one place (preamble and/or C files)".to_string()),
@@ -578,11 +612,16 @@ pub fn analyze_go_cgo(files: &[SourceFile]) -> Vec<CrossLanguageEdge> {
         }
     }
     edges.sort_by(|a, b| {
-        (&a.source_relative_path, a.source_start_line, &a.source_symbol).cmp(&(
-            &b.source_relative_path,
-            b.source_start_line,
-            &b.source_symbol,
-        ))
+        (
+            &a.source_relative_path,
+            a.source_start_line,
+            &a.source_symbol,
+        )
+            .cmp(&(
+                &b.source_relative_path,
+                b.source_start_line,
+                &b.source_symbol,
+            ))
     });
     edges
 }
@@ -927,11 +966,16 @@ pub fn analyze_java_jni(files: &[SourceFile]) -> Vec<CrossLanguageEdge> {
     }
 
     edges.sort_by(|a, b| {
-        (&a.source_relative_path, a.source_start_line, &a.source_symbol).cmp(&(
-            &b.source_relative_path,
-            b.source_start_line,
-            &b.source_symbol,
-        ))
+        (
+            &a.source_relative_path,
+            a.source_start_line,
+            &a.source_symbol,
+        )
+            .cmp(&(
+                &b.source_relative_path,
+                b.source_start_line,
+                &b.source_symbol,
+            ))
     });
     edges
 }
@@ -1002,7 +1046,11 @@ fn collect_java_native_methods(files: &[SourceFile]) -> Vec<JavaNativeMethod> {
             // never treated as ownership evidence.
             let libraries: Vec<String> = loads
                 .iter()
-                .filter(|(off, _)| chain.iter().any(|s| s.body_open < *off && *off < s.body_close))
+                .filter(|(off, _)| {
+                    chain
+                        .iter()
+                        .any(|s| s.body_open < *off && *off < s.body_close)
+                })
                 .map(|(_, lib)| lib.clone())
                 .collect();
 
@@ -1132,9 +1180,9 @@ pub fn analyze_node_native(files: &[SourceFile]) -> Vec<CrossLanguageEdge> {
         // to package.json "name" or a single binding.gyp target.
         let addon = load.addon.clone().or_else(|| {
             if load.mechanism == "node_gyp_build" {
-                package_name
-                    .clone()
-                    .or_else(|| (gyp_targets.len() == 1).then(|| gyp_targets.keys().next().unwrap().clone()))
+                package_name.clone().or_else(|| {
+                    (gyp_targets.len() == 1).then(|| gyp_targets.keys().next().unwrap().clone())
+                })
             } else {
                 None
             }
@@ -1178,11 +1226,16 @@ pub fn analyze_node_native(files: &[SourceFile]) -> Vec<CrossLanguageEdge> {
     }
 
     edges.sort_by(|a, b| {
-        (&a.source_relative_path, a.source_start_line, &a.source_symbol).cmp(&(
-            &b.source_relative_path,
-            b.source_start_line,
-            &b.source_symbol,
-        ))
+        (
+            &a.source_relative_path,
+            a.source_start_line,
+            &a.source_symbol,
+        )
+            .cmp(&(
+                &b.source_relative_path,
+                b.source_start_line,
+                &b.source_symbol,
+            ))
     });
     edges
 }
@@ -1193,7 +1246,12 @@ fn resolve_node_load(
     addon: Option<&str>,
     regs: &[NodeReg],
     gyp_targets: &BTreeMap<String, Vec<String>>,
-) -> (&'static str, Option<String>, f64, Option<(String, String, Option<String>)>) {
+) -> (
+    &'static str,
+    Option<String>,
+    f64,
+    Option<(String, String, Option<String>)>,
+) {
     if load.dynamic {
         return (
             STATE_CANDIDATE,
@@ -1220,13 +1278,19 @@ fn resolve_node_load(
                 STATE_RESOLVED,
                 None,
                 0.8,
-                Some((r.relative_path.clone(), r.language.clone(), r.init_fn.clone())),
+                Some((
+                    r.relative_path.clone(),
+                    r.language.clone(),
+                    r.init_fn.clone(),
+                )),
             );
         }
         n if n > 1 => {
             return (
                 STATE_AMBIGUOUS,
-                Some(format!("{n} in-project native module registrations named `{name}`")),
+                Some(format!(
+                    "{n} in-project native module registrations named `{name}`"
+                )),
                 0.4,
                 None,
             );
@@ -1239,7 +1303,11 @@ fn resolve_node_load(
     if let Some(sources) = gyp_targets.get(name) {
         let regs_in_sources: Vec<&NodeReg> = regs
             .iter()
-            .filter(|r| sources.iter().any(|s| s.ends_with(&r.relative_path) || r.relative_path.ends_with(s.as_str())))
+            .filter(|r| {
+                sources
+                    .iter()
+                    .any(|s| s.ends_with(&r.relative_path) || r.relative_path.ends_with(s.as_str()))
+            })
             .collect();
         return match regs_in_sources.len() {
             1 => (
@@ -1271,8 +1339,10 @@ fn resolve_node_load(
 
     // A single build-named registration (`NODE_GYP_MODULE_NAME`) in a local load:
     // very likely the addon, but the name is build-provided and unconfirmed.
-    let build_named: Vec<&NodeReg> =
-        regs.iter().filter(|r| r.module_name == "NODE_GYP_MODULE_NAME").collect();
+    let build_named: Vec<&NodeReg> = regs
+        .iter()
+        .filter(|r| r.module_name == "NODE_GYP_MODULE_NAME")
+        .collect();
     if load.local && build_named.len() == 1 {
         let r = build_named[0];
         return (
@@ -1318,8 +1388,8 @@ fn collect_node_loads(files: &[SourceFile]) -> Vec<NodeLoad> {
             .expect("bindings regex");
     let node_gyp_build =
         Regex::new(r#"\brequire\s*\(\s*['"]node-gyp-build['"]\s*\)"#).expect("ngb regex");
-    let import_node =
-        Regex::new(r#"\bimport\b[^;]*?\bfrom\s*['"](?P<p>[^'"]*\.node)['"]"#).expect("import regex");
+    let import_node = Regex::new(r#"\bimport\b[^;]*?\bfrom\s*['"](?P<p>[^'"]*\.node)['"]"#)
+        .expect("import regex");
     let require_tpl = Regex::new(r"\brequire\s*\(\s*`(?P<p>[^`]*)`").expect("tpl regex");
 
     let is_code = |code: &str, start: usize, kw: &str| code[start..].starts_with(kw);
@@ -1339,7 +1409,12 @@ fn collect_node_loads(files: &[SourceFile]) -> Vec<NodeLoad> {
     {
         let cb = blank_comments(file.content, "JavaScript");
         let code = blank_js_strings(&cb);
-        let mut push = |line: i64, addon: Option<String>, local: bool, dynamic: bool, mech: &'static str, seen: &mut Vec<(i64, &'static str)>| {
+        let mut push = |line: i64,
+                        addon: Option<String>,
+                        local: bool,
+                        dynamic: bool,
+                        mech: &'static str,
+                        seen: &mut Vec<(i64, &'static str)>| {
             if seen.contains(&(line, mech)) {
                 return;
             }
@@ -1363,14 +1438,28 @@ fn collect_node_loads(files: &[SourceFile]) -> Vec<NodeLoad> {
                 continue;
             }
             let name = caps["n"].trim_end_matches(".node").to_string();
-            push(line_of(&cb, s), Some(name), true, false, "bindings", &mut seen);
+            push(
+                line_of(&cb, s),
+                Some(name),
+                true,
+                false,
+                "bindings",
+                &mut seen,
+            );
         }
         // node-gyp-build() — name determined later from package.json / single target.
         for m in node_gyp_build.find_iter(&cb) {
             if !is_code(&code, m.start(), "require") {
                 continue;
             }
-            push(line_of(&cb, m.start()), None, true, false, "node_gyp_build", &mut seen);
+            push(
+                line_of(&cb, m.start()),
+                None,
+                true,
+                false,
+                "node_gyp_build",
+                &mut seen,
+            );
         }
         // Template-literal require(`…`) — dynamic if it interpolates.
         for caps in require_tpl.captures_iter(&cb) {
@@ -1379,12 +1468,20 @@ fn collect_node_loads(files: &[SourceFile]) -> Vec<NodeLoad> {
                 continue;
             }
             let p = &caps["p"];
-            if !p.contains(".node") && !p.contains("build/Release") && !p.contains("build\\Release") {
+            if !p.contains(".node") && !p.contains("build/Release") && !p.contains("build\\Release")
+            {
                 continue;
             }
             let dynamic = p.contains("${");
             let addon = (!dynamic).then(|| stem(p));
-            push(line_of(&cb, s), addon, true, dynamic, "require_template", &mut seen);
+            push(
+                line_of(&cb, s),
+                addon,
+                true,
+                dynamic,
+                "require_template",
+                &mut seen,
+            );
         }
         // require('…') string argument.
         for caps in require_arg.captures_iter(&cb) {
@@ -1397,7 +1494,14 @@ fn collect_node_loads(files: &[SourceFile]) -> Vec<NodeLoad> {
                 continue; // handled above
             }
             if arg.ends_with(".node") {
-                push(line_of(&cb, s), Some(stem(&arg)), is_local(&arg), false, "require_node", &mut seen);
+                push(
+                    line_of(&cb, s),
+                    Some(stem(&arg)),
+                    is_local(&arg),
+                    false,
+                    "require_node",
+                    &mut seen,
+                );
             }
             // Other bare requires are not treated as native loads (no evidence).
         }
@@ -1408,7 +1512,14 @@ fn collect_node_loads(files: &[SourceFile]) -> Vec<NodeLoad> {
                 continue;
             }
             let p = caps["p"].to_string();
-            push(line_of(&cb, s), Some(stem(&p)), is_local(&p), false, "esm_import_node", &mut seen);
+            push(
+                line_of(&cb, s),
+                Some(stem(&p)),
+                is_local(&p),
+                false,
+                "esm_import_node",
+                &mut seen,
+            );
         }
     }
     loads
@@ -1852,7 +1963,12 @@ mod tests {
     use crate::db::Database;
 
     fn file<'a>(path: &'a str, lang: &'a str, content: &'a str) -> SourceFile<'a> {
-        SourceFile { relative_path: path, language: lang, content, content_hash: "hash" }
+        SourceFile {
+            relative_path: path,
+            language: lang,
+            content,
+            content_hash: "hash",
+        }
     }
 
     #[test]
@@ -1864,11 +1980,20 @@ extern "C" {
 }
 "#;
         let c = "int encrypt(const unsigned char* input, unsigned long len) {\n  return 0;\n}\n";
-        let edges = analyze_rust_c_ffi(&[file("src/lib.rs", "Rust", rust), file("native/crypto.c", "C", c)]);
-        let import = edges.iter().find(|e| e.boundary_type == "rust_c_import").expect("import edge");
+        let edges = analyze_rust_c_ffi(&[
+            file("src/lib.rs", "Rust", rust),
+            file("native/crypto.c", "C", c),
+        ]);
+        let import = edges
+            .iter()
+            .find(|e| e.boundary_type == "rust_c_import")
+            .expect("import edge");
         assert_eq!(import.resolution_state, STATE_RESOLVED);
         assert_eq!(import.source_symbol.as_deref(), Some("encrypt"));
-        assert_eq!(import.target_relative_path.as_deref(), Some("native/crypto.c"));
+        assert_eq!(
+            import.target_relative_path.as_deref(),
+            Some("native/crypto.c")
+        );
         assert_eq!(import.target_symbol.as_deref(), Some("encrypt"));
         assert!(import.evidence.contains("#[link]: crypto"));
         assert_eq!(import.trust_boundary, "managed_to_native");
@@ -1880,8 +2005,15 @@ extern "C" {
         let edges = analyze_rust_c_ffi(&[file("src/lib.rs", "Rust", rust)]);
         let edge = &edges[0];
         assert_eq!(edge.resolution_state, STATE_UNRESOLVED);
-        assert!(edge.target_symbol.is_none(), "target symbol must not be invented");
-        assert!(edge.resolution_detail.as_deref().unwrap().contains("no in-project"));
+        assert!(
+            edge.target_symbol.is_none(),
+            "target symbol must not be invented"
+        );
+        assert!(edge
+            .resolution_detail
+            .as_deref()
+            .unwrap()
+            .contains("no in-project"));
     }
 
     #[test]
@@ -1896,14 +2028,19 @@ extern "C" {
         ]);
         let edge = &edges[0];
         assert_eq!(edge.resolution_state, STATE_AMBIGUOUS);
-        assert!(edge.resolution_detail.as_deref().unwrap().contains("2 in-project"));
+        assert!(edge
+            .resolution_detail
+            .as_deref()
+            .unwrap()
+            .contains("2 in-project"));
     }
 
     #[test]
     fn header_only_declaration_is_a_candidate() {
         let rust = "extern \"C\" { fn declared_only(x: i32) -> i32; }\n";
         let header = "int declared_only(int x);\n";
-        let edges = analyze_rust_c_ffi(&[file("src/lib.rs", "Rust", rust), file("api.h", "C", header)]);
+        let edges =
+            analyze_rust_c_ffi(&[file("src/lib.rs", "Rust", rust), file("api.h", "C", header)]);
         let edge = &edges[0];
         assert_eq!(edge.resolution_state, STATE_CANDIDATE);
         assert_eq!(edge.target_relative_path.as_deref(), Some("api.h"));
@@ -1914,14 +2051,20 @@ extern "C" {
         let rust = "extern \"C\" { fn helper() -> i32; }\n";
         let c = "static int helper() { return 0; }\n";
         let edges = analyze_rust_c_ffi(&[file("src/lib.rs", "Rust", rust), file("a.c", "C", c)]);
-        assert_eq!(edges[0].resolution_state, STATE_UNRESOLVED, "a static fn is file-local, not exported");
+        assert_eq!(
+            edges[0].resolution_state, STATE_UNRESOLVED,
+            "a static fn is file-local, not exported"
+        );
     }
 
     #[test]
     fn rust_export_is_a_resolved_native_entrypoint() {
         let rust = "#[no_mangle]\npub extern \"C\" fn rust_entry(x: i32) -> i32 { x + 1 }\n";
         let edges = analyze_rust_c_ffi(&[file("src/lib.rs", "Rust", rust)]);
-        let export = edges.iter().find(|e| e.boundary_type == "rust_c_export").expect("export edge");
+        let export = edges
+            .iter()
+            .find(|e| e.boundary_type == "rust_c_export")
+            .expect("export edge");
         assert_eq!(export.resolution_state, STATE_RESOLVED);
         assert_eq!(export.source_symbol.as_deref(), Some("rust_entry"));
         assert_eq!(export.trust_boundary, "exposes_native_entrypoint");
@@ -1934,10 +2077,21 @@ extern "C" {
         let rust = "extern \"C\" {\n    #[link_name = \"actual_c_name\"]\n    fn rust_alias(x: i32) -> i32;\n}\n";
         let c = "int actual_c_name(int x) { return x; }\n";
         let edges = analyze_rust_c_ffi(&[file("src/lib.rs", "Rust", rust), file("a.c", "C", c)]);
-        let import = edges.iter().find(|e| e.boundary_type == "rust_c_import").expect("import");
+        let import = edges
+            .iter()
+            .find(|e| e.boundary_type == "rust_c_import")
+            .expect("import");
         assert_eq!(import.resolution_state, STATE_RESOLVED);
-        assert_eq!(import.source_symbol.as_deref(), Some("rust_alias"), "source keeps the Rust name");
-        assert_eq!(import.target_symbol.as_deref(), Some("actual_c_name"), "resolves to the link_name symbol");
+        assert_eq!(
+            import.source_symbol.as_deref(),
+            Some("rust_alias"),
+            "source keeps the Rust name"
+        );
+        assert_eq!(
+            import.target_symbol.as_deref(),
+            Some("actual_c_name"),
+            "resolves to the link_name symbol"
+        );
         assert_eq!(import.target_relative_path.as_deref(), Some("a.c"));
         assert!(import.evidence.contains("link_name"));
     }
@@ -1950,7 +2104,10 @@ extern "C" {
         let c = "int rust_alias(int x) { return x; }\n"; // matches the Rust name, not the link_name
         let edges = analyze_rust_c_ffi(&[file("src/lib.rs", "Rust", rust), file("a.c", "C", c)]);
         let import = &edges[0];
-        assert_eq!(import.resolution_state, STATE_UNRESOLVED, "link_name points at `real_symbol`, which is absent");
+        assert_eq!(
+            import.resolution_state, STATE_UNRESOLVED,
+            "link_name points at `real_symbol`, which is absent"
+        );
         assert!(import.target_symbol.is_none());
     }
 
@@ -1958,9 +2115,16 @@ extern "C" {
     fn rust_export_name_sets_the_exported_symbol() {
         let rust = "#[export_name = \"custom_entry\"]\npub extern \"C\" fn internal_name(x: i32) -> i32 { x }\n";
         let edges = analyze_rust_c_ffi(&[file("src/lib.rs", "Rust", rust)]);
-        let export = edges.iter().find(|e| e.boundary_type == "rust_c_export").expect("export");
+        let export = edges
+            .iter()
+            .find(|e| e.boundary_type == "rust_c_export")
+            .expect("export");
         assert_eq!(export.source_symbol.as_deref(), Some("internal_name"));
-        assert_eq!(export.target_symbol.as_deref(), Some("custom_entry"), "exported symbol is the export_name");
+        assert_eq!(
+            export.target_symbol.as_deref(),
+            Some("custom_entry"),
+            "exported symbol is the export_name"
+        );
         assert!(export.evidence.contains("custom_entry"));
     }
 
@@ -1970,8 +2134,14 @@ extern "C" {
         // import by name — the ABI is incompatible.
         let rust = "extern \"C\" { fn compute(x: i32) -> i32; }\n";
         let cpp = "int compute(int x) { return x * 2; }\n"; // NOT extern "C"
-        let edges = analyze_rust_c_ffi(&[file("src/lib.rs", "Rust", rust), file("impl.cpp", "C++", cpp)]);
-        assert_eq!(edges[0].resolution_state, STATE_UNRESOLVED, "mangled C++ is not a C-ABI FFI target");
+        let edges = analyze_rust_c_ffi(&[
+            file("src/lib.rs", "Rust", rust),
+            file("impl.cpp", "C++", cpp),
+        ]);
+        assert_eq!(
+            edges[0].resolution_state, STATE_UNRESOLVED,
+            "mangled C++ is not a C-ABI FFI target"
+        );
         assert!(edges[0].target_symbol.is_none());
     }
 
@@ -1979,8 +2149,14 @@ extern "C" {
     fn cpp_extern_c_block_function_is_a_valid_ffi_target() {
         let rust = "extern \"C\" { fn compute(x: i32) -> i32; }\n";
         let cpp = "extern \"C\" {\nint compute(int x) { return x * 2; }\n}\n";
-        let edges = analyze_rust_c_ffi(&[file("src/lib.rs", "Rust", rust), file("impl.cpp", "C++", cpp)]);
-        assert_eq!(edges[0].resolution_state, STATE_RESOLVED, "extern \"C\" C++ has C linkage");
+        let edges = analyze_rust_c_ffi(&[
+            file("src/lib.rs", "Rust", rust),
+            file("impl.cpp", "C++", cpp),
+        ]);
+        assert_eq!(
+            edges[0].resolution_state, STATE_RESOLVED,
+            "extern \"C\" C++ has C linkage"
+        );
         assert_eq!(edges[0].target_relative_path.as_deref(), Some("impl.cpp"));
     }
 
@@ -1997,13 +2173,25 @@ handle = ffi.dlopen("libz")
         let edges = analyze_python_native(&[file("app.py", "Python", py)]);
         assert!(edges.len() >= 3, "detects CDLL, LoadLibrary and dlopen");
         assert!(edges.iter().all(|e| e.resolution_state == STATE_CANDIDATE));
-        assert!(edges.iter().all(|e| e.target_symbol.is_none()), "runtime symbols never invented");
+        assert!(
+            edges.iter().all(|e| e.target_symbol.is_none()),
+            "runtime symbols never invented"
+        );
         // An in-project path is noted as the (local) native artifact.
-        let local = edges.iter().find(|e| e.source_symbol.as_deref() == Some("./native/libcrypto.so")).unwrap();
-        assert_eq!(local.target_relative_path.as_deref(), Some("./native/libcrypto.so"));
+        let local = edges
+            .iter()
+            .find(|e| e.source_symbol.as_deref() == Some("./native/libcrypto.so"))
+            .unwrap();
+        assert_eq!(
+            local.target_relative_path.as_deref(),
+            Some("./native/libcrypto.so")
+        );
         assert_eq!(local.trust_boundary, "managed_to_native");
         // A bare system library has no in-project target path.
-        let system = edges.iter().find(|e| e.source_symbol.as_deref() == Some("libz")).unwrap();
+        let system = edges
+            .iter()
+            .find(|e| e.source_symbol.as_deref() == Some("libz"))
+            .unwrap();
         assert!(system.target_relative_path.is_none());
     }
 
@@ -2031,11 +2219,25 @@ func main() {
                 .find(|e| e.source_symbol.as_deref() == Some(name))
                 .map(|e| e.resolution_state.as_str())
         };
-        assert_eq!(state("add"), Some(STATE_RESOLVED), "defined in the CGo preamble");
-        assert_eq!(state("external_sym"), Some(STATE_CANDIDATE), "declared, not defined");
+        assert_eq!(
+            state("add"),
+            Some(STATE_RESOLVED),
+            "defined in the CGo preamble"
+        );
+        assert_eq!(
+            state("external_sym"),
+            Some(STATE_CANDIDATE),
+            "declared, not defined"
+        );
         assert_eq!(state("undefined_sym"), Some(STATE_UNRESOLVED));
-        let undef = edges.iter().find(|e| e.source_symbol.as_deref() == Some("undefined_sym")).unwrap();
-        assert!(undef.target_symbol.is_none(), "unresolved target never invented");
+        let undef = edges
+            .iter()
+            .find(|e| e.source_symbol.as_deref() == Some("undefined_sym"))
+            .unwrap();
+        assert!(
+            undef.target_symbol.is_none(),
+            "unresolved target never invented"
+        );
         assert!(edges.iter().all(|e| e.boundary_type == "go_cgo"));
     }
 
@@ -2078,7 +2280,17 @@ fn real() {}
                    VALUES ('r','p','completed','v','source_index');",
             )
             .unwrap();
-        record_run(db.connection(), "p", "r", RUN_PARTIAL, 3, 1, 5, Some("1 file changed")).unwrap();
+        record_run(
+            db.connection(),
+            "p",
+            "r",
+            RUN_PARTIAL,
+            3,
+            1,
+            5,
+            Some("1 file changed"),
+        )
+        .unwrap();
         let rec = load_run(db.connection(), "p", "r").unwrap().unwrap();
         assert_eq!(rec.state, RUN_PARTIAL);
         assert_eq!(rec.files_analyzed, 3);
@@ -2087,8 +2299,21 @@ fn real() {}
         assert_eq!(rec.reason.as_deref(), Some("1 file changed"));
         assert_eq!(rec.analyzer_id, ANALYZER_ID);
         // A later write updates the same run record (e.g. failed → never completed silently).
-        record_run(db.connection(), "p", "r", RUN_FAILED, 3, 1, 0, Some("db error")).unwrap();
-        assert_eq!(load_run(db.connection(), "p", "r").unwrap().unwrap().state, RUN_FAILED);
+        record_run(
+            db.connection(),
+            "p",
+            "r",
+            RUN_FAILED,
+            3,
+            1,
+            0,
+            Some("db error"),
+        )
+        .unwrap();
+        assert_eq!(
+            load_run(db.connection(), "p", "r").unwrap().unwrap().state,
+            RUN_FAILED
+        );
         // Unknown run has no record.
         assert!(load_run(db.connection(), "p", "missing").unwrap().is_none());
     }
@@ -2112,9 +2337,13 @@ fn real() {}
 
         let listed = list_edges(db.connection(), "p", "r").unwrap();
         assert_eq!(listed.len(), edges.len());
-        assert!(listed.iter().any(|e| e.resolution_state == STATE_RESOLVED && e.target_symbol.as_deref() == Some("f")));
+        assert!(listed.iter().any(
+            |e| e.resolution_state == STATE_RESOLVED && e.target_symbol.as_deref() == Some("f")
+        ));
         // Another run has no edges (run-scoped).
-        assert!(list_edges(db.connection(), "p", "other").unwrap().is_empty());
+        assert!(list_edges(db.connection(), "p", "other")
+            .unwrap()
+            .is_empty());
     }
 
     fn seed_run(db: &Database) {
@@ -2163,13 +2392,32 @@ fn real() {}
         record_run(db.connection(), "p", "r4", RUN_PARTIAL, 1, 1, 0, Some("x")).unwrap();
 
         let recovered = recover_interrupted(db.connection()).unwrap();
-        assert_eq!(recovered, 2, "only the two non-terminal records are recovered");
-        assert_eq!(load_run(db.connection(), "p", "r1").unwrap().unwrap().state, RUN_FAILED);
-        assert_eq!(load_run(db.connection(), "p", "r2").unwrap().unwrap().state, RUN_FAILED);
+        assert_eq!(
+            recovered, 2,
+            "only the two non-terminal records are recovered"
+        );
+        assert_eq!(
+            load_run(db.connection(), "p", "r1").unwrap().unwrap().state,
+            RUN_FAILED
+        );
+        assert_eq!(
+            load_run(db.connection(), "p", "r2").unwrap().unwrap().state,
+            RUN_FAILED
+        );
         // Terminal records are untouched.
-        assert_eq!(load_run(db.connection(), "p", "r3").unwrap().unwrap().state, RUN_COMPLETED);
-        assert_eq!(load_run(db.connection(), "p", "r4").unwrap().unwrap().state, RUN_PARTIAL);
-        let reason = load_run(db.connection(), "p", "r1").unwrap().unwrap().reason.unwrap();
+        assert_eq!(
+            load_run(db.connection(), "p", "r3").unwrap().unwrap().state,
+            RUN_COMPLETED
+        );
+        assert_eq!(
+            load_run(db.connection(), "p", "r4").unwrap().unwrap().state,
+            RUN_PARTIAL
+        );
+        let reason = load_run(db.connection(), "p", "r1")
+            .unwrap()
+            .unwrap()
+            .reason
+            .unwrap();
         assert!(reason.contains("interrupted"));
         // Idempotent: a second recovery finds nothing left to recover.
         assert_eq!(recover_interrupted(db.connection()).unwrap(), 0);
@@ -2214,7 +2462,8 @@ fn real() {}
             .unwrap();
 
         let edges = vec![edge_at("ok1", 1), edge_at("BOOM", 2), edge_at("ok3", 3)];
-        let result = persist_with_record(db.connection(), "p", "r", &edges, RUN_COMPLETED, 3, 0, None);
+        let result =
+            persist_with_record(db.connection(), "p", "r", &edges, RUN_COMPLETED, 3, 0, None);
         assert!(result.is_err(), "the injected failure propagates");
 
         // Atomicity: no edges were left behind (the earlier `ok1` rolled back too).
@@ -2224,7 +2473,10 @@ fn real() {}
         );
         // The execution record was NOT advanced to completed — it stays `running`
         // (recoverable), never a false `completed` over a partial edge set.
-        assert_eq!(load_run(db.connection(), "p", "r").unwrap().unwrap().state, RUN_RUNNING);
+        assert_eq!(
+            load_run(db.connection(), "p", "r").unwrap().unwrap().state,
+            RUN_RUNNING
+        );
 
         // Retry is idempotent: after removing the fault, a clean persist succeeds
         // and the edge set appears exactly once.
@@ -2233,14 +2485,20 @@ fn real() {}
         persist_with_record(db.connection(), "p", "r", &clean, RUN_COMPLETED, 2, 0, None).unwrap();
         persist_with_record(db.connection(), "p", "r", &clean, RUN_COMPLETED, 2, 0, None).unwrap();
         assert_eq!(list_edges(db.connection(), "p", "r").unwrap().len(), 2);
-        assert_eq!(load_run(db.connection(), "p", "r").unwrap().unwrap().state, RUN_COMPLETED);
+        assert_eq!(
+            load_run(db.connection(), "p", "r").unwrap().unwrap().state,
+            RUN_COMPLETED
+        );
     }
 
     // ---- Java ↔ JNI (phase 3D) ----
 
     #[test]
     fn jni_short_symbol_mangles_package_class_and_escapes_underscores() {
-        assert_eq!(jni_short_symbol("com.example", "Crypto", "crc32"), "Java_com_example_Crypto_crc32");
+        assert_eq!(
+            jni_short_symbol("com.example", "Crypto", "crc32"),
+            "Java_com_example_Crypto_crc32"
+        );
         assert_eq!(jni_short_symbol("", "Main", "run"), "Java_Main_run");
         // Underscores in identifiers escape to `_1`.
         assert_eq!(jni_short_symbol("a.b", "C_D", "f_g"), "Java_a_b_C_1D_f_1g");
@@ -2256,14 +2514,18 @@ class Crypto {
 }
 "#;
         let c = "#include <jni.h>\nJNIEXPORT jint JNICALL Java_com_example_Crypto_crc32(JNIEnv *env, jclass c, jbyteArray d) { return 0; }\n";
-        let edges = analyze_java_jni(&[file("Crypto.java", "Java", java), file("crypto.c", "C", c)]);
+        let edges =
+            analyze_java_jni(&[file("Crypto.java", "Java", java), file("crypto.c", "C", c)]);
         assert_eq!(edges.len(), 1);
         let e = &edges[0];
         assert_eq!(e.resolution_state, STATE_RESOLVED);
         assert_eq!(e.boundary_type, "jni_native_method");
         assert_eq!(e.source_symbol.as_deref(), Some("crc32"));
         assert_eq!(e.target_relative_path.as_deref(), Some("crypto.c"));
-        assert_eq!(e.target_symbol.as_deref(), Some("Java_com_example_Crypto_crc32"));
+        assert_eq!(
+            e.target_symbol.as_deref(),
+            Some("Java_com_example_Crypto_crc32")
+        );
         assert!(e.evidence.contains("System.load"));
     }
 
@@ -2273,7 +2535,11 @@ class Crypto {
         let c = "JNIEXPORT jint JNICALL Java_p_N_go(void* env, void* obj) { return 1; }\n";
         let edges = analyze_java_jni(&[file("N.java", "Java", java), file("n.c", "C", c)]);
         assert_eq!(edges[0].resolution_state, STATE_CANDIDATE);
-        assert!(edges[0].resolution_detail.as_deref().unwrap().contains("loadLibrary"));
+        assert!(edges[0]
+            .resolution_detail
+            .as_deref()
+            .unwrap()
+            .contains("loadLibrary"));
         // The matched symbol is real, so the target is set (not invented).
         assert_eq!(edges[0].target_symbol.as_deref(), Some("Java_p_N_go"));
     }
@@ -2284,7 +2550,10 @@ class Crypto {
         // A plain C function named `compute` — NOT the JNI-mangled symbol.
         let c = "int compute() { return 0; }\n";
         let edges = analyze_java_jni(&[file("Crypto.java", "Java", java), file("util.c", "C", c)]);
-        assert_eq!(edges[0].resolution_state, STATE_UNRESOLVED, "bare-name C function is not a JNI match");
+        assert_eq!(
+            edges[0].resolution_state, STATE_UNRESOLVED,
+            "bare-name C function is not a JNI match"
+        );
         assert!(edges[0].target_symbol.is_none(), "no invented target");
         assert!(edges[0].target_relative_path.is_none());
     }
@@ -2296,7 +2565,11 @@ class Crypto {
         let c = "#include <jni.h>\nstatic void setup(JNIEnv* env, jclass cls) { (*env)->RegisterNatives(env, cls, 0, 0); }\n";
         let edges = analyze_java_jni(&[file("Dyn.java", "Java", java), file("reg.c", "C", c)]);
         assert_eq!(edges[0].resolution_state, STATE_UNSUPPORTED);
-        assert!(edges[0].resolution_detail.as_deref().unwrap().contains("RegisterNatives"));
+        assert!(edges[0]
+            .resolution_detail
+            .as_deref()
+            .unwrap()
+            .contains("RegisterNatives"));
         assert!(edges[0].target_symbol.is_none());
     }
 
@@ -2328,7 +2601,10 @@ JNIEXPORT void JNICALL Java_p_N_process__Ljava_lang_String_2(void* e, void* o, v
         let java = "package p;\nclass N {\n  static { System.loadLibrary(\"n\"); }\n  native int lonely();\n}\n";
         let edges = analyze_java_jni(&[file("N.java", "Java", java)]);
         assert_eq!(edges[0].resolution_state, STATE_UNRESOLVED);
-        assert!(edges[0].target_symbol.is_none(), "unresolved never invents a target");
+        assert!(
+            edges[0].target_symbol.is_none(),
+            "unresolved never invents a target"
+        );
     }
 
     #[test]
@@ -2357,13 +2633,19 @@ class Crypto {
 "#;
         let c = "JNIEXPORT jint JNICALL Java_com_example_Crypto_crc32(void* e, void* c, void* d) { return 0; }\n";
         let edges = analyze_java_jni(&[file("A.java", "Java", java), file("c.c", "C", c)]);
-        let e = edges.iter().find(|e| e.source_symbol.as_deref() == Some("crc32")).unwrap();
+        let e = edges
+            .iter()
+            .find(|e| e.source_symbol.as_deref() == Some("crc32"))
+            .unwrap();
         assert_eq!(
             e.resolution_state, STATE_CANDIDATE,
             "a load in an unrelated class is not ownership evidence → candidate, not resolved"
         );
         // The symbol match is real, so the target is still recorded.
-        assert_eq!(e.target_symbol.as_deref(), Some("Java_com_example_Crypto_crc32"));
+        assert_eq!(
+            e.target_symbol.as_deref(),
+            Some("Java_com_example_Crypto_crc32")
+        );
     }
 
     #[test]
@@ -2383,9 +2665,18 @@ class Outer {
 "#;
         let c = "JNIEXPORT jint JNICALL Java_com_example_Outer_00024Inner_ping(void* e, void* c) { return 7; }\n";
         let edges = analyze_java_jni(&[file("Outer.java", "Java", java), file("n.c", "C", c)]);
-        let e = edges.iter().find(|e| e.source_symbol.as_deref() == Some("ping")).unwrap();
-        assert_eq!(e.resolution_state, STATE_RESOLVED, "nested-class symbol resolves with enclosing library evidence");
-        assert_eq!(e.target_symbol.as_deref(), Some("Java_com_example_Outer_00024Inner_ping"));
+        let e = edges
+            .iter()
+            .find(|e| e.source_symbol.as_deref() == Some("ping"))
+            .unwrap();
+        assert_eq!(
+            e.resolution_state, STATE_RESOLVED,
+            "nested-class symbol resolves with enclosing library evidence"
+        );
+        assert_eq!(
+            e.target_symbol.as_deref(),
+            Some("Java_com_example_Outer_00024Inner_ping")
+        );
         assert_eq!(e.target_relative_path.as_deref(), Some("n.c"));
     }
 
@@ -2408,24 +2699,51 @@ JNIEXPORT void JNICALL Java_p_Outer_00024Inner_deep(void* e, void* o) {}
 JNIEXPORT void JNICALL Java_p_Outer_top(void* e, void* o) {}
 "#;
         let edges = analyze_java_jni(&[file("Outer.java", "Java", java), file("x.c", "C", c)]);
-        let top = edges.iter().find(|e| e.source_symbol.as_deref() == Some("top")).unwrap();
+        let top = edges
+            .iter()
+            .find(|e| e.source_symbol.as_deref() == Some("top"))
+            .unwrap();
         assert_eq!(top.resolution_state, STATE_RESOLVED);
         assert_eq!(top.target_symbol.as_deref(), Some("Java_p_Outer_top"));
-        let deep = edges.iter().find(|e| e.source_symbol.as_deref() == Some("deep")).unwrap();
+        let deep = edges
+            .iter()
+            .find(|e| e.source_symbol.as_deref() == Some("deep"))
+            .unwrap();
         assert_eq!(deep.resolution_state, STATE_RESOLVED);
-        assert_eq!(deep.target_symbol.as_deref(), Some("Java_p_Outer_00024Inner_deep"));
+        assert_eq!(
+            deep.target_symbol.as_deref(),
+            Some("Java_p_Outer_00024Inner_deep")
+        );
     }
 
     // ---- per-adapter analyzer versioning ----
 
     #[test]
     fn adapter_identity_is_per_adapter_not_blanket() {
-        assert_eq!(adapter_identity("rust_c_import"), ("cross_language_ffi.rust_c", "rust-c-v2"));
-        assert_eq!(adapter_identity("rust_c_export"), ("cross_language_ffi.rust_c", "rust-c-v2"));
-        assert_eq!(adapter_identity("python_native_load"), ("cross_language_ffi.python_native", "python-native-v1"));
-        assert_eq!(adapter_identity("go_cgo"), ("cross_language_ffi.go_cgo", "go-cgo-v1"));
-        assert_eq!(adapter_identity("jni_native_method"), ("cross_language_ffi.java_jni", "java-jni-v2"));
-        assert_eq!(adapter_identity("node_native"), ("cross_language_ffi.node_native", "node-native-v1"));
+        assert_eq!(
+            adapter_identity("rust_c_import"),
+            ("cross_language_ffi.rust_c", "rust-c-v2")
+        );
+        assert_eq!(
+            adapter_identity("rust_c_export"),
+            ("cross_language_ffi.rust_c", "rust-c-v2")
+        );
+        assert_eq!(
+            adapter_identity("python_native_load"),
+            ("cross_language_ffi.python_native", "python-native-v1")
+        );
+        assert_eq!(
+            adapter_identity("go_cgo"),
+            ("cross_language_ffi.go_cgo", "go-cgo-v1")
+        );
+        assert_eq!(
+            adapter_identity("jni_native_method"),
+            ("cross_language_ffi.java_jni", "java-jni-v2")
+        );
+        assert_eq!(
+            adapter_identity("node_native"),
+            ("cross_language_ffi.node_native", "node-native-v1")
+        );
     }
 
     #[test]
@@ -2451,7 +2769,11 @@ JNIEXPORT void JNICALL Java_p_Outer_top(void* e, void* o) {}
         record_run(db.connection(), "p", "r", RUN_COMPLETED, 2, 0, 2, None).unwrap();
         let stage_version: String = db
             .connection()
-            .query_row("SELECT analyzer_version FROM ffi_analysis_runs WHERE run_id='r'", [], |r| r.get(0))
+            .query_row(
+                "SELECT analyzer_version FROM ffi_analysis_runs WHERE run_id='r'",
+                [],
+                |r| r.get(0),
+            )
             .unwrap();
         assert_eq!(stage_version, "ffi-stage-v2");
     }
@@ -2464,7 +2786,10 @@ JNIEXPORT void JNICALL Java_p_Outer_top(void* e, void* o) {}
     #[test]
     fn node_local_dotnode_require_resolves_to_matching_registration() {
         let js = "const addon = require('./build/Release/greeter.node');\n";
-        let edges = analyze_node_native(&[file("index.js", "JavaScript", js), file("greeter.c", "C", GREETER_C)]);
+        let edges = analyze_node_native(&[
+            file("index.js", "JavaScript", js),
+            file("greeter.c", "C", GREETER_C),
+        ]);
         assert_eq!(edges.len(), 1);
         let e = &edges[0];
         assert_eq!(e.resolution_state, STATE_RESOLVED);
@@ -2479,8 +2804,15 @@ JNIEXPORT void JNICALL Java_p_Outer_top(void* e, void* o) {}
     #[test]
     fn node_bindings_loader_resolves_local_addon() {
         let js = "const greeter = require('bindings')('greeter');\n";
-        let edges = analyze_node_native(&[file("app.js", "JavaScript", js), file("greeter.c", "C", GREETER_C)]);
-        assert_eq!(edges.len(), 1, "require('bindings') is not double-counted as a plain require");
+        let edges = analyze_node_native(&[
+            file("app.js", "JavaScript", js),
+            file("greeter.c", "C", GREETER_C),
+        ]);
+        assert_eq!(
+            edges.len(),
+            1,
+            "require('bindings') is not double-counted as a plain require"
+        );
         assert_eq!(edges[0].resolution_state, STATE_RESOLVED);
         assert_eq!(edges[0].target_relative_path.as_deref(), Some("greeter.c"));
     }
@@ -2499,18 +2831,35 @@ JNIEXPORT void JNICALL Java_p_Outer_top(void* e, void* o) {}
         let js = "const db = require('leveldown/build/Release/leveldown.node');\n";
         let edges = analyze_node_native(&[file("db.js", "JavaScript", js)]);
         assert_eq!(edges[0].resolution_state, STATE_UNRESOLVED);
-        assert!(edges[0].target_symbol.is_none(), "no invented target for an external dep");
-        assert!(edges[0].resolution_detail.as_deref().unwrap().contains("external"));
+        assert!(
+            edges[0].target_symbol.is_none(),
+            "no invented target for an external dep"
+        );
+        assert!(edges[0]
+            .resolution_detail
+            .as_deref()
+            .unwrap()
+            .contains("external"));
     }
 
     #[test]
     fn node_dynamically_constructed_path_is_a_candidate() {
         let js = "const name = 'greeter';\nconst a = require(`./build/Release/${name}.node`);\n";
-        let edges = analyze_node_native(&[file("dyn.js", "JavaScript", js), file("greeter.c", "C", GREETER_C)]);
+        let edges = analyze_node_native(&[
+            file("dyn.js", "JavaScript", js),
+            file("greeter.c", "C", GREETER_C),
+        ]);
         assert_eq!(edges.len(), 1);
-        assert_eq!(edges[0].resolution_state, STATE_CANDIDATE, "runtime-constructed path is not resolved");
+        assert_eq!(
+            edges[0].resolution_state, STATE_CANDIDATE,
+            "runtime-constructed path is not resolved"
+        );
         assert!(edges[0].target_symbol.is_none());
-        assert!(edges[0].resolution_detail.as_deref().unwrap().contains("runtime"));
+        assert!(edges[0]
+            .resolution_detail
+            .as_deref()
+            .unwrap()
+            .contains("runtime"));
     }
 
     #[test]
@@ -2555,8 +2904,14 @@ const real = require('./real.node');
             file("src/greeter.c", "C", c),
             file("binding.gyp", "NodeBuildMeta", gyp),
         ]);
-        assert_eq!(edges[0].resolution_state, STATE_RESOLVED, "gyp target → registering source");
-        assert_eq!(edges[0].target_relative_path.as_deref(), Some("src/greeter.c"));
+        assert_eq!(
+            edges[0].resolution_state, STATE_RESOLVED,
+            "gyp target → registering source"
+        );
+        assert_eq!(
+            edges[0].target_relative_path.as_deref(),
+            Some("src/greeter.c")
+        );
     }
 
     #[test]

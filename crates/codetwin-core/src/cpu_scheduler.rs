@@ -371,8 +371,7 @@ impl CpuAccountant {
             match self.last.get(&sample.pid) {
                 // Same process still alive: count the forward progress only.
                 Some(&(creation, last_cpu)) if creation == sample.creation_100ns => {
-                    delta_sum =
-                        delta_sum.saturating_add(sample.cpu_100ns.saturating_sub(last_cpu));
+                    delta_sum = delta_sum.saturating_add(sample.cpu_100ns.saturating_sub(last_cpu));
                 }
                 // New PID, or PID reused by a different process: re-baseline and
                 // contribute nothing this tick.
@@ -571,7 +570,9 @@ mod tests {
 
         let count: i64 = db
             .connection()
-            .query_row("SELECT COUNT(*) FROM performance_settings", [], |r| r.get(0))
+            .query_row("SELECT COUNT(*) FROM performance_settings", [], |r| {
+                r.get(0)
+            })
             .unwrap();
         assert_eq!(count, 1);
     }
@@ -601,7 +602,11 @@ mod tests {
         // not be counted as one tick's worth of usage.
         let pct = acc
             .accumulate(
-                &[ProcSample { pid: 100, creation_100ns: 1, cpu_100ns: 50_000_000 }],
+                &[ProcSample {
+                    pid: 100,
+                    creation_100ns: 1,
+                    cpu_100ns: 50_000_000,
+                }],
                 ONE_SEC_100NS,
             )
             .unwrap();
@@ -611,15 +616,34 @@ mod tests {
     #[test]
     fn accountant_sums_parent_and_child_deltas() {
         let mut acc = CpuAccountant::new(4); // 4 cores
-        let parent0 = ProcSample { pid: 1, creation_100ns: 10, cpu_100ns: 0 };
-        let child0 = ProcSample { pid: 2, creation_100ns: 20, cpu_100ns: 0 };
-        assert_eq!(acc.accumulate(&[parent0, child0], ONE_SEC_100NS).unwrap(), 0.0);
+        let parent0 = ProcSample {
+            pid: 1,
+            creation_100ns: 10,
+            cpu_100ns: 0,
+        };
+        let child0 = ProcSample {
+            pid: 2,
+            creation_100ns: 20,
+            cpu_100ns: 0,
+        };
+        assert_eq!(
+            acc.accumulate(&[parent0, child0], ONE_SEC_100NS).unwrap(),
+            0.0
+        );
 
         // Over the next second: parent used 0.2s of CPU, child used 2.0s (fully
         // busy across ~2 cores). Combined = 2.2 core-seconds out of 4 available
         // core-seconds = 55%.
-        let parent1 = ProcSample { pid: 1, creation_100ns: 10, cpu_100ns: 2_000_000 };
-        let child1 = ProcSample { pid: 2, creation_100ns: 20, cpu_100ns: 20_000_000 };
+        let parent1 = ProcSample {
+            pid: 1,
+            creation_100ns: 10,
+            cpu_100ns: 2_000_000,
+        };
+        let child1 = ProcSample {
+            pid: 2,
+            creation_100ns: 20,
+            cpu_100ns: 20_000_000,
+        };
         let pct = acc.accumulate(&[parent1, child1], ONE_SEC_100NS).unwrap();
         assert!((pct - 55.0).abs() < 0.5, "expected ~55%, got {pct}");
     }
@@ -627,12 +651,23 @@ mod tests {
     #[test]
     fn accountant_handles_pid_reuse_without_spiking() {
         let mut acc = CpuAccountant::new(4);
-        acc.accumulate(&[ProcSample { pid: 7, creation_100ns: 100, cpu_100ns: 5_000_000 }], ONE_SEC_100NS);
+        acc.accumulate(
+            &[ProcSample {
+                pid: 7,
+                creation_100ns: 100,
+                cpu_100ns: 5_000_000,
+            }],
+            ONE_SEC_100NS,
+        );
         // Same PID, but a *different* creation time => different process. Its large
         // lifetime CPU must be re-baselined, not diffed against the old process.
         let pct = acc
             .accumulate(
-                &[ProcSample { pid: 7, creation_100ns: 999, cpu_100ns: 80_000_000 }],
+                &[ProcSample {
+                    pid: 7,
+                    creation_100ns: 999,
+                    cpu_100ns: 80_000_000,
+                }],
                 ONE_SEC_100NS,
             )
             .unwrap();
@@ -642,7 +677,14 @@ mod tests {
     #[test]
     fn accountant_drops_terminated_process_and_rebaselines_on_return() {
         let mut acc = CpuAccountant::new(4);
-        acc.accumulate(&[ProcSample { pid: 9, creation_100ns: 1, cpu_100ns: 1_000_000 }], ONE_SEC_100NS);
+        acc.accumulate(
+            &[ProcSample {
+                pid: 9,
+                creation_100ns: 1,
+                cpu_100ns: 1_000_000,
+            }],
+            ONE_SEC_100NS,
+        );
         // Child terminates: absent from the sample set this tick.
         let pct_gone = acc.accumulate(&[], ONE_SEC_100NS).unwrap();
         assert_eq!(pct_gone, 0.0);
@@ -650,7 +692,14 @@ mod tests {
         // a *lower* cumulative CPU; because we dropped the old baseline, saturating
         // subtraction keeps this at 0 rather than wrapping.
         let pct_new = acc
-            .accumulate(&[ProcSample { pid: 9, creation_100ns: 1, cpu_100ns: 500_000 }], ONE_SEC_100NS)
+            .accumulate(
+                &[ProcSample {
+                    pid: 9,
+                    creation_100ns: 1,
+                    cpu_100ns: 500_000,
+                }],
+                ONE_SEC_100NS,
+            )
             .unwrap();
         assert_eq!(pct_new, 0.0);
     }
@@ -659,16 +708,34 @@ mod tests {
     fn accountant_degenerate_interval_returns_none() {
         let mut acc = CpuAccountant::new(4);
         assert!(acc
-            .accumulate(&[ProcSample { pid: 1, creation_100ns: 1, cpu_100ns: 0 }], 0)
+            .accumulate(
+                &[ProcSample {
+                    pid: 1,
+                    creation_100ns: 1,
+                    cpu_100ns: 0
+                }],
+                0
+            )
             .is_none());
     }
 
     #[test]
     fn accountant_ignores_duplicate_pid_in_one_tick() {
         let mut acc = CpuAccountant::new(1);
-        acc.accumulate(&[ProcSample { pid: 3, creation_100ns: 5, cpu_100ns: 0 }], ONE_SEC_100NS);
+        acc.accumulate(
+            &[ProcSample {
+                pid: 3,
+                creation_100ns: 5,
+                cpu_100ns: 0,
+            }],
+            ONE_SEC_100NS,
+        );
         // Same PID listed twice in one tick must be counted once.
-        let dup = ProcSample { pid: 3, creation_100ns: 5, cpu_100ns: 5_000_000 };
+        let dup = ProcSample {
+            pid: 3,
+            creation_100ns: 5,
+            cpu_100ns: 5_000_000,
+        };
         let pct = acc.accumulate(&[dup, dup], ONE_SEC_100NS).unwrap();
         assert!((pct - 50.0).abs() < 0.5, "expected ~50% once, got {pct}");
     }

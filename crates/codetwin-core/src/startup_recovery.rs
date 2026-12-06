@@ -37,6 +37,7 @@ pub struct StartupRecovery {
     pub guided_sessions: usize,
     pub knowledge_jobs: usize,
     pub network_inspections: usize,
+    pub repair_qa_validations: usize,
 }
 
 impl StartupRecovery {
@@ -49,6 +50,7 @@ impl StartupRecovery {
             + self.guided_sessions
             + self.knowledge_jobs
             + self.network_inspections
+            + self.repair_qa_validations
     }
 }
 
@@ -82,7 +84,142 @@ pub fn recover_all(db: &Database, now: u64) -> Result<StartupRecovery, String> {
         // Previously missing from desktop startup: interrupted private-network
         // inspections stayed `running` across restarts until this was wired in.
         network_inspections: NetworkInspectionStore::new(db).recover_interrupted()?,
+        repair_qa_validations: recover_repair_qa(db)?,
     })
+}
+
+/// A restarted process cannot certify an interrupted sandbox or replay commands.
+pub fn reconcile_repair_qa(db: &Database) -> Result<usize, String> {
+    recover_repair_qa(db)
+}
+
+fn recover_repair_qa(db: &Database) -> Result<usize, String> {
+    let tx = db
+        .connection()
+        .unchecked_transaction()
+        .map_err(|e| e.to_string())?;
+    // Only reconcile QA runs belonging to the interrupted repair validation.
+    // Keep run rows for audit, but never guess which run was its final verdict.
+    tx.execute(
+        "UPDATE qa_execution_runs
+         SET status='infrastructure_error', parser_completed=0, tests_passed=NULL,
+             finished_at=CURRENT_TIMESTAMP
+         WHERE status IN ('queued','running')
+           AND plan_id IN (SELECT qa_plan_id FROM repair_qa_validations WHERE outcome='running')",
+        [],
+    )
+    .map_err(|e| e.to_string())?;
+    let interrupted = tx.execute(
+        "UPDATE repair_qa_validations
+         SET outcome='inconclusive', finished_at=CURRENT_TIMESTAMP,
+             detail=detail || ' Application restarted before a durable verdict. No verification claim. Review the repair and explicitly restore backups if required.'
+         WHERE outcome='running'",
+        [],
+    )
+    .map_err(|e| e.to_string())?;
+    // A crash between completed rollback and receipt persistence is recoverable
+    // from the existing application history. Uncertain filesystem states remain
+    // pending for operator review; startup does not perform new file writes.
+    let restored = tx
+        .execute(
+            "UPDATE repair_qa_validations
+         SET rollback_status='rolled_back',
+             detail=detail || ' Existing application history records completed rollback.'
+         WHERE rollback_status='pending'
+           AND outcome IN ('failed','inconclusive')
+           AND EXISTS (
+               SELECT 1 FROM repair_application_runs a
+               WHERE a.id=application_id AND a.status='rolled_back'
+           )",
+            [],
+        )
+        .map_err(|e| e.to_string())?;
+    let unsafe_state = tx
+        .execute(
+            "UPDATE repair_qa_validations
+         SET rollback_status='rollback_failed',
+             detail=detail || ' Existing application history requires manual recovery.'
+         WHERE rollback_status='pending'
+           AND outcome IN ('failed','inconclusive')
+           AND EXISTS (
+               SELECT 1 FROM repair_application_runs a
+               WHERE a.id=application_id AND a.status IN ('failed','rollback_failed')
+           )",
+            [],
+        )
+        .map_err(|e| e.to_string())?;
+    let cargo_interrupted = tx.execute(
+        "UPDATE repair_cargo_validations SET status='inconclusive',finished_at=CURRENT_TIMESTAMP,
+         detail='Application restarted before a durable Cargo verdict; no command is replayed.'
+         WHERE status='running'",
+        [],
+    ).map_err(|e| e.to_string())?;
+    let cargo_restored = tx.execute(
+        "UPDATE repair_cargo_rollbacks SET status='rolled_back',detail='Recovered completed rollback receipt.'
+         WHERE status='pending' AND EXISTS (
+             SELECT 1 FROM repair_application_runs a WHERE a.id=application_id AND a.status='rolled_back'
+         )",
+        [],
+    ).map_err(|e| e.to_string())?;
+    let cargo_not_needed = tx.execute(
+        "UPDATE repair_cargo_rollbacks SET status='not_needed',detail='Recovered completed passing command.'
+         WHERE status='pending' AND EXISTS (
+             SELECT 1 FROM repair_cargo_validations c WHERE c.application_id=repair_cargo_rollbacks.application_id
+               AND c.action=repair_cargo_rollbacks.action AND c.status='passed'
+         )",
+        [],
+    ).map_err(|e| e.to_string())?;
+    let language_interrupted = tx.execute(
+        "UPDATE repair_language_validations SET status='inconclusive',finished_at=CURRENT_TIMESTAMP,
+         detail='Application restarted before a durable verdict; no command is replayed.' WHERE status='running'",
+        [],
+    ).map_err(|e| e.to_string())?;
+    let language_restored = tx.execute(
+        "UPDATE repair_language_rollbacks SET status='rolled_back',detail='Recovered completed rollback receipt.'
+         WHERE status='pending' AND EXISTS (SELECT 1 FROM repair_application_runs a WHERE a.id=application_id AND a.status='rolled_back')",
+        [],
+    ).map_err(|e| e.to_string())?;
+    let language_not_needed = tx.execute(
+        "UPDATE repair_language_rollbacks SET status='not_needed',detail='Recovered completed passing command.'
+         WHERE status='pending' AND EXISTS (SELECT 1 FROM repair_language_validations c
+          WHERE c.application_id=repair_language_rollbacks.application_id AND c.action=repair_language_rollbacks.action AND c.status='passed')",
+        [],
+    ).map_err(|e| e.to_string())?;
+    let web_interrupted = tx.execute(
+        "UPDATE repair_web_validations SET status='inconclusive',finished_at=CURRENT_TIMESTAMP,
+         detail='Application restarted before a durable verdict; no command is replayed.' WHERE status='running'",
+        [],
+    ).map_err(|e| e.to_string())?;
+    let web_restored = tx.execute(
+        "UPDATE repair_web_rollbacks SET status='rolled_back',detail='Recovered completed rollback receipt.'
+         WHERE status='pending' AND EXISTS (SELECT 1 FROM repair_application_runs a WHERE a.id=application_id AND a.status='rolled_back')",
+        [],
+    ).map_err(|e| e.to_string())?;
+    let web_not_needed = tx.execute(
+        "UPDATE repair_web_rollbacks SET status='not_needed',detail='Recovered completed passing command.'
+         WHERE status='pending' AND EXISTS (SELECT 1 FROM repair_web_validations c
+          WHERE c.application_id=repair_web_rollbacks.application_id AND c.action=repair_web_rollbacks.action AND c.status='passed')",
+        [],
+    ).map_err(|e| e.to_string())?;
+    let sequence_interrupted = tx.execute(
+        "UPDATE repair_sequence_journal SET status='interrupted',finished_at=CURRENT_TIMESTAMP,
+         detail='Process interrupted; no sequence replay or final verification claim. Review individual receipts.' WHERE status='running'",
+        [],
+    ).map_err(|e| e.to_string())?;
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(sequence_interrupted
+        + interrupted
+        + restored
+        + unsafe_state
+        + cargo_interrupted
+        + cargo_restored
+        + cargo_not_needed
+        + language_interrupted
+        + language_restored
+        + language_not_needed
+        + web_interrupted
+        + web_restored
+        + web_not_needed)
 }
 
 #[cfg(test)]

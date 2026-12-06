@@ -13,9 +13,12 @@
 //! it with no further wiring.
 
 use std::path::PathBuf;
+#[cfg(windows)]
 use std::process::Command;
 use std::sync::atomic::AtomicBool;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(windows)]
+use std::time::Instant;
 
 use model_gateway::{ChatMessage, ChatRequest};
 use serde::Serialize;
@@ -26,6 +29,7 @@ use crate::AppState;
 
 /// Pinned llama.cpp Windows CPU build, verified locally to load the OpenMind
 /// GGUFs and serve `/v1/chat/completions`.
+#[cfg(windows)]
 const LLAMA_ZIP_URL: &str = "https://github.com/ggml-org/llama.cpp/releases/download/b12342/llama-b12342-bin-win-cpu-x64.zip";
 /// Loopback port for the local model server.
 const AGENT_PORT: u16 = 8091;
@@ -38,6 +42,7 @@ const MAX_REVIEW_LINES: usize = 160;
 const MAX_REVIEW_CHARS: usize = 14_000;
 /// Context window (tokens) the local server is launched with. Must hold the
 /// system prompt + the capped source payload + the model's answer.
+#[cfg(windows)]
 const AGENT_CONTEXT_TOKENS: u32 = 8192;
 /// Max context-sized windows reviewed per file. A file larger than this is
 /// still reviewed window-by-window up to this many passes — never rejected for
@@ -52,6 +57,7 @@ fn runtime_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     Ok(dir)
 }
+#[cfg(windows)]
 fn server_binary(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     Ok(runtime_dir(app)?.join("llamacpp").join("llama-server.exe"))
 }
@@ -60,9 +66,14 @@ fn pid_file(app: &tauri::AppHandle) -> Result<PathBuf, String> {
 }
 /// PID of the currently running inference server, if the pid file exists and is
 /// parseable. Used by the performance scheduler to re-prioritize a live model.
+#[cfg(windows)]
 pub(crate) fn running_pid(app: &tauri::AppHandle) -> Option<u32> {
     let path = pid_file(app).ok()?;
-    std::fs::read_to_string(path).ok()?.trim().parse::<u32>().ok()
+    std::fs::read_to_string(path)
+        .ok()?
+        .trim()
+        .parse::<u32>()
+        .ok()
 }
 fn base_url() -> String {
     format!("http://127.0.0.1:{AGENT_PORT}/v1")
@@ -200,7 +211,13 @@ fn loaded_model() -> Option<String> {
 
 #[tauri::command]
 pub fn agent_runtime_status(app: tauri::AppHandle) -> Result<AgentStatus, String> {
+    #[cfg(windows)]
     let runtime_present = server_binary(&app)?.exists();
+    #[cfg(not(windows))]
+    let runtime_present = {
+        let _ = &app;
+        false
+    };
     let connected = healthy();
     Ok(AgentStatus {
         runtime_present,
@@ -214,6 +231,19 @@ pub fn agent_runtime_status(app: tauri::AppHandle) -> Result<AgentStatus, String
 /// pinned Windows build once if needed. Returns the binary path.
 #[tauri::command]
 pub fn ensure_agent_runtime(app: tauri::AppHandle) -> Result<String, String> {
+    #[cfg(windows)]
+    {
+        ensure_windows_agent_runtime(app)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = app;
+        Err("bundled runtime is Windows-only; configure a local endpoint instead".into())
+    }
+}
+
+#[cfg(windows)]
+fn ensure_windows_agent_runtime(app: tauri::AppHandle) -> Result<String, String> {
     let bin = server_binary(&app)?;
     if bin.exists() {
         return Ok(bin.to_string_lossy().into_owned());
@@ -238,7 +268,6 @@ pub fn ensure_agent_runtime(app: tauri::AppHandle) -> Result<String, String> {
     std::fs::write(&zip, &bytes).map_err(|e| e.to_string())?;
 
     // Extract with PowerShell's Expand-Archive (no new crate dependency).
-    #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         let script = format!(
@@ -253,11 +282,6 @@ pub fn ensure_agent_runtime(app: tauri::AppHandle) -> Result<String, String> {
         if !status.success() {
             return Err("could not extract llama.cpp runtime".into());
         }
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = out;
-        return Err("the bundled agent runtime is Windows-only".into());
     }
     let _ = std::fs::remove_file(&zip);
     if !bin.exists() {
@@ -354,10 +378,21 @@ fn connect_blocking(file: String, app: tauri::AppHandle) -> Result<AgentStatus, 
             save_local_provider(&app, &gguf)?;
             return agent_runtime_status(app);
         }
-        // A different model is loaded; stop it before launching the new one.
+        // Only the Windows bundled runtime owns and can replace its child process.
+        #[cfg(windows)]
         let _ = agent_disconnect(app.clone());
     }
 
+    launch_bundled_agent(gguf, app)
+}
+
+#[cfg(not(windows))]
+fn launch_bundled_agent(_gguf: PathBuf, _app: tauri::AppHandle) -> Result<AgentStatus, String> {
+    Err("bundled runtime is Windows-only; configure a local endpoint instead".into())
+}
+
+#[cfg(windows)]
+fn launch_bundled_agent(gguf: PathBuf, app: tauri::AppHandle) -> Result<AgentStatus, String> {
     let bin = PathBuf::from(ensure_agent_runtime(app.clone())?);
     // Inference thread count and OS process priority follow the adaptive CPU
     // scheduler's current mode. Maximum preserves the historical clamp(1, 8)
@@ -370,7 +405,6 @@ fn connect_blocking(file: String, app: tauri::AppHandle) -> Result<AgentStatus, 
     let threads = thread_count.to_string();
     let priority_class = crate::performance_commands::inference_priority_class(mode);
 
-    #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         let mut cmd = Command::new(&bin);
@@ -396,12 +430,6 @@ fn connect_blocking(file: String, app: tauri::AppHandle) -> Result<AgentStatus, 
             .spawn()
             .map_err(|e| format!("could not start model server: {e}"))?;
         std::fs::write(pid_file(&app)?, child.id().to_string()).ok();
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = bin;
-        let _ = (threads, thread_count, priority_class);
-        return Err("the bundled agent runtime is Windows-only".into());
     }
 
     // Wait for the model to load (small models seconds; large can take minutes).
@@ -458,13 +486,7 @@ pub fn agent_disconnect(app: tauri::AppHandle) -> Result<(), String> {
     // No inference server is running now; clear its recorded thread count.
     codetwin_core::cpu_scheduler::global().set_running_inference_threads(0);
     // Disable the provider so nothing tries to use a dead endpoint.
-    let _ = crate::platform_commands::save_local_model_settings(
-        base_url(),
-        false,
-        None,
-        None,
-        app,
-    );
+    let _ = crate::platform_commands::save_local_model_settings(base_url(), false, None, None, app);
     Ok(())
 }
 
@@ -474,24 +496,24 @@ pub fn agent_disconnect(app: tauri::AppHandle) -> Result<(), String> {
 pub async fn agent_probe(prompt: String, app: tauri::AppHandle) -> Result<String, String> {
     // Off the main thread so the probe never freezes the UI.
     tauri::async_runtime::spawn_blocking(move || {
-    let provider =
-        crate::workflow_commands::local_provider(&app)?.ok_or("agent is not connected")?;
-    let prompt = prompt.chars().take(2000).collect::<String>();
-    let request = ChatRequest {
-        model: provider.model.clone(),
-        messages: vec![ChatMessage::user(if prompt.trim().is_empty() {
-            "Reply with a single short sentence confirming you are online.".into()
-        } else {
-            prompt
-        })],
-        tools: Vec::new(),
-        max_tokens: Some(256),
-        temperature: Some(0.2),
-    };
-    let cancel = AtomicBool::new(false);
-    let (result, _audit) = provider.client.chat(&request, None, &cancel);
-    let response = result.map_err(|e| e.to_string())?;
-    Ok(response.content.unwrap_or_default())
+        let provider =
+            crate::workflow_commands::local_provider(&app)?.ok_or("agent is not connected")?;
+        let prompt = prompt.chars().take(2000).collect::<String>();
+        let request = ChatRequest {
+            model: provider.model.clone(),
+            messages: vec![ChatMessage::user(if prompt.trim().is_empty() {
+                "Reply with a single short sentence confirming you are online.".into()
+            } else {
+                prompt
+            })],
+            tools: Vec::new(),
+            max_tokens: Some(256),
+            temperature: Some(0.2),
+        };
+        let cancel = AtomicBool::new(false);
+        let (result, _audit) = provider.client.chat(&request, None, &cancel);
+        let response = result.map_err(|e| e.to_string())?;
+        Ok(response.content.unwrap_or_default())
     })
     .await
     .map_err(|e| e.to_string())?
@@ -697,7 +719,11 @@ fn build_project_summary(
         }
         out.push_str(&format!(
             "Last indexed: {}\n",
-            if indexed.is_empty() { "never" } else { &indexed }
+            if indexed.is_empty() {
+                "never"
+            } else {
+                &indexed
+            }
         ));
     }
     out.push_str(&format!(
@@ -738,9 +764,9 @@ fn build_project_summary(
          JOIN web_security_scans s ON s.id=f.scan_id WHERE s.project_id=?1 \
          GROUP BY f.severity ORDER BY COUNT(*) DESC",
     ) {
-        if let Ok(rows) =
-            stmt.query_map([project_id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))
-        {
+        if let Ok(rows) = stmt.query_map([project_id], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+        }) {
             let sev: Vec<String> = rows.flatten().map(|(s, c)| format!("{s}={c}")).collect();
             if !sev.is_empty() {
                 out.push_str(&format!("Findings by severity: {}\n", sev.join(", ")));
@@ -916,11 +942,11 @@ fn parse_findings(content: &str) -> Vec<AgentFinding> {
     for raw in after.lines() {
         // The model sometimes repeats the `FINDINGS:` header on each row and
         // leads rows with bullets; strip both before parsing.
-        let line = raw
-            .trim()
-            .trim_start_matches(['-', '*', '•', ' '])
-            .trim();
-        let line = line.strip_prefix("FINDINGS:").map(str::trim).unwrap_or(line);
+        let line = raw.trim().trim_start_matches(['-', '*', '•', ' ']).trim();
+        let line = line
+            .strip_prefix("FINDINGS:")
+            .map(str::trim)
+            .unwrap_or(line);
         if line.is_empty() || line.eq_ignore_ascii_case("NONE") {
             continue;
         }
@@ -1026,7 +1052,8 @@ mod tests {
     fn parse_findings_tolerates_real_small_model_output() {
         // Exactly the shape the 1.5B model produced on a live run: repeated
         // `FINDINGS:` headers and `->` placeholders instead of a CWE id.
-        let out = "FINDINGS: 3 | medium | -> | os.system | Executes user input as a shell command\n\
+        let out =
+            "FINDINGS: 3 | medium | -> | os.system | Executes user input as a shell command\n\
                    FINDINGS: 7 | medium | -> | pickle.loads | Deserializes untrusted input";
         let f = parse_findings(out);
         assert_eq!(f.len(), 2);

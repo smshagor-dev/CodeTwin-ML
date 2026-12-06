@@ -24,6 +24,12 @@ const origin = 'http://127.0.0.1:4174';
       window.isTauri = true;
       window.__TAURI_INTERNALS__ = { invoke: async (command, args = {}) => {
         const f = window.fixture; f.calls.push({ command, args });
+        // No persisted scan/coverage exists for these focused UI fixtures.
+        if (command === 'latest_scan_run' || command === 'assessment_coverage_snapshot') return null;
+        if (command === 'security_graph') return {
+          project_id: args.projectId, run_id: '', nodes: [], edges: [], truncated: false,
+          summary: { node_count: 0, edge_count: 0, ffi_edges: 0, rest_edges: 0, grpc_edges: 0, ipc_edges: 0, taint_edges: 0, authz_findings: 0, resolved_edges: 0, unresolved_edges: 0 },
+        };
         if (command === 'list_projects') return projects;
         if (command === 'get_app_preferences') return { display_name: 'Developer', theme: f.theme, auto_run_security_on_import: false, auto_discover_tests_on_import: false };
         if (command === 'workspace_summary') return { project_count: 2, website_count: 0, active_agents: 0, security_scan_count: 0 };
@@ -59,13 +65,15 @@ const origin = 'http://127.0.0.1:4174';
       } };
     });
     await page.goto(origin + '/#/tools');
+    await page.getByLabel('Project', { exact: true }).selectOption('a');
     await page.getByText('No saved assessments for this project.', { exact: true }).waitFor();
     assert.equal(await page.evaluate(() => window.fixture.calls.some(call => /^(create_assessment|run_assessment|cancel_assessment)/.test(call.command))), false);
-    await page.getByLabel('Maximum indexed files', { exact: true }).fill('0');
-    assert.equal(await page.getByRole('button', { name: 'Save assessment plan', exact: true }).isDisabled(), true);
-    await page.getByLabel('Maximum indexed files', { exact: true }).fill('100');
+    assert(await page.getByText('all indexed files', { exact: true }).isVisible());
     await page.getByRole('button', { name: 'Save assessment plan', exact: true }).click();
     const first = page.getByRole('article', { name: 'Assessment revision 1', exact: true }); await first.waitFor();
+    assert(await first.getByText('1 indexed files · no file cap · no time cap', { exact: true }).isVisible());
+    assert(await first.getByText('Source security: pending', { exact: true }).isVisible());
+    assert(await first.getByText('Code quality: pending', { exact: true }).isVisible());
     assert.equal(await page.evaluate(() => window.fixture.calls.filter(call => call.command === 'run_assessment_job').length), 0);
     await first.getByRole('button', { name: 'Start assessment', exact: true }).click();
     await first.getByText('Source security: running', { exact: true }).waitFor();

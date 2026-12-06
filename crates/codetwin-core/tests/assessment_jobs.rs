@@ -94,7 +94,11 @@ fn revisions_and_immutable_binding_prevent_old_plan_execution() {
 }
 #[test]
 fn rejects_unsupported_tools_duplicates_budget_overflow_and_scope_path_changes() {
-    let (_root, db, project) = fixture();
+    let (root, db, project) = fixture();
+    fs::write(root.path().join("second.ts"), "export const second = 2;").unwrap();
+    ProjectIndexService::new(&db)
+        .index_project(root.path())
+        .unwrap();
     let jobs = AssessmentJobs::new(&db);
     for tools in [
         vec![],
@@ -106,11 +110,21 @@ fn rejects_unsupported_tools_duplicates_budget_overflow_and_scope_path_changes()
         assert!(jobs.create_plan(req).is_err());
     }
     let mut req = request(&project);
-    req.max_files = 2001;
-    assert!(jobs.create_plan(req).is_err());
+    req.max_files = 1;
+    assert!(jobs
+        .create_plan(req)
+        .unwrap_err()
+        .contains("indexed file count exceeds"));
     let mut req = request(&project);
+    req.max_files = 2001;
+    assert_eq!(jobs.create_plan(req).unwrap().file_count, 2);
+    let mut req = request(&project);
+    req.max_files = 0;
     req.budget_seconds = 0;
-    assert!(jobs.create_plan(req).is_err());
+    let unlimited = jobs.create_plan(req).unwrap();
+    assert_eq!(unlimited.file_count, 2);
+    assert_eq!(unlimited.max_files, 0);
+    assert_eq!(unlimited.budget_seconds, 0);
     let plan = jobs.create_plan(request(&project)).unwrap();
     db.connection()
         .execute(
@@ -221,7 +235,10 @@ fn assessment_pins_the_completed_index_run_and_snapshot_hash() {
         )
         .unwrap();
     assert_eq!(job.index_run_id.as_deref(), Some(index_run.as_str()));
-    assert!(job.source_snapshot_hash.as_deref().is_some_and(|h| h.len() == 64));
+    assert!(job
+        .source_snapshot_hash
+        .as_deref()
+        .is_some_and(|h| h.len() == 64));
 }
 
 #[test]
@@ -246,7 +263,9 @@ fn pinned_index_run_binding_is_immutable_after_start() {
 fn distinct_revisions_pin_distinct_snapshots() {
     let (root, db, project) = fixture();
     let jobs = AssessmentJobs::new(&db);
-    let first = jobs.execute(&jobs.create_plan(request(&project)).unwrap().id).unwrap();
+    let first = jobs
+        .execute(&jobs.create_plan(request(&project)).unwrap().id)
+        .unwrap();
 
     // Change the source and reindex → a new snapshot revision.
     fs::write(
@@ -257,7 +276,9 @@ fn distinct_revisions_pin_distinct_snapshots() {
     ProjectIndexService::new(&db)
         .index_project(root.path())
         .unwrap();
-    let second = jobs.execute(&jobs.create_plan(request(&project)).unwrap().id).unwrap();
+    let second = jobs
+        .execute(&jobs.create_plan(request(&project)).unwrap().id)
+        .unwrap();
 
     // Each assessment pins its own revision: different index runs AND different
     // content snapshot hashes — the foundation for per-snapshot isolation.
@@ -271,7 +292,9 @@ fn each_assessment_persists_its_own_immutable_coverage_snapshot() {
     let jobs = AssessmentJobs::new(&db);
 
     // Assessment 1 on revision A.
-    let a = jobs.execute(&jobs.create_plan(request(&project)).unwrap().id).unwrap();
+    let a = jobs
+        .execute(&jobs.create_plan(request(&project)).unwrap().id)
+        .unwrap();
     assert_eq!(a.status, "completed");
     let snap_a = codetwin_core::coverage_snapshot::load_for_assessment(db.connection(), &a.id)
         .unwrap()
@@ -285,8 +308,12 @@ fn each_assessment_persists_its_own_immutable_coverage_snapshot() {
         "export function run(s: string) { return s.length; }",
     )
     .unwrap();
-    ProjectIndexService::new(&db).index_project(root.path()).unwrap();
-    let b = jobs.execute(&jobs.create_plan(request(&project)).unwrap().id).unwrap();
+    ProjectIndexService::new(&db)
+        .index_project(root.path())
+        .unwrap();
+    let b = jobs
+        .execute(&jobs.create_plan(request(&project)).unwrap().id)
+        .unwrap();
     assert_eq!(b.status, "completed");
     let snap_b = codetwin_core::coverage_snapshot::load_for_assessment(db.connection(), &b.id)
         .unwrap()
@@ -299,9 +326,10 @@ fn each_assessment_persists_its_own_immutable_coverage_snapshot() {
     // A's stored snapshot is immutable: unchanged after B's scan + assessment,
     // because historical metrics are read from the store, never recomputed from
     // the now-mutated project tables.
-    let snap_a_after = codetwin_core::coverage_snapshot::load_for_assessment(db.connection(), &a.id)
-        .unwrap()
-        .unwrap();
+    let snap_a_after =
+        codetwin_core::coverage_snapshot::load_for_assessment(db.connection(), &a.id)
+            .unwrap()
+            .unwrap();
     assert_eq!(
         serde_json::to_string(&snap_a_after.metrics).unwrap(),
         a_metrics_before,

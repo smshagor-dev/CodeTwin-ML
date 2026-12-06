@@ -1,0 +1,1 @@
+DROP TABLE ai_repair_context_receipts;

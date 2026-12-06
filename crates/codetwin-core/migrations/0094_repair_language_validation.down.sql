@@ -1,0 +1,3 @@
+DROP VIEW repair_all_validation_receipts;
+DROP TABLE repair_language_rollbacks;
+DROP TABLE repair_language_validations;

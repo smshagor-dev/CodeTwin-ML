@@ -60,6 +60,7 @@ const origin = 'http://127.0.0.1:4174';
       } };
     });
     await page.goto(origin + '/#/security?mode=source');
+    await page.getByRole('combobox', { name: 'Project', exact: true }).selectOption('a');
     await page.getByText('Validation finding', { exact: true }).waitFor();
     await page.getByRole('button', { name: 'View source evidence' }).click();
     await page.getByText('SHA-256: pinned-sha256', { exact: true }).waitFor();

@@ -1148,6 +1148,14 @@ fn build_lpac_environment_block(
     entries.insert("TEMP".to_string(), temp.clone());
     entries.insert("TMP".to_string(), temp.clone());
     entries.insert("GOTMPDIR".to_string(), temp);
+    for (key, value) in [
+        ("GOPROXY", "off"),
+        ("GOWORK", "off"),
+        ("GOENV", "off"),
+        ("GOTOOLCHAIN", "local"),
+    ] {
+        entries.insert(key.to_string(), OsString::from(value));
+    }
     entries.insert(
         "CARGO_TARGET_DIR".to_string(),
         artifacts.join("cargo-target").into_os_string(),

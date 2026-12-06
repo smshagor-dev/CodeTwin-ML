@@ -17,7 +17,7 @@ const origin = 'http://127.0.0.1:4174';
     browser = await chromium.launch({ headless: true, ...(process.env.CHROMIUM_EXECUTABLE ? { executablePath: process.env.CHROMIUM_EXECUTABLE } : {}), args: ['--no-sandbox'] });
     const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
     const errors = [];
-    page.on('pageerror', error => errors.push(error.message));
+    page.on('pageerror', error => { errors.push(error.message); console.error('Browser page error:', error.message); });
     await page.addInitScript(() => {
       window.fixture = { empty: sessionStorage.getItem('codetwinFixtureEmpty') === 'true', fail: false, slow: false, scan: 0, discovery: 0, reads: [], indexCalls: [], historyFailed: false };
       const date = '2026-10-11T05:00:00Z';
@@ -25,6 +25,9 @@ const origin = 'http://127.0.0.1:4174';
       window.isTauri = true;
       window.__TAURI_INTERNALS__ = { invoke: async (command, args = {}) => {
         const f = window.fixture;
+        // Nullable backend records are not arrays: [] is truthy and would
+        // render a nonexistent checkpoint/deep scan with undefined counters.
+        if (command === 'project_index_checkpoint' || command === 'deep_scan_status') return null;
         if (command === 'discover_project') return { languages: ['typescript'], frameworks: [], package_managers: [], build_systems: [], test_frameworks: [], databases: [], ci_providers: [], project_kinds: [] };
         if (command === 'index_history') {
           if (f.historyFailed) throw new Error('history unavailable');
@@ -62,23 +65,29 @@ const origin = 'http://127.0.0.1:4174';
       } };
     });
     await page.goto(origin + '/#/projects');
+    await page.getByRole('button', { name: 'Validation project', exact: false }).click();
     await page.getByRole('heading', { name: 'Incremental index evidence', exact: true }).waitFor();
     await page.getByText('Unchanged content', { exact: true }).waitFor();
     assert.equal(await page.locator('dt').filter({ hasText: /^Added$/ }).locator('+ dd').innerText(), '2');
     await page.getByRole('button', { name: 'Re-index', exact: true }).click();
     await page.waitForFunction(() => window.fixture.indexCalls.length === 1);
-    await page.getByRole('button', { name: 'Full rebuild', exact: true }).waitFor();
+    // Both shell and page display progress; wait for every instance to disappear.
+    await page.waitForFunction(() => document.querySelectorAll('[role="status"][aria-label="Project import status"]').length === 0);
+    assert.equal(await page.getByRole('button', { name: 'Full rebuild', exact: true }).isEnabled(), true);
     assert.equal(await page.evaluate(() => window.fixture.indexCalls[0].fullRebuild), false);
     await page.getByRole('button', { name: 'Full rebuild', exact: true }).click();
     await page.waitForFunction(() => window.fixture.indexCalls.length === 2);
-    await page.waitForFunction(() => !document.querySelector('.ws-operation-banner'));
+    // Both shell and page display progress; wait for every instance to disappear.
+    await page.waitForFunction(() => document.querySelectorAll('[role="status"][aria-label="Project import status"]').length === 0);
     assert.equal(await page.evaluate(() => window.fixture.indexCalls[1].fullRebuild), true);
     await page.evaluate(() => { window.fixture.pauseIndex = true; });
     await page.getByRole('button', { name: 'Re-index', exact: true }).click();
     await page.getByRole('button', { name: 'Secondary project', exact: false }).click();
+    await page.waitForFunction(() => typeof window.finishIndex === 'function');
     await page.getByRole('button', { name: 'Cancel indexing', exact: true }).click();
     await page.waitForFunction(() => window.fixture.cancelled === true);
-    await page.waitForTimeout(150);
+    await page.waitForFunction(() => document.querySelectorAll('[role="status"][aria-label="Project import status"]').length === 0);
+    await page.getByText('Unchanged content', { exact: true }).waitFor();
     assert.equal(await page.locator('dt').filter({ hasText: /^Added$/ }).locator('+ dd').innerText(), '9');
     await page.evaluate(() => { window.fixture.slow = true; });
     await page.getByRole('button', { name: 'Validation project', exact: false }).click();

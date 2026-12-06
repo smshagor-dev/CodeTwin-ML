@@ -13,7 +13,10 @@ describe("desktop integration surface", () => {
     expect(typeof Dashboard).toBe("function");
     expect(typeof DesktopRoot).toBe("function");
     expect(typeof WorkspaceShell).toBe("function");
-    expect(workspaceRoutes).toHaveLength(18);
+    // The autonomous-pentest route is an intentional primary workspace route.
+    expect(workspaceRoutes).toHaveLength(19);
+    expect(new Set(workspaceRoutes).size).toBe(workspaceRoutes.length);
+    expect(workspaceRoutes).toContain("autonomous-pentest");
   });
 
   it("keeps failed evidence reads explicit instead of silently converting them to zero", () => {

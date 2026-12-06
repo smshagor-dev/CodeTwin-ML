@@ -1,6 +1,6 @@
 {
   "name": "codetwin-ml",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "private": true,
   "workspaces": [
     "apps/desktop",
@@ -24,6 +24,7 @@
     "node": ">=22"
   },
   "devDependencies": {
-    "playwright": "1.65.1"
+    "playwright": "1.65.1",
+    "vite": "8.3.8"
   }
 }

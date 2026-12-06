@@ -5,8 +5,9 @@ const { spawn } = require('node:child_process');
 const { chromium } = require('playwright');
 const root = path.resolve(__dirname, '../..');
 const origin = 'http://127.0.0.1:4173';
+const socFixture = require(path.join(root, 'apps/desktop/src/workspace/security/__fixtures__/soc-dashboard.json'));
 const primaryRoutes = ['dashboard', 'projects', 'websites', 'agents', 'code-analysis', 'security', 'tools', 'testing', 'deployments', 'integrations', 'settings', 'documentation', 'support'];
-const securityModes = ['Developer Security Test', 'Expert Web Testing', 'Static Source Analysis', 'Secrets & Dependencies', 'Dataset Benchmarks'];
+const securityModes = ['Developer Security Test', 'Expert Web Testing', 'Network Assessment', 'Static Source Analysis', 'Secrets & Dependencies', 'Dataset Benchmarks', 'Endpoint Security Operations'];
 const routes = ['engineering', 'web-security', 'database', 'runtime', 'qa', 'ml', 'repair', 'repair-apply'];
 (async () => {
   const server = spawn(process.execPath, [path.join(root, 'node_modules/vite/bin/vite.js'), 'preview', '--host', '127.0.0.1', '--port', '4173', '--strictPort'], { cwd: path.join(root, 'apps/desktop'), stdio: 'pipe' });
@@ -28,15 +29,21 @@ const routes = ['engineering', 'web-security', 'database', 'runtime', 'qa', 'ml'
     page.on('pageerror', error => errors.push(error.message));
     page.on('request', request => requests.push(request.url()));
     await page.route('**/*', route => route.request().url().startsWith(`${origin}/`) ? route.continue() : route.abort());
-    await page.addInitScript(() => {
+    await page.addInitScript(fx => {
       window.isTauri = true;
-      window.__TAURI_INTERNALS__ = { invoke: async command => {
+      let callbackId = 0;
+      window.__TAURI_EVENT_PLUGIN_INTERNALS__ = { unregisterListener: () => {} };
+      window.__TAURI_INTERNALS__ = { transformCallback: () => ++callbackId, unregisterCallback: () => {}, invoke: async command => {
+        if (command.startsWith('plugin:event|')) return 0;
+        if (command === 'soc_overview') return fx.overview;
+        if (command === 'soc_prioritize' || command === 'soc_notifications') return [];
+        if (command.startsWith('soc_')) throw new Error(`unmocked SOC command: ${command}`);
         if (command === 'get_app_preferences') return { display_name: 'Local Developer', theme: 'light', auto_run_security_on_import: false, auto_discover_tests_on_import: false };
         if (command === 'dataset_benchmark_status') return { datasets_root: '', root_exists: false, datasets: [] };
         if (command === 'workspace_summary') return { project_count: 0, website_count: 0, active_agents: 0, security_scan_count: 0 };
         return [];
       } };
-    });
+    }, socFixture);
     await page.goto(`${origin}/#/dashboard`);
     await page.getByRole('heading', { name: 'Workspace Overview' }).waitFor();
     assert(!requests.some(url => /\/(App|\w+Workspace)-[^/]+\.js/.test(url)), 'Advanced chunks loaded on dashboard');
@@ -85,8 +92,19 @@ const routes = ['engineering', 'web-security', 'database', 'runtime', 'qa', 'ml'
             assert.equal(await page.locator('.ws-advanced-bar a[aria-current="page"]').count(), 1);
           }
           if (route === 'security') {
+            const tabs = page.getByRole('tablist', { name: 'Security workspace mode' });
+            assert.deepEqual((await tabs.getByRole('tab').allTextContents()).map(text => text.trim()), securityModes);
             for (const mode of securityModes) {
-              await page.getByRole('tab', { name: mode, exact: true }).click();
+              const tab = tabs.getByRole('tab', { name: mode, exact: true });
+              await tab.click();
+              assert.equal(await tab.getAttribute('aria-selected'), 'true');
+              assert.equal(await tabs.locator('[aria-selected="true"]').count(), 1);
+              if (mode === 'Endpoint Security Operations') {
+                await page.getByRole('tablist', { name: 'Security operations views' }).waitFor();
+                await page.getByRole('heading', { name: 'Open incidents by priority' }).waitFor();
+                assert.deepEqual(await page.locator('.soc [role="alert"]').allInnerTexts(), []);
+              }
+              assert.deepEqual(errors, [], `Page error in security mode ${mode}`);
               assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false, `${mode} overflows at ${width}px in ${theme}`);
             }
           }
@@ -115,7 +133,7 @@ const routes = ['engineering', 'web-security', 'database', 'runtime', 'qa', 'ml'
         await page.keyboard.press('Escape');
       }
     }
-    console.log('PASS all 21 routes, five security modes, editable integration accordion and disclosures at desktop/mobile in light/dark');
+    console.log('PASS all 21 routes, seven security modes, editable integration accordion and disclosures at desktop/mobile in light/dark');
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto(`${origin}/#/web-security`);
     await page.locator('.ws-advanced-shell h1').waitFor();

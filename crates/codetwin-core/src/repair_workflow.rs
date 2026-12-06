@@ -160,9 +160,9 @@ impl<'a> VerifiedRepairService<'a> {
             ));
         }
         let id = deterministic_id("repair-change", &[repair_id, &file.relative_path]);
-        self.database.connection().execute(
+        let changed = self.database.connection().execute(
             "INSERT INTO repair_changes(id, repair_id, file_id, relative_path, base_content_hash, proposed_content_hash, proposed_content, proposed_byte_size) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) \
+             SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8 WHERE EXISTS (SELECT 1 FROM repair_plans WHERE id=?2 AND status='draft') \
              ON CONFLICT(repair_id, relative_path) DO UPDATE SET \
                file_id=excluded.file_id, base_content_hash=excluded.base_content_hash, \
                proposed_content_hash=excluded.proposed_content_hash, proposed_content=excluded.proposed_content, \
@@ -178,6 +178,11 @@ impl<'a> VerifiedRepairService<'a> {
                 to_i64(proposed_content.len()),
             ],
         )?;
+        if changed != 1 {
+            return Err(RepairWorkflowError::PlanNotDraft(
+                "plan changed concurrently".to_owned(),
+            ));
+        }
         self.change_by_path(repair_id, &file.relative_path)?
             .ok_or_else(|| RepairWorkflowError::PlanNotFound(repair_id.to_owned()))
     }
@@ -238,6 +243,67 @@ impl<'a> VerifiedRepairService<'a> {
             .ok_or_else(|| RepairWorkflowError::PlanNotFound(repair_id.to_owned()))?;
         if !matches!(plan.status.as_str(), "approved" | "applied") {
             return Err(RepairWorkflowError::PlanNotApproved(plan.status));
+        }
+        let ai_repair: bool = self.database.connection().query_row(
+            "SELECT EXISTS(SELECT 1 FROM ai_repair_lineage WHERE repair_id=?1)",
+            [repair_id],
+            |row| row.get(0),
+        )?;
+        if ai_repair {
+            let passed: bool = self.database.connection().query_row(
+                "SELECT EXISTS(
+                    SELECT 1 FROM repair_application_runs a
+                    JOIN repair_qa_validations v ON v.application_id=a.id
+                    JOIN qa_execution_runs q ON q.id=v.qa_run_id
+                    WHERE a.repair_id=?1 AND a.status='applied' AND v.outcome='passed'
+                      AND q.plan_id=v.qa_plan_id AND q.project_id=a.project_id
+                      AND q.status='completed' AND q.parser_completed=1
+                      AND q.tests_passed=1 AND q.exit_code=0
+                      AND q.project_manifest_sha256=v.manifest_sha256
+                      AND NOT EXISTS (SELECT 1 FROM repair_rollback_intents i WHERE i.application_id=a.id AND i.status IN ('pending','conflict'))
+                      AND NOT EXISTS (SELECT 1 FROM repair_application_items i WHERE i.run_id=a.id AND lower(substr(i.relative_path,-4))='.jsx')
+                      AND (
+                        NOT EXISTS (SELECT 1 FROM repair_application_items i WHERE i.run_id=a.id AND (lower(substr(i.relative_path,-3)) IN ('.js','.mjs','.cjs') OR lower(substr(i.relative_path,-4)) IN ('.js','.mjs','.cjs')))
+                        OR 2=(SELECT COUNT(*) FROM repair_web_validations c WHERE c.application_id=a.id AND c.status='passed'
+                              AND c.manifest_sha256=v.manifest_sha256 AND c.action IN ('javascript_syntax','javascript_lint'))
+                      )
+                      AND (
+                        NOT EXISTS (SELECT 1 FROM repair_application_items i WHERE i.run_id=a.id AND (lower(substr(i.relative_path,-3)) IN ('.ts','.tsx','.mts','.cts') OR lower(substr(i.relative_path,-4)) IN ('.ts','.tsx','.mts','.cts')))
+                        OR 2=(SELECT COUNT(*) FROM repair_web_validations c WHERE c.application_id=a.id AND c.status='passed'
+                              AND c.manifest_sha256=v.manifest_sha256 AND c.action IN ('typescript_syntax','typescript_typecheck'))
+                      )
+                      AND (
+                        NOT EXISTS (SELECT 1 FROM repair_application_items i WHERE i.run_id=a.id AND (lower(substr(i.relative_path,-3)) IN ('.php') OR lower(substr(i.relative_path,-4)) IN ('.php')))
+                        OR 1=(SELECT COUNT(*) FROM repair_web_validations c WHERE c.application_id=a.id AND c.status='passed'
+                              AND c.manifest_sha256=v.manifest_sha256 AND c.action IN ('php_lint'))
+                      )
+                      AND (
+                        NOT EXISTS (SELECT 1 FROM repair_application_items i WHERE i.run_id=a.id AND lower(substr(i.relative_path,-3))='.py')
+                        OR 2=(SELECT COUNT(*) FROM repair_language_validations c WHERE c.application_id=a.id AND c.status='passed'
+                              AND c.manifest_sha256=v.manifest_sha256 AND c.action IN ('python_syntax','python_lint'))
+                      )
+                      AND (
+                        NOT EXISTS (SELECT 1 FROM repair_application_items i WHERE i.run_id=a.id AND lower(substr(i.relative_path,-3))='.go')
+                        OR 2=(SELECT COUNT(*) FROM repair_language_validations c WHERE c.application_id=a.id AND c.status='passed'
+                              AND c.manifest_sha256=v.manifest_sha256 AND c.action IN ('go_build','go_vet'))
+                      )
+                      AND (
+                        (NOT EXISTS (SELECT 1 FROM files f WHERE f.project_id=a.project_id
+                                      AND f.is_active=1 AND f.relative_path='Cargo.toml')
+                         AND NOT EXISTS (SELECT 1 FROM repair_cargo_validations c WHERE c.application_id=a.id))
+                        OR 2=(SELECT COUNT(*) FROM repair_cargo_validations c
+                              WHERE c.application_id=a.id AND c.status='passed'
+                                AND c.manifest_sha256=v.manifest_sha256)
+                      )
+                )",
+                [repair_id],
+                |row| row.get(0),
+            )?;
+            if plan.status != "applied" || !passed {
+                return Err(RepairWorkflowError::InvalidInput(
+                    "AI repair requires a passing, application-bound sandbox test verdict before verification".into(),
+                ));
+            }
         }
         let changes = self.list_changes(repair_id, MAX_CHANGES_QUERY)?;
         if changes.is_empty() {

@@ -10,7 +10,8 @@ use std::{
 use codetwin_core::{
     AuthorizedWebSecurityStore, Database, GuidedSecurityStore, SourceRouteRecord, WebEndpointInput,
     WebEndpointRecord, WebEvidenceInput, WebEvidenceRecord, WebFindingFilter, WebFindingInput,
-    WebFindingRecord, WebScanCreate, WebScanCoverageRecord, WebScanRecord, WebSourceEndpointLinkRecord,
+    WebFindingRecord, WebScanCoverageRecord, WebScanCreate, WebScanRecord,
+    WebSourceEndpointLinkRecord,
 };
 use rusqlite::OptionalExtension;
 use serde::Deserialize;

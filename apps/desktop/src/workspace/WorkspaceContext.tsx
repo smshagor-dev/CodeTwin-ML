@@ -98,6 +98,7 @@ type WorkspaceContextValue = {
   addWebsite: (url: string, name: string, projectId: string | null) => Promise<WebsiteRecord>;
   checkWebsite: (website: WebsiteRecord) => Promise<void>;
   removeWebsite: (website: WebsiteRecord) => Promise<void>;
+  runSecurity: (projectId?: string | null) => Promise<void>;
   runQaDiscovery: (projectId?: string | null) => Promise<void>;
   scanWebNow: (website: WebsiteRecord) => Promise<GuidedSecuritySessionRecord>;
   savePreferences: (preferences: AppPreferences) => Promise<void>;
@@ -325,6 +326,22 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     setToast({ tone: "success", message: "Website removed from CodeTwin." });
   }, [refreshWorkspace]);
 
+  // Explicit local static scan; separate from the on-device AI review.
+  const runSecurity = useCallback(async (projectId?: string | null) => {
+    const id = projectId ?? activeProjectId;
+    if (!id || operation) return;
+    setOperation({ kind: "security", stage: "Running static security analysis…" });
+    try {
+      await workspaceApi.runSecurity(id);
+      await refreshWorkspace();
+      setToast({ tone: "success", message: "Static analysis finished. Review scan coverage and findings." });
+    } catch (error) {
+      setToast({ tone: "error", message: "Security analysis failed: " + String(error) });
+    } finally {
+      setOperation(null);
+    }
+  }, [activeProjectId, operation, refreshWorkspace, setToast]);
+
   const runQaDiscovery = useCallback(async (projectId?: string | null) => {
     const id = projectId ?? activeProjectId;
     if (!id) throw new Error("Choose a project before discovering test evidence.");
@@ -422,6 +439,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     addWebsite,
     checkWebsite,
     removeWebsite,
+    runSecurity,
     runQaDiscovery,
     scanWebNow,
     savePreferences,
@@ -430,7 +448,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     loading, operation, toast, websiteComposerOpen, setActiveProjectId, refreshWorkspace,
     pickAndImportProject, importExcludePrompt, confirmImportWithExcludes, cancelImportPrompt,
     reindexProject, removeProject, addWebsite, checkWebsite, removeWebsite,
-    runQaDiscovery, scanWebNow, savePreferences,
+    runSecurity, runQaDiscovery, scanWebNow, savePreferences,
   ]);
 
   return <WorkspaceContext.Provider value={value}>{children}</WorkspaceContext.Provider>;

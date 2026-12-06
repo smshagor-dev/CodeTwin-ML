@@ -43,12 +43,14 @@ fn trustworthy_source_inventory(
     project_id: &str,
     considered: usize,
 ) -> Result<bool, SecurityAnalysisError> {
-    let latest: Option<(String, String)> = conn.query_row(
-        "SELECT id, status FROM analysis_runs WHERE project_id=?1
+    let latest: Option<(String, String)> = conn
+        .query_row(
+            "SELECT id, status FROM analysis_runs WHERE project_id=?1
          AND run_kind='source_index' ORDER BY rowid DESC LIMIT 1",
-        [project_id],
-        |row| Ok((row.get(0)?, row.get(1)?)),
-    ).optional()?;
+            [project_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
     let Some((index_id, status)) = latest else {
         return Ok(false);
     };
@@ -127,7 +129,9 @@ pub(super) fn analyze_paged(
                 match observation.rule_id.as_str() {
                     "security.hardcoded_credential_literal" => hardcoded_credentials += 1,
                     "security.dynamic_code_execution" => dynamic_execution += 1,
-                    "security.weak_cryptographic_hash" | "java.crypto.weak_cipher" => weak_crypto += 1,
+                    "security.weak_cryptographic_hash" | "java.crypto.weak_cipher" => {
+                        weak_crypto += 1
+                    }
                     "security.unsafe_c_string_api" => unsafe_c_apis += 1,
                     _ => {}
                 }
@@ -136,14 +140,19 @@ pub(super) fn analyze_paged(
                     observation,
                 };
                 let fingerprint = finding_fingerprint(project_id, &item);
-                let prior: Option<(String, Option<String>)> = tx.query_row(
-                    "SELECT status, last_run_id FROM findings
+                let prior: Option<(String, Option<String>)> = tx
+                    .query_row(
+                        "SELECT status, last_run_id FROM findings
                      WHERE project_id=?1 AND fingerprint=?2",
-                    params![project_id, fingerprint],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
-                ).optional()?;
+                        params![project_id, fingerprint],
+                        |row| Ok((row.get(0)?, row.get(1)?)),
+                    )
+                    .optional()?;
                 // A duplicate observation within this run is not a new finding.
-                if prior.as_ref().is_some_and(|(_, id)| id.as_deref() == Some(run_id)) {
+                if prior
+                    .as_ref()
+                    .is_some_and(|(_, id)| id.as_deref() == Some(run_id))
+                {
                     continue;
                 }
                 if prior.as_ref().is_some_and(|(status, _)| status == "open") {
@@ -236,7 +245,8 @@ mod tests {
             fs::write(
                 root.path().join(format!("source_{index:04}.js")),
                 format!("export const value{index} = {index};"),
-            ).expect("write fixture");
+            )
+            .expect("write fixture");
         }
         let db = Database::open_in_memory().expect("database");
         let project_id = crate::ProjectIndexService::new(&db)
@@ -257,14 +267,16 @@ mod tests {
         fs::write(root.path().join("a.js"), "export const ok = 1;").expect("write");
         let db = Database::open_in_memory().expect("database");
         let project = crate::ProjectIndexService::new(&db)
-            .open_project(root.path()).expect("project");
+            .open_project(root.path())
+            .expect("project");
         let conn = db.connection();
         let valid_index = "test-streaming-index-no-inventory";
         conn.execute(
             "INSERT INTO analysis_runs(id,project_id,status,analyzer_version,run_kind)
              VALUES(?1,?2,'completed','v','source_index')",
-            params![valid_index,project.id],
-        ).expect("run");
+            params![valid_index, project.id],
+        )
+        .expect("run");
         assert!(!trustworthy_source_inventory(conn, &project.id, 1).unwrap());
     }
 }

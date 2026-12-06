@@ -21,13 +21,21 @@ fn mixed_language_project_full_chain_acceptance() {
         "export function handler(req: Request) {\n  return req.body;\n}\n",
     )
     .unwrap();
-    fs::write(dir.path().join("main.go"), "package main\n\nfunc main() {}\n").unwrap();
+    fs::write(
+        dir.path().join("main.go"),
+        "package main\n\nfunc main() {}\n",
+    )
+    .unwrap();
     fs::write(
         dir.path().join("service.py"),
         "import os\n# refund handler\ndef refund(amount):\n    return amount\n",
     )
     .unwrap();
-    fs::write(dir.path().join("lib.rs"), "pub fn add(a: i32) -> i32 {\n    a + 1\n}\n").unwrap();
+    fs::write(
+        dir.path().join("lib.rs"),
+        "pub fn add(a: i32) -> i32 {\n    a + 1\n}\n",
+    )
+    .unwrap();
     fs::write(
         dir.path().join("util.c"),
         "#include <string.h>\nvoid f(char *d, char *s) { strcpy(d, s); }\n",

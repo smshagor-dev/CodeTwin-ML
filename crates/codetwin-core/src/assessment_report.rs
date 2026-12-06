@@ -198,9 +198,15 @@ pub fn render_sarif(report: &AssessmentReport) -> String {
         if rule_index.iter().any(|r| r == &rule_id) {
             continue;
         }
-        let mut tags = vec![Value::String("security".into()), Value::String(card.source.clone())];
+        let mut tags = vec![
+            Value::String("security".into()),
+            Value::String(card.source.clone()),
+        ];
         if let Some(cwe) = &card.cwe {
-            tags.push(Value::String(format!("external/cwe/{}", cwe.to_ascii_lowercase())));
+            tags.push(Value::String(format!(
+                "external/cwe/{}",
+                cwe.to_ascii_lowercase()
+            )));
         }
         if let Some(owasp) = &card.owasp {
             tags.push(Value::String(owasp.clone()));
@@ -209,7 +215,11 @@ pub fn render_sarif(report: &AssessmentReport) -> String {
         if let Some(cwe) = &card.cwe {
             props["cwe"] = Value::String(cwe.clone());
         }
-        let name = if card.title.is_empty() { rule_id.clone() } else { card.title.clone() };
+        let name = if card.title.is_empty() {
+            rule_id.clone()
+        } else {
+            card.title.clone()
+        };
         rules.push(json!({
             "id": rule_id,
             "name": name,
@@ -336,7 +346,10 @@ pub fn render_html(report: &AssessmentReport) -> String {
         esc(&h.goal),
         esc(&h.run_id),
         esc(&h.run_state),
-        h.outcome.as_deref().map(|o| format!(" · outcome {}", esc(o))).unwrap_or_default(),
+        h.outcome
+            .as_deref()
+            .map(|o| format!(" · outcome {}", esc(o)))
+            .unwrap_or_default(),
         provenance(report.generated_ms),
         esc(TOOL_NAME),
         esc(&report.tool_version),
@@ -397,14 +410,23 @@ pub fn render_html(report: &AssessmentReport) -> String {
             body.push_str(&format!(
                 "<div><dt>CWE</dt><dd>{}{}</dd></div>",
                 esc(cwe),
-                card.owasp.as_deref().map(|o| format!(" · {}", esc(o))).unwrap_or_default(),
+                card.owasp
+                    .as_deref()
+                    .map(|o| format!(" · {}", esc(o)))
+                    .unwrap_or_default(),
             ));
         }
         if let Some(conf) = card.confidence {
-            body.push_str(&format!("<div><dt>Confidence</dt><dd>{}%</dd></div>", (conf * 100.0).round() as i64));
+            body.push_str(&format!(
+                "<div><dt>Confidence</dt><dd>{}%</dd></div>",
+                (conf * 100.0).round() as i64
+            ));
         }
         if !card.cve.is_empty() {
-            body.push_str(&format!("<div><dt>CVE</dt><dd>{}</dd></div>", esc(&card.cve.join(", "))));
+            body.push_str(&format!(
+                "<div><dt>CVE</dt><dd>{}</dd></div>",
+                esc(&card.cve.join(", "))
+            ));
         }
         body.push_str("</dl>");
         if !card.description.is_empty() {
@@ -416,7 +438,10 @@ pub fn render_html(report: &AssessmentReport) -> String {
                 body.push_str(&format!(
                     "<li><span class=\"mono\">{}{}</span><pre>{}</pre></li>",
                     esc(&e.kind),
-                    e.location.as_deref().map(|l| format!(" · {}", esc(l))).unwrap_or_default(),
+                    e.location
+                        .as_deref()
+                        .map(|l| format!(" · {}", esc(l)))
+                        .unwrap_or_default(),
                     esc(&e.summary),
                 ));
             }
@@ -427,7 +452,10 @@ pub fn render_html(report: &AssessmentReport) -> String {
             for r in &card.remediation {
                 body.push_str(&format!("<li>{}</li>", esc(r)));
             }
-            body.push_str(&format!("</ol><p class=\"basis\">Basis: {}</p>", esc(&card.remediation_basis)));
+            body.push_str(&format!(
+                "</ol><p class=\"basis\">Basis: {}</p>",
+                esc(&card.remediation_basis)
+            ));
         }
         if !card.limitations.is_empty() {
             body.push_str("<h4>Verification limits</h4><ul class=\"lim\">");
@@ -612,7 +640,10 @@ mod tests {
         assert!(results[1].get("locations").is_none());
         // Security properties are carried through.
         assert_eq!(results[0]["properties"]["cwe"], "CWE-89");
-        assert_eq!(run["tool"]["driver"]["rules"][0]["properties"]["security-severity"], "9.0");
+        assert_eq!(
+            run["tool"]["driver"]["rules"][0]["properties"]["security-severity"],
+            "9.0"
+        );
         // Coverage ledger is carried in the invocation properties.
         let inv = &run["invocations"][0]["properties"];
         assert_eq!(inv["checksCompleted"], 4);
@@ -626,7 +657,13 @@ mod tests {
         let sarif = render_sarif(&report(vec![]));
         let v: Value = serde_json::from_str(&sarif).expect("valid JSON");
         assert_eq!(v["runs"][0]["results"].as_array().unwrap().len(), 0);
-        assert_eq!(v["runs"][0]["tool"]["driver"]["rules"].as_array().unwrap().len(), 0);
+        assert_eq!(
+            v["runs"][0]["tool"]["driver"]["rules"]
+                .as_array()
+                .unwrap()
+                .len(),
+            0
+        );
     }
 
     #[test]
@@ -635,9 +672,15 @@ mod tests {
         c.title = "<script>alert(1)</script>".into();
         c.description = "a & b < c > d \"quoted\"".into();
         let html = render_html(&report(vec![c]));
-        assert!(html.contains("&lt;script&gt;"), "script tag must be escaped");
+        assert!(
+            html.contains("&lt;script&gt;"),
+            "script tag must be escaped"
+        );
         assert!(!html.contains("<script>alert"), "no raw script injection");
-        assert!(html.contains("a &amp; b &lt; c &gt; d"), "ampersand and angles escaped");
+        assert!(
+            html.contains("a &amp; b &lt; c &gt; d"),
+            "ampersand and angles escaped"
+        );
     }
 
     #[test]
@@ -658,9 +701,16 @@ mod tests {
     #[test]
     fn split_location_parses_line_and_leaves_urls_whole() {
         assert_eq!(split_location("src/a.ts:87"), ("src/a.ts".into(), Some(87)));
-        assert_eq!(split_location("https://example.com/api"), ("https://example.com/api".into(), None));
+        assert_eq!(
+            split_location("https://example.com/api"),
+            ("https://example.com/api".into(), None)
+        );
         assert_eq!(split_location("nofile"), ("nofile".into(), None));
-        assert_eq!(split_location("a:0"), ("a:0".into(), None), "line 0 is not a valid 1-based line");
+        assert_eq!(
+            split_location("a:0"),
+            ("a:0".into(), None),
+            "line 0 is not a valid 1-based line"
+        );
     }
 
     #[test]
@@ -719,7 +769,9 @@ mod tests {
         );
 
         // A missing run has no coverage.
-        assert!(super::coverage_for_run(&db, "unknown-run").unwrap().is_none());
+        assert!(super::coverage_for_run(&db, "unknown-run")
+            .unwrap()
+            .is_none());
 
         // If several assessments pin the same index run, the link is ambiguous,
         // so no single snapshot is attributed to the index run.

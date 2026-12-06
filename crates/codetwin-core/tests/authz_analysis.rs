@@ -27,19 +27,30 @@ fn real_scan_flags_missing_authorization_and_respects_guards_with_rescan() {
     let service = ProjectIndexService::new(&db);
     let a = service.index_project(dir.path()).unwrap();
 
-    let a_findings = authz_analysis::list_findings(db.connection(), &a.project_id, &a.run_id).unwrap();
+    let a_findings =
+        authz_analysis::list_findings(db.connection(), &a.project_id, &a.run_id).unwrap();
     let missing: Vec<_> = a_findings
         .iter()
         .filter(|f| f.finding_class == "missing_authorization")
         .collect();
-    assert_eq!(missing.len(), 1, "only the unguarded refund handler is missing authorization");
+    assert_eq!(
+        missing.len(),
+        1,
+        "only the unguarded refund handler is missing authorization"
+    );
     assert_eq!(missing[0].function_name.as_deref(), Some("do_refund"));
     assert_eq!(missing[0].sensitive_operation, "refund");
     assert_eq!(missing[0].cwe.as_deref(), Some("CWE-862"));
-    assert_eq!(missing[0].confidence_rung, 3, "potential, never auto-confirmed");
+    assert_eq!(
+        missing[0].confidence_rung, 3,
+        "potential, never auto-confirmed"
+    );
     // The @admin_required decorator demonstrably wraps grant() → not flagged.
     assert!(
-        !a_findings.iter().any(|f| f.function_name.as_deref() == Some("grant") && f.finding_class == "missing_authorization"),
+        !a_findings
+            .iter()
+            .any(|f| f.function_name.as_deref() == Some("grant")
+                && f.finding_class == "missing_authorization"),
         "a guard decorator on the handler is applied enforcement"
     );
 
@@ -62,7 +73,10 @@ fn real_scan_flags_missing_authorization_and_respects_guards_with_rescan() {
         .into_iter()
         .filter(|f| f.finding_class == "missing_authorization")
         .count();
-    assert_eq!(b_missing, 0, "the now-guarded handler is no longer flagged in run B");
+    assert_eq!(
+        b_missing, 0,
+        "the now-guarded handler is no longer flagged in run B"
+    );
 
     // Historical run A is immutable.
     let a_again = authz_analysis::list_findings(db.connection(), &a.project_id, &a.run_id)
@@ -82,10 +96,20 @@ fn real_scan_flags_idor_but_not_the_ownership_checked_handler() {
     )
     .unwrap();
     let db = Database::open_in_memory().unwrap();
-    let run = ProjectIndexService::new(&db).index_project(dir.path()).unwrap();
-    let findings = authz_analysis::list_findings(db.connection(), &run.project_id, &run.run_id).unwrap();
-    let idor: Vec<_> = findings.iter().filter(|f| f.finding_class == "idor").collect();
-    assert_eq!(idor.len(), 1, "only the handler without an ownership check is an IDOR");
+    let run = ProjectIndexService::new(&db)
+        .index_project(dir.path())
+        .unwrap();
+    let findings =
+        authz_analysis::list_findings(db.connection(), &run.project_id, &run.run_id).unwrap();
+    let idor: Vec<_> = findings
+        .iter()
+        .filter(|f| f.finding_class == "idor")
+        .collect();
+    assert_eq!(
+        idor.len(),
+        1,
+        "only the handler without an ownership check is an IDOR"
+    );
     assert_eq!(idor[0].function_name.as_deref(), Some("get_invoice"));
     assert_eq!(idor[0].cwe.as_deref(), Some("CWE-639"));
 }
@@ -99,16 +123,26 @@ fn real_scan_respects_aspnet_authorize_attribute() {
     )
     .unwrap();
     let db = Database::open_in_memory().unwrap();
-    let run = ProjectIndexService::new(&db).index_project(dir.path()).unwrap();
-    let findings = authz_analysis::list_findings(db.connection(), &run.project_id, &run.run_id).unwrap();
+    let run = ProjectIndexService::new(&db)
+        .index_project(dir.path())
+        .unwrap();
+    let findings =
+        authz_analysis::list_findings(db.connection(), &run.project_id, &run.run_id).unwrap();
     let missing: Vec<_> = findings
         .iter()
         .filter(|f| f.finding_class == "missing_authorization")
         .collect();
-    assert_eq!(missing.len(), 1, "only the un-[Authorize]d action is flagged");
+    assert_eq!(
+        missing.len(),
+        1,
+        "only the un-[Authorize]d action is flagged"
+    );
     assert_eq!(missing[0].function_name.as_deref(), Some("MakeAdmin"));
     assert!(
-        !findings.iter().any(|f| f.function_name.as_deref() == Some("GrantRole") && f.finding_class == "missing_authorization"),
+        !findings
+            .iter()
+            .any(|f| f.function_name.as_deref() == Some("GrantRole")
+                && f.finding_class == "missing_authorization"),
         "[Authorize] on GrantRole is applied enforcement"
     );
 }
@@ -122,12 +156,17 @@ fn project_without_sensitive_handlers_records_a_clean_authz_run() {
     )
     .unwrap();
     let db = Database::open_in_memory().unwrap();
-    let run = ProjectIndexService::new(&db).index_project(dir.path()).unwrap();
+    let run = ProjectIndexService::new(&db)
+        .index_project(dir.path())
+        .unwrap();
     let rec = authz_analysis::load_run(db.connection(), &run.project_id, &run.run_id)
         .unwrap()
         .expect("authz record");
     assert_eq!(rec.state, "completed");
-    assert_eq!(rec.findings_found, 0, "no sensitive handler ⇒ no authorization finding");
+    assert_eq!(
+        rec.findings_found, 0,
+        "no sensitive handler ⇒ no authorization finding"
+    );
     assert_eq!(authz_store_count(&db, &run.project_id), 0);
 }
 
@@ -163,20 +202,36 @@ fn real_scan_rails_before_action_with_inheritance_only_filter_and_rescans() {
     let db = Database::open_in_memory().unwrap();
     let service = ProjectIndexService::new(&db);
     let a = service.index_project(dir.path()).unwrap();
-    let a_findings = authz_analysis::list_findings(db.connection(), &a.project_id, &a.run_id).unwrap();
+    let a_findings =
+        authz_analysis::list_findings(db.connection(), &a.project_id, &a.run_id).unwrap();
 
     // refund is authorized by require_admin (only: [:refund]) → not flagged.
     assert!(
-        a_findings.iter().all(|f| f.function_name.as_deref() != Some("refund")),
+        a_findings
+            .iter()
+            .all(|f| f.function_name.as_deref() != Some("refund")),
         "require_admin (only: [:refund]) authorizes refund: {a_findings:?}"
     );
     // payout is only authenticated (inherited), not authorized → authentication_only.
-    let payout: Vec<_> = a_findings.iter().filter(|f| f.function_name.as_deref() == Some("payout")).collect();
-    assert_eq!(payout.len(), 1, "payout surfaces exactly one finding: {a_findings:?}");
+    let payout: Vec<_> = a_findings
+        .iter()
+        .filter(|f| f.function_name.as_deref() == Some("payout"))
+        .collect();
+    assert_eq!(
+        payout.len(),
+        1,
+        "payout surfaces exactly one finding: {a_findings:?}"
+    );
     assert_eq!(payout[0].finding_class, "authentication_only");
     assert_eq!(payout[0].sensitive_operation, "payment");
-    assert_eq!(payout[0].confidence_rung, 3, "potential, never auto-confirmed");
-    assert_eq!(class_count(&db, &a.project_id, &a.run_id, "missing_authorization"), 0);
+    assert_eq!(
+        payout[0].confidence_rung, 3,
+        "potential, never auto-confirmed"
+    );
+    assert_eq!(
+        class_count(&db, &a.project_id, &a.run_id, "missing_authorization"),
+        0
+    );
     // The finding reaches the shared findings store.
     assert_eq!(authz_store_count(&db, &a.project_id), 1);
 
@@ -188,8 +243,12 @@ fn real_scan_rails_before_action_with_inheritance_only_filter_and_rescans() {
     )
     .unwrap();
     let b = service.index_project(dir.path()).unwrap();
-    let b_findings = authz_analysis::list_findings(db.connection(), &b.project_id, &b.run_id).unwrap();
-    assert!(b_findings.is_empty(), "class-wide require_admin authorizes both actions: {b_findings:?}");
+    let b_findings =
+        authz_analysis::list_findings(db.connection(), &b.project_id, &b.run_id).unwrap();
+    assert!(
+        b_findings.is_empty(),
+        "class-wide require_admin authorizes both actions: {b_findings:?}"
+    );
 
     // Run C: strip all authorization (base + controller) → both actions become
     // missing_authorization.
@@ -211,9 +270,15 @@ fn real_scan_rails_before_action_with_inheritance_only_filter_and_rescans() {
     );
 
     // Historical runs A and B are immutable.
-    assert_eq!(class_count(&db, &a.project_id, &a.run_id, "authentication_only"), 1, "run A unchanged");
+    assert_eq!(
+        class_count(&db, &a.project_id, &a.run_id, "authentication_only"),
+        1,
+        "run A unchanged"
+    );
     assert!(
-        authz_analysis::list_findings(db.connection(), &b.project_id, &b.run_id).unwrap().is_empty(),
+        authz_analysis::list_findings(db.connection(), &b.project_id, &b.run_id)
+            .unwrap()
+            .is_empty(),
         "run B unchanged"
     );
 }

@@ -20,7 +20,10 @@ use codetwin_core::startup_recovery::StartupRecovery;
 #[test]
 fn restored_modules_are_publicly_reachable() {
     // security_trace exposes its pure route matcher.
-    assert!(route_matches("/health", "/health"), "identical routes match");
+    assert!(
+        route_matches("/health", "/health"),
+        "identical routes match"
+    );
     assert!(
         !route_matches("/health", "/metrics"),
         "different routes do not match"

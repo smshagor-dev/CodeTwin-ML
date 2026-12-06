@@ -163,9 +163,69 @@ pub(crate) fn approve_repair_plan(
 ) -> Result<RepairPlanRecord, String> {
     with_database(&state, |database| {
         reject_generic_security_fix_plan_mutation(database, &repair_id, "approved")?;
+        let ai_repair: bool = database
+            .connection()
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM ai_repair_lineage WHERE repair_id=?1)",
+                [&repair_id],
+                |row| row.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        if ai_repair {
+            return Err("AI repairs require exact reviewed replacement approval.".into());
+        }
         VerifiedRepairService::new(database)
             .approve_plan(&repair_id)
             .map_err(|error| error.to_string())
+    })
+}
+
+/// Atomically bind explicit review to the exact persisted replacements.
+#[tauri::command]
+pub(crate) fn approve_reviewed_repair_plan(
+    repair_id: String,
+    reviewed_changes: Vec<RepairChangeRecord>,
+    state: tauri::State<'_, AppState>,
+) -> Result<RepairPlanRecord, String> {
+    with_database(&state, |database| {
+        let tx = rusqlite::Transaction::new_unchecked(
+            database.connection(),
+            rusqlite::TransactionBehavior::Immediate,
+        )
+        .map_err(|e| e.to_string())?;
+        reject_generic_security_fix_plan_mutation(database, &repair_id, "approved")?;
+        let service = VerifiedRepairService::new(database);
+        let current = service
+            .list_changes(&repair_id, 500)
+            .map_err(|e| e.to_string())?;
+        if current.is_empty() || current != reviewed_changes {
+            return Err(
+                "Repair contents changed since review; reload and review every replacement.".into(),
+            );
+        }
+        let plan = service
+            .get_plan(&repair_id)
+            .map_err(|e| e.to_string())?
+            .ok_or("Repair plan no longer exists.")?;
+        let query = RepairWorkspaceQueryService::new(database);
+        for change in &current {
+            let id = change
+                .file_id
+                .as_deref()
+                .ok_or("Repair source is missing.")?;
+            let source = query.read_source_snapshot(id).map_err(|e| e.to_string())?;
+            if source.project_id != plan.project_id
+                || source.relative_path != change.relative_path
+                || source.content_hash != change.base_content_hash
+            {
+                return Err("Live source no longer matches the reviewed base.".into());
+            }
+        }
+        let plan = service
+            .approve_plan(&repair_id)
+            .map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(plan)
     })
 }
 
@@ -189,6 +249,7 @@ pub(crate) fn verify_repair_plan(
 ) -> Result<RepairVerificationRunRecord, String> {
     with_database(&state, |database| {
         reject_generic_security_fix_plan_mutation(database, &repair_id, "verified")?;
+        crate::qa_commands::check_ai_repair_current_manifest(database, &repair_id)?;
         VerifiedRepairService::new(database)
             .verify_plan(&repair_id)
             .map_err(|error| error.to_string())
@@ -353,6 +414,33 @@ pub(crate) async fn rollback_repair_application(
                 .map_err(|error| error.to_string())?
         };
         if run.status == "rolled_back" {
+            database.connection().execute(
+                "UPDATE repair_qa_validations
+                 SET rollback_status='rolled_back',
+                     detail=detail || ' Operator restored verified backups.'
+                 WHERE application_id=?1 AND outcome IN ('failed','inconclusive')
+                   AND rollback_status!='rolled_back'",
+                [&run.id],
+            ).map_err(|e| e.to_string())?;
+            database.connection().execute(
+                "UPDATE repair_cargo_rollbacks
+                 SET status='rolled_back', detail='Operator restored verified backups.'
+                 WHERE application_id=?1 AND status IN ('not_requested','pending','rollback_failed')
+                 AND action IN (SELECT action FROM repair_cargo_validations WHERE application_id=?1 AND status IN ('failed','inconclusive'))",
+                [&run.id],
+            ).map_err(|e| e.to_string())?;
+            database.connection().execute(
+                "UPDATE repair_language_rollbacks SET status='rolled_back',detail='Operator restored verified backups.'
+                 WHERE application_id=?1 AND status IN ('not_requested','pending','rollback_failed')
+                 AND action IN (SELECT action FROM repair_language_validations WHERE application_id=?1 AND status IN ('failed','inconclusive'))",
+                [&run.id],
+            ).map_err(|e| e.to_string())?;
+            database.connection().execute(
+                "UPDATE repair_web_rollbacks SET status='rolled_back',detail='Operator restored verified backups.'
+                 WHERE application_id=?1 AND status IN ('not_requested','pending','rollback_failed')
+                 AND action IN (SELECT action FROM repair_web_validations WHERE application_id=?1 AND status IN ('failed','inconclusive'))",
+                [&run.id],
+            ).map_err(|e| e.to_string())?;
             if let Some(attempt) = security_fix.as_ref() {
                 finalize_security_fix_rollback(&database, &attempt.id, &run.repair_id, &run)?;
             } else {

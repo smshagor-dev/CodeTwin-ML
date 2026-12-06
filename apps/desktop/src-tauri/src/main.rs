@@ -4,6 +4,7 @@
 
 mod adversarial_commands;
 mod agent_runtime;
+mod ai_repair_commands;
 mod autonomous_commands;
 mod benchmark_commands;
 mod data_dir;
@@ -11,11 +12,13 @@ mod database_commands;
 mod go_security_commands;
 mod guided_security_commands;
 mod intelligence_commands;
+mod malware_commands;
 mod ml_commands;
 mod native_agent_commands;
 mod native_agent_reasoning_commands;
 mod native_orchestration_commands;
 mod network_assessment_commands;
+mod organization_commands;
 mod performance_commands;
 mod platform_commands;
 mod privacy_consent;
@@ -23,17 +26,15 @@ mod qa_commands;
 mod repair_commands;
 mod research_report_commands;
 mod runtime_commands;
+mod scan_authorization_commands;
 mod security_campaign_commands;
 mod security_fix_commands;
 mod semantic_memory_commands;
-mod malware_commands;
-mod organization_commands;
-mod scan_authorization_commands;
 mod soc_commands;
 mod supply_chain_commands;
+mod web_discovery_commands;
 mod web_policy_commands;
 mod web_security_commands;
-mod web_discovery_commands;
 mod workflow_commands;
 mod workspace_commands;
 
@@ -47,6 +48,7 @@ use std::{
     },
 };
 
+use ai_repair_commands::{generate_ai_repair_draft, retry_failed_ai_repair};
 use benchmark_commands::{
     dataset_benchmark_status, export_dataset_benchmark, list_dataset_benchmarks,
     run_dataset_benchmark,
@@ -120,13 +122,15 @@ use network_assessment_commands::{
 use project_discovery::ProjectProfile;
 use qa_commands::{
     approve_qa_execution_plan, cancel_qa_execution, create_qa_execution_plan, list_qa_artifacts,
-    list_qa_execution_plans, list_qa_execution_runs, list_qa_frameworks, qa_discovery_history,
-    qa_execution_availability, qa_toolchain_sha256, run_qa_discovery, run_qa_execution_plan,
+    list_qa_execution_plans, list_qa_execution_runs, list_qa_frameworks,
+    list_repair_qa_validations, qa_discovery_history, qa_execution_availability,
+    qa_toolchain_sha256, run_qa_discovery, run_qa_execution_plan, validate_applied_repair,
 };
 use repair_commands::{
-    add_repair_file_replacement, apply_repair_plan, approve_repair_plan, create_repair_plan,
-    list_repair_application_items, list_repair_candidate_findings, list_repair_changes,
-    list_repair_plans, list_repair_verification_items, read_repair_source, reject_repair_plan,
+    add_repair_file_replacement, apply_repair_plan, approve_repair_plan,
+    approve_reviewed_repair_plan, create_repair_plan, list_repair_application_items,
+    list_repair_candidate_findings, list_repair_changes, list_repair_plans,
+    list_repair_verification_items, read_repair_source, reject_repair_plan,
     repair_application_history, repair_verification_history, rollback_repair_application,
     verify_repair_plan,
 };
@@ -166,21 +170,21 @@ use supply_chain_commands::{
 use tauri::{Emitter, Manager};
 use web_security_commands::{
     cancel_web_security_scan, export_web_security_report, generate_web_security_report,
-    get_web_security_scan, get_web_security_coverage, list_source_routes, list_web_security_endpoints,
-    list_web_security_evidence, list_web_security_findings, list_web_security_scans,
-    list_web_source_endpoint_links, start_web_security_scan, update_web_security_finding_status,
+    get_web_security_coverage, get_web_security_scan, list_source_routes,
+    list_web_security_endpoints, list_web_security_evidence, list_web_security_findings,
+    list_web_security_scans, list_web_source_endpoint_links, start_web_security_scan,
+    update_web_security_finding_status,
 };
 use workflow_commands::{
     assessment_stream_page, assessment_summary, cancel_workflow_run, clear_cloud_provider_token,
-    export_assessment_report,
     cloud_provider_diagnostics, cloud_provider_status, cloud_request_log,
-    create_workflow_investigation, decide_workflow_approval, grant_project_cloud_consent,
-    list_workflow_runs, memory_approve, memory_clear, memory_delete, memory_list, memory_run_graph,
-    memory_search, override_workflow_task, pause_workflow_run, pending_workflow_approvals,
-    preview_cloud_question, project_cloud_consent, resume_workflow_run, review_assessment_finding,
-    revoke_project_cloud_consent, save_cloud_provider_settings, send_cloud_question,
-    set_cloud_provider_token, start_workflow_run, workflow_capability_matrix, workflow_events,
-    workflow_report, workflow_roles, workflow_run_detail,
+    create_workflow_investigation, decide_workflow_approval, export_assessment_report,
+    grant_project_cloud_consent, list_workflow_runs, memory_approve, memory_clear, memory_delete,
+    memory_list, memory_run_graph, memory_search, override_workflow_task, pause_workflow_run,
+    pending_workflow_approvals, preview_cloud_question, project_cloud_consent, resume_workflow_run,
+    review_assessment_finding, revoke_project_cloud_consent, save_cloud_provider_settings,
+    send_cloud_question, set_cloud_provider_token, start_workflow_run, workflow_capability_matrix,
+    workflow_events, workflow_report, workflow_roles, workflow_run_detail,
 };
 use workspace_commands::{
     add_website, check_website, get_app_preferences, list_projects, list_websites, recent_activity,
@@ -487,7 +491,9 @@ async fn index_project(
         let explicit = exclude_dirs.is_some();
         let effective = match exclude_dirs {
             Some(dirs) => dirs,
-            None => codetwin_core::persistent_index::project_excluded_dirs_by_root(&database, &path),
+            None => {
+                codetwin_core::persistent_index::project_excluded_dirs_by_root(&database, &path)
+            }
         };
         codetwin_core::persistent_index::set_excluded_dirs(effective.clone());
         let service = ProjectIndexService::new(&database);
@@ -571,7 +577,9 @@ async fn run_deep_scan(
         );
         let database = Database::open(database_path).map_err(|e| e.to_string())?;
         codetwin_core::deep_scan_queue::ScanQueue::new(&database).run_until_stopped(&id)
-    }).await.map_err(|e| e.to_string())?
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -1480,7 +1488,10 @@ fn detect_agent_hardware() -> Result<String, String> {
     }
     #[cfg(not(windows))]
     {
-        Ok(r#"{"gpus":[],"nvidia":[],"total_ram_mb":0,"cpu":"","logical_cores":0,"os":""}"#.to_string())
+        Ok(
+            r#"{"gpus":[],"nvidia":[],"total_ram_mb":0,"cpu":"","logical_cores":0,"os":""}"#
+                .to_string(),
+        )
     }
 }
 
@@ -1489,12 +1500,17 @@ fn detect_agent_hardware() -> Result<String, String> {
 /// final name on success; progress is read back via `agent_models_status`. The
 /// model then runs locally (offline). `repo`/`file` are strictly validated.
 #[tauri::command]
-fn download_agent_model(repo: String, file: String, app: tauri::AppHandle) -> Result<String, String> {
+fn download_agent_model(
+    repo: String,
+    file: String,
+    app: tauri::AppHandle,
+) -> Result<String, String> {
     let ok = |s: &str| {
         !s.is_empty()
             && s.len() < 200
             && !s.contains("..")
-            && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/'))
+            && s.chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/'))
     };
     if !ok(&repo) || !ok(&file) || file.contains('/') {
         return Err("invalid model repo or file name".into());
@@ -1588,7 +1604,9 @@ fn cancel_agent_download(file: String, app: tauri::AppHandle) -> Result<(), Stri
     let ok = !file.is_empty()
         && file.len() < 200
         && !file.contains("..")
-        && file.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
+        && file
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
     if !ok {
         return Err("invalid file name".into());
     }
@@ -1652,7 +1670,11 @@ fn agent_datasets_dir(app: &tauri::AppHandle) -> Result<std::path::PathBuf, Stri
 /// `<file>.part`, renames on success, progress via `agent_datasets_status`. The
 /// downloaded data stays on this machine for the agent to use offline.
 #[tauri::command]
-fn download_agent_dataset(url: String, file: String, app: tauri::AppHandle) -> Result<String, String> {
+fn download_agent_dataset(
+    url: String,
+    file: String,
+    app: tauri::AppHandle,
+) -> Result<String, String> {
     if !valid_dataset_url(&url) || !valid_dataset_file(&file) {
         return Err("invalid dataset url or file name".into());
     }
@@ -1813,6 +1835,10 @@ fn main() {
             RepairApplicationService::new(&database)
                 .recover_interrupted_applications(&repair_backup_root)
                 .map_err(|error| std::io::Error::other(error.to_string()))?;
+            // Filesystem recovery may complete an already-authorized rollback.
+            // Reconcile those validation receipts now, rather than a restart later.
+            codetwin_core::startup_recovery::reconcile_repair_qa(&database)
+                .map_err(std::io::Error::other)?;
             // Reconcile interrupted workflow runs: stale leases are released,
             // uncertain side effects blocked and running runs paused.
             workflow_commands::recover_workflows(&database_path).map_err(std::io::Error::other)?;
@@ -2076,6 +2102,15 @@ fn main() {
             list_qa_execution_plans,
             list_qa_execution_runs,
             run_qa_execution_plan,
+            list_repair_qa_validations,
+            validate_applied_repair,
+            qa_commands::list_repair_cargo_validations,
+            qa_commands::prepare_repair_cargo_validation,
+            qa_commands::run_repair_cargo_validation,
+            qa_commands::preview_repair_sequence,
+            qa_commands::run_reviewed_repair_sequence,
+            qa_commands::cancel_repair_sequence,
+            qa_commands::list_repair_sequence_history,
             cancel_qa_execution,
             ml_sidecar_identity,
             ml_sidecar_health,
@@ -2088,6 +2123,10 @@ fn main() {
             link_ml_finding,
             list_ml_finding_links,
             create_repair_plan,
+            generate_ai_repair_draft,
+            ai_repair_commands::discover_ai_repair_context,
+            retry_failed_ai_repair,
+            approve_reviewed_repair_plan,
             add_repair_file_replacement,
             approve_repair_plan,
             reject_repair_plan,

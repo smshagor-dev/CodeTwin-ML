@@ -139,7 +139,7 @@ To report a vulnerability, see [SECURITY.md](SECURITY.md).
 | Tool | Version | Why |
 | --- | --- | --- |
 | Node.js | 22+ | React/Vite frontend |
-| Rust | 1.82+ | core crates and Tauri shell |
+| Rust | 1.100.1 (release CI pin) | core crates and Tauri shell |
 | Tauri CLI | 2.8.4 | `cargo install tauri-cli --version 2.8.4 --locked` |
 | Go | 1.23+ | builds the bundled security-engine sidecar |
 | Python | 3.12+ | ML sidecar and static web-security CLI |
@@ -288,14 +288,14 @@ Read [CONTRIBUTING.md](CONTRIBUTING.md) before changing analyzers, persistence, 
 
 | Workflow | Trigger | What it checks |
 | --- | --- | --- |
-| [`ci.yml`](.github/workflows/ci.yml) | push, pull request | `rust` (fmt, clippy, tests, `e2e_smoke`), `windows-qa`, `python`, `frontend` |
+| [`ci.yml`](.github/workflows/ci.yml) | push, pull request | `rust` (fmt, clippy, tests, `e2e_smoke`), `windows-qa`, `python`, `frontend`, unsigned native DEB/NSIS packages |
 | [`go-security.yml`](.github/workflows/go-security.yml) | push, pull request | Go security engine tests + packaged companion build per OS |
 | [`desktop-release.yml`](.github/workflows/desktop-release.yml) | `v*.*.*` tag, manual | full validation, signed Windows installer, install/uninstall smoke, publish |
 | [`openmindai-dataset-release.yml`](.github/workflows/openmindai-dataset-release.yml) | manual | builds and publishes the optional, pinned dataset package |
 | [`offline-sandbox-smoke.yml`](.github/workflows/offline-sandbox-smoke.yml) | manual | offline scanner integration |
 | [`local-neural-smoke.yml`](.github/workflows/local-neural-smoke.yml) | manual | real local neural-embedding model integration |
 
-Pinned toolchain in release CI: Node 22, Python 3.12, Rust 1.82.0, Tauri CLI 2.8.4.
+Pinned toolchain in release CI: Node 22, Python 3.12, Rust 1.100.1, Tauri CLI 2.8.4. The pull-request native package jobs use the same Rust and Tauri CLI pins; unsigned CI artifacts are not production releases.
 
 > A job that never got a runner, ran zero steps, or has no logs is an **infrastructure failure, not a pass**. When hosted runners are unavailable, `scripts/check-all.sh` reproduces the gates locally (except `windows-qa`); keep its output as evidence.
 
@@ -363,7 +363,7 @@ The base app must install without the optional OpenMindAI Dataset; silent instal
 | Passive QA/test discovery | Implemented |
 | Sandboxed QA/test execution | Implemented on Windows through explicit plan/approval + zero-capability LPAC; planning-only on unsupported platforms |
 | Java static security analysis (flow-sensitive taint; SQLi, command injection, XSS, path traversal, LDAP, XPath, SSRF, crypto, TLS, XXE, deserialization, Spring CSRF) | Implemented; OWASP Benchmark v1.2 score +87.7 over 9 categories, see [SECURITY_ANALYSIS.md](docs/architecture/SECURITY_ANALYSIS.md) |
-| OpenMindAI Dataset catalog/installer path | Implemented: Windows setup hook and a cross-platform installer script, both SHA-256 verified |
+| OpenMindAI Dataset catalog/installer path | Implemented: optional explicit dataset installation with SHA-256 checks; base Windows setup does not download datasets |
 | Dataset benchmarks (analyzers scored against pinned Hugging Face datasets, HTML/Markdown/JSON reports) | Implemented for vulnerability detection, fix pairs and secret-scanner noise; offline, integrity-checked |
 | Local ML model package registry | Implemented foundation |
 | Local ONNX classification inference | Implemented bounded compatible adapter |

@@ -115,6 +115,19 @@ fn cloud_client(app: &tauri::AppHandle) -> Result<Option<(Arc<ChatClient>, Strin
 
 /// The loopback local model, when configured and enabled.
 pub(crate) fn local_provider(app: &tauri::AppHandle) -> Result<Option<LocalProvider>, String> {
+    local_provider_with_timeout(app, false)
+}
+
+pub(crate) fn local_repair_provider(
+    app: &tauri::AppHandle,
+) -> Result<Option<LocalProvider>, String> {
+    local_provider_with_timeout(app, true)
+}
+
+fn local_provider_with_timeout(
+    app: &tauri::AppHandle,
+    repair: bool,
+) -> Result<Option<LocalProvider>, String> {
     let Some(s) = CloudSettings::new(&db(app)?).provider(LOCAL_PROVIDER)? else {
         return Ok(None);
     };
@@ -126,9 +139,9 @@ pub(crate) fn local_provider(app: &tauri::AppHandle) -> Result<Option<LocalProvi
     // Give the local client effectively unlimited request time so the agent is
     // never cut off mid-review. It stays cancellable via the per-call cancel flag.
     let config = ClientConfig {
-        request_timeout: std::time::Duration::from_secs(36_000),
-        stream_timeout: std::time::Duration::from_secs(36_000),
-        queue_wait: std::time::Duration::from_secs(600),
+        request_timeout: std::time::Duration::from_secs(if repair { 180 } else { 36_000 }),
+        stream_timeout: std::time::Duration::from_secs(if repair { 180 } else { 36_000 }),
+        queue_wait: std::time::Duration::from_secs(if repair { 15 } else { 600 }),
         ..ClientConfig::default()
     };
     let client = ChatClient::new(profile, None, config).map_err(|e| e.to_string())?;
@@ -723,7 +736,9 @@ pub fn export_assessment_report(
         "sarif" => Ok(assessment_report::render_sarif(&report)),
         "html" => Ok(assessment_report::render_html(&report)),
         "json" => serde_json::to_string_pretty(&report).map_err(|e| e.to_string()),
-        other => Err(format!("unknown report format: {other} (expected sarif, html or json)")),
+        other => Err(format!(
+            "unknown report format: {other} (expected sarif, html or json)"
+        )),
     }
 }
 

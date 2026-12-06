@@ -11,7 +11,8 @@ use url::Url;
 use crate::{
     endpoint_request_key, insert_parameter_location, passive, query_parameters,
     EndpointObservation, FindingObservation, ObservedResponse, ParameterLocations,
-    RequestSeedContext, ScanConfig, ScanCoverage, ScanError, ScopePolicy, ScopedRequester, SourceEndpointSeed,
+    RequestSeedContext, ScanConfig, ScanCoverage, ScanError, ScopePolicy, ScopedRequester,
+    SourceEndpointSeed,
 };
 
 pub(crate) struct DiscoveryResult {
@@ -747,9 +748,13 @@ pub fn extract_links_for_queue(base: &Url, html: &str) -> Vec<Url> {
                 || raw.starts_with("javascript:")
                 || raw.starts_with("mailto:")
                 || raw.starts_with("data:")
-            { continue; }
+            {
+                continue;
+            }
             if let Ok(url) = resolve_url(base, &raw) {
-                if matches!(url.scheme(), "http" | "https") { output.push(url); }
+                if matches!(url.scheme(), "http" | "https") {
+                    output.push(url);
+                }
             }
         }
     }
@@ -1598,7 +1603,9 @@ mod tests {
         add_endpoint, attribute_from_tag, bounded_schema_seed, discover_openapi,
         expand_openapi_server_url, extract_forms, extract_links, merge_source_seed,
     };
-    use crate::{EndpointObservation, ParameterLocations, ScopeConfig, ScopePolicy, SourceEndpointSeed};
+    use crate::{
+        EndpointObservation, ParameterLocations, ScopeConfig, ScopePolicy, SourceEndpointSeed,
+    };
 
     #[test]
     fn openapi_parser_records_omitted_paths_instead_of_claiming_full_coverage() {
@@ -1620,9 +1627,15 @@ mod tests {
             allow_private_networks: true,
             enable_timing_probes: false,
             authorization_confirmed: true,
-        }).expect("authorized loopback scope");
+        })
+        .expect("authorized loopback scope");
         let paths: serde_json::Map<String, serde_json::Value> = (0..501)
-            .map(|index| (format!("/resource/{index}"), serde_json::json!({ "get": {} })))
+            .map(|index| {
+                (
+                    format!("/resource/{index}"),
+                    serde_json::json!({ "get": {} }),
+                )
+            })
             .collect();
         let spec = serde_json::json!({"openapi": "3.0.0", "paths": paths});
         let mut endpoints = Vec::new();
@@ -1647,9 +1660,9 @@ mod tests {
         let html = r#"<a href="/help">Help</a><form method="post" action="/charge">
           <button>Pay</button></form><script src="/app.js"></script>"#;
         let urls = super::extract_links_for_queue(&base, html);
-        assert!(urls.iter().any(|u|u.path()=="/help"));
-        assert!(urls.iter().any(|u|u.path()=="/app.js"));
-        assert!(!urls.iter().any(|u|u.path()=="/charge"));
+        assert!(urls.iter().any(|u| u.path() == "/help"));
+        assert!(urls.iter().any(|u| u.path() == "/app.js"));
+        assert!(!urls.iter().any(|u| u.path() == "/charge"));
     }
 
     #[test]
