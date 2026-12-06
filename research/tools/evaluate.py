@@ -99,8 +99,12 @@ def _bounded_pinned_bytes(path: Path) -> bytes:
     descriptor = os.open(path, flags)
     try:
         opened = os.fstat(descriptor)
+        # Windows can update st_ctime as a side effect of opening a file (for
+        # example, through filesystem/indexing filters).  It is not a stable
+        # content-custody signal there; the file identity, size, and mtime are
+        # the portable pre/post-open invariants.
         identity = lambda item: (item.st_dev, item.st_ino, item.st_size,
-                                  item.st_mtime_ns, item.st_ctime_ns)
+                                  item.st_mtime_ns)
         _require(identity(before) == identity(opened),
                  "Evidence changed before file read")
         with os.fdopen(descriptor, "rb", closefd=False) as stream:
