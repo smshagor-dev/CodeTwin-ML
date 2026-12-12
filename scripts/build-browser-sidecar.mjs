@@ -35,9 +35,25 @@ const core = dirname(require.resolve("playwright-core/package.json"));
 cpSync(core, join(dir, "node_modules/playwright-core"), { recursive: true });
 let executable = null;
 if (!process.argv.includes("--without-browser")) {
+  const localInstalledBrowser =
+    process.platform === "win32"
+      ? join(
+          process.env.ProgramFiles || "C:/Program Files",
+          "CodeTwin ML",
+          "resources",
+          "browser",
+          "chromium",
+          "chrome-win64",
+          "chrome.exe",
+        )
+      : null;
   const path =
     process.env.CODETWIN_CHROMIUM_EXECUTABLE ||
-    require("playwright-core").chromium.executablePath();
+    (localInstalledBrowser && existsSync(localInstalledBrowser)
+      ? localInstalledBrowser
+      : require("playwright-core").chromium.executablePath());
+  const usingLocalInstalledBrowser =
+    Boolean(localInstalledBrowser && path === localInstalledBrowser);
   if (!existsSync(path)) {
     const result = spawnSync(
       process.execPath,
@@ -55,10 +71,15 @@ if (!process.argv.includes("--without-browser")) {
     dirname(ancestor) !== ancestor
   )
     ancestor = dirname(ancestor);
-  if (dirname(ancestor) === ancestor)
+  if (
+    dirname(ancestor) === ancestor &&
+    !process.env.CODETWIN_CHROMIUM_EXECUTABLE &&
+    !usingLocalInstalledBrowser
+  )
     throw new Error(
       "Use the Playwright-managed Chromium distribution for redistributable release bundles",
     );
+  if (dirname(ancestor) === ancestor) ancestor = dirname(path);
   cpSync(ancestor, join(dir, "chromium"), { recursive: true });
   executable = join("chromium", relative(ancestor, path));
 }
