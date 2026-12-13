@@ -92,6 +92,9 @@ def assemble(config_path: Path) -> tuple[Path, dict[str, Any]]:
                "Invalid/duplicate case, project, or condition")
         seen_cases.add(case_id)
 
+        rows = case["observations"]
+        _check(type(rows) is list and len(rows) == len(policies) * cfg["repetitions"],
+               f"{case_id}: incomplete paired policy x repetition matrix")
         assessment = _read_pinned(root, case["adjudication"])
         truth = adjudicate(assessment, case_id=case_id,
                            source_commit=cfg["source_commit"])
@@ -103,9 +106,6 @@ def assemble(config_path: Path) -> tuple[Path, dict[str, Any]]:
             "condition": case["condition"], "ground_truth": truth,
             "oracle": case["adjudication"],
         })
-        rows = case["observations"]
-        _check(type(rows) is list and len(rows) == len(policies) * cfg["repetitions"],
-               f"{case_id}: incomplete paired policy x repetition matrix")
         seen_pairs: set[tuple[str, int]] = set()
         candidate_records: dict[int, dict[str, str]] = {}
         candidate_anchors: dict[int, dict[str, str]] = {}
