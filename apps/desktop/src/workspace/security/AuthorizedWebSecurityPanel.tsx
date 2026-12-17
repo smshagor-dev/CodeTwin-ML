@@ -16,6 +16,7 @@ import type {
 import { EmptyState, Modal, Panel, StatusBadge, formatDate, shortPath } from "../ui";
 import { useWorkspace } from "../WorkspaceContext";
 import { WebScanDialog } from "./WebScanDialog";
+import { WebDiscoveryInventory } from "./WebDiscoveryInventory";
 
 const phases = [
   "queued",
@@ -265,15 +266,20 @@ export function AuthorizedWebSecurityPanel() {
     }
   }
 
-  async function exportReport(format: "markdown" | "json") {
-    if (!scan) return;
+  async function exportReport(format: "markdown" | "json" | "jsonl") {
+    if (!scan || reportBusy) return;
+    setReportBusy(true);
     try {
       const path = await chooseWebSecurityReportPath(format);
       if (!path) return;
-      const saved = await workspaceApi.exportWebSecurityReport(scan.id, format, path);
+      const saved = format === "jsonl"
+        ? await workspaceApi.exportFullWebSecurityJsonl(scan.id, path)
+        : await workspaceApi.exportWebSecurityReport(scan.id, format, path);
       setToast({ tone: "success", message: "Security report exported to " + saved });
     } catch (error) {
       setToast({ tone: "error", message: "Could not export report: " + String(error) });
+    } finally {
+      setReportBusy(false);
     }
   }
 
@@ -339,6 +345,32 @@ export function AuthorizedWebSecurityPanel() {
                 {" "}{discovery.failed} failed · {discovery.skipped} skipped
               </p>
               <p>{discovery.requests_observed} acknowledged outcomes · {discovery.omitted_links} omitted links · {discovery.truncated} truncated responses</p>
+              <p>
+                Link ingestion: {discovery.candidate_links.toLocaleString()} candidates ·
+                {" "}{discovery.inserted_links.toLocaleString()} new URLs ·
+                {" "}{discovery.duplicate_links.toLocaleString()} duplicates ·
+                {" "}{discovery.ingestion_batches.toLocaleString()} SQLite batches
+              </p>
+              {discovery.passive_required && (
+                <p>
+                  Passive HTTP checks: {discovery.passive_checked} pages ·
+                  {" "}{discovery.findings} observed findings ·
+                  {" "}{discovery.evidence} redacted evidence records
+                  {discovery.passive_missing > 0 && (
+                    <> · {discovery.passive_missing} legacy pages not passively checked</>
+                  )}
+                </p>
+              )}
+              {discovery.browser_session_id && (
+                <p>
+                  Browser source: <code>{discovery.browser_session_id}</code>
+                  {" "}· {discovery.browser_candidates} observed candidates
+                  {" "}· {discovery.browser_accepted} safe GET URLs
+                  {" "}· {discovery.browser_rejected} withheld
+                  {" "}· {discovery.browser_duplicates} duplicates
+                  {discovery.browser_incomplete && " · Browser coverage partial"}
+                </p>
+              )}
               {discovery.message && <p role="status">{discovery.message}</p>}
               <small>Target-origin GET-only queue; resumed runs may repeat an interrupted GET. No active probes, authenticated sessions or Chromium in this mode.</small>
               <div className="ws-button-row">
@@ -361,6 +393,8 @@ export function AuthorizedWebSecurityPanel() {
             </Panel>
           )}
 
+          {discovery && <WebDiscoveryInventory key={scan.id} scanId={scan.id} discovery={discovery} />}
+
           {objectPolicyOutcome && <Panel title="Object policy outcome"><strong>{objectPolicyOutcome.status.replace(/([a-z])([A-Z])/g, "$1 $2")}</strong><p>{objectPolicyOutcome.reason}</p><small>Classification depends on the supplied application policy. Rechecks require fresh sessions and expected protected content.</small></Panel>}
 
           <div className="ws-button-row ws-websec-panel-actions">
@@ -373,6 +407,7 @@ export function AuthorizedWebSecurityPanel() {
             <button className="ws-button ws-button-secondary" disabled={reportBusy} onClick={() => void openReport("markdown")}>Preview Report</button>
             <button className="ws-button ws-button-secondary" onClick={() => void exportReport("markdown")}>Export MD</button>
             <button className="ws-button ws-button-secondary" onClick={() => void exportReport("json")}>Export JSON</button>
+            <button className="ws-button ws-button-secondary" disabled={reportBusy} title="Stream all persisted endpoint, finding and evidence details directly to a local file. Does not certify undiscovered URLs." onClick={() => void exportReport("jsonl")}>{reportBusy ? "Exporting report…" : "Export Full JSONL"}</button>
           </div>
           <details className="ws-scan-disclosure" open={scan.status === "running" || scan.status === "queued"}>
             <summary>Scan details <StatusBadge status={scan.status}/></summary>

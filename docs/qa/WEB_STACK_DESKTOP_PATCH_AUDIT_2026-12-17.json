@@ -1,0 +1,69 @@
+{
+  "main": "a7eb8036fe16a4ce4155b7241e3a162943dc2d8b",
+  "legacy": "410c066bb90ed29b66816ecc7bd1861bfb3ca5d3",
+  "method": "Unique exact-context hunks only; unresolved files untouched. No semantic/build verification.",
+  "results": [
+    {
+      "path": "apps/desktop/src-tauri/src/autonomous_commands.rs",
+      "original": "8e3798816b9af97932ed784ac67cc8997f7a2a09",
+      "applied": 4,
+      "total": 4
+    },
+    {
+      "path": "apps/desktop/src-tauri/src/main.rs",
+      "original": "221632162e545e92e90f7eadd564d73beb421683",
+      "error": "hunk 1: conflict",
+      "applied": 0,
+      "total": 3
+    },
+    {
+      "path": "apps/desktop/src-tauri/src/web_discovery_commands.rs",
+      "original": "322fe6a377ead21b36b15afc69b268d2b9889335",
+      "error": "hunk 1: conflict",
+      "applied": 0,
+      "total": 13
+    },
+    {
+      "path": "apps/desktop/src-tauri/src/web_security_commands.rs",
+      "original": "2da1d956b388ba68477ba6cc6f97fa7014c92a90",
+      "applied": 2,
+      "total": 2
+    },
+    {
+      "path": "apps/desktop/src/workspace/api.ts",
+      "original": "3874e85df4cf812f0d3d3a5c723dbb0a556343f6",
+      "applied": 3,
+      "total": 3
+    },
+    {
+      "path": "apps/desktop/src/workspace/autonomousApi.ts",
+      "original": "02416e12f5b5351202ab3a2529b97aa9f59e750f",
+      "applied": 3,
+      "total": 3
+    },
+    {
+      "path": "apps/desktop/src/workspace/pages/AutonomousPage.tsx",
+      "original": "ec4e46ea0b96b30c4dbdee6ca02150d1462969a1",
+      "applied": 9,
+      "total": 9
+    },
+    {
+      "path": "apps/desktop/src/workspace/security/AuthorizedWebSecurityPanel.tsx",
+      "original": "c46ad097fba3b3966050364952e73d56e4edaead",
+      "applied": 5,
+      "total": 5
+    },
+    {
+      "path": "apps/desktop/src/workspace/types.ts",
+      "original": "69fce14543e3a9d5d43b15557b3a317efc7cb5ae",
+      "applied": 1,
+      "total": 1
+    },
+    {
+      "path": "apps/desktop/src/workspace/workspace.css",
+      "original": "eb37458109d297ae9c6c164e9c95707c2f702191",
+      "applied": 1,
+      "total": 1
+    }
+  ]
+}

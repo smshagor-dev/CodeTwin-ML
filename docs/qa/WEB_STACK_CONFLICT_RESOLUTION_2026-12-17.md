@@ -1,0 +1,5 @@
+# Web stack candidate conflict reconciliation
+
+The four source files left by exact-context patching were reconciled in this candidate. Main's module and command registration were extended by unique anchors, preserving all other text. For the queue and discovery-command files, the frozen main versus common-base token review found formatting, import ordering, trailing commas, closure braces and equivalent statement delimiters, with no identified functional differences; the final legacy blobs were recovered exactly. This is a manual review of token differences, not a proof of semantic equivalence or a successful compiler run.
+
+Five migration pairs are allocated 98–102, preserving 84–97. This does not support upgrading databases previously migrated by the incompatible legacy branch numbering; those need a separate explicit compatibility or backup/restore procedure. Main production workflow and historical documentation were not overwritten. New commands and database changes require full Rust/TypeScript compilation, migration/rollback and authorized local integration tests before merge. No claim of production stability or CI success.
