@@ -1,0 +1,4014 @@
+{
+  "date": "2026-12-17",
+  "main": "dc52b630f3055a525fbc3dbfaeb1cd73f943c7d9",
+  "scope": "All remote branches from four complete branch pages; PR history from five pages. Exact merged PR records are integration-history evidence, not proof all changed code remains unchanged or has been tested. Comparison results for exceptions were checked separately against frozen main.",
+  "counts": {
+    "web_stack_reconciliation_required": 9,
+    "exact_head_merged_pr_record": 333,
+    "closed_dependency_update_review_required": 6,
+    "confirmed_ancestor": 31,
+    "main": 1,
+    "open_research_pr": 1,
+    "coverage_stack_semantic_review_required": 1
+  },
+  "branches": [
+    {
+      "branch": "batched-web-link-ingestion",
+      "head": "61b0c33fdaf585a3843d1d940882559eff640ed5",
+      "state": "web_stack_reconciliation_required",
+      "merged_prs": []
+    },
+    {
+      "branch": "bootstrap/platform-foundation",
+      "head": "db65362c4f53c6da9b68f331575b609f9126240a",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 1,
+          "merge_commit": "46b39758afad71edd3b6503e0a79245463e715d8"
+        }
+      ]
+    },
+    {
+      "branch": "browser-http-discovery-handoff",
+      "head": "e0798f7f8f4a67c909c64c44aabf4a93202837b9",
+      "state": "web_stack_reconciliation_required",
+      "merged_prs": []
+    },
+    {
+      "branch": "chore/app-icon",
+      "head": "8d2cdb7f95922749053c21f0dc6ebdf1fc71a423",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 3,
+          "merge_commit": "a887261da4dd7608e8d10b11546e0852ce241e14"
+        }
+      ]
+    },
+    {
+      "branch": "ci/desktop-release-readiness",
+      "head": "7ac3e936dc0d73ce72ffb2f53d06c94ba57ee8a6",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 149,
+          "merge_commit": "00fad1ae1a76c173417936e132e1880d166040fc"
+        }
+      ]
+    },
+    {
+      "branch": "codex/clean-desktop-workspace",
+      "head": "fbd5047d90d36d6228514f9e73e0a7175c6e2bed",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 182,
+          "merge_commit": "95ca6ca86631dac129ccb38e015190a57d2aac9b"
+        }
+      ]
+    },
+    {
+      "branch": "codex/simplify-all-workspaces",
+      "head": "3849ce4e60693e3a365b10d1dae7641ce36e33a5",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 183,
+          "merge_commit": "589af7726c555f01ec9fd4aa03bb50c418c4e753"
+        }
+      ]
+    },
+    {
+      "branch": "dependabot/cargo/cargo-minor-patch-f9305c090c",
+      "head": "2a3cdd374c8ebcfc28af237545a6434537c42951",
+      "state": "closed_dependency_update_review_required",
+      "merged_prs": []
+    },
+    {
+      "branch": "dependabot/cargo/rusqlite-0.43.0",
+      "head": "eb6a0acb1407e57100eb886fd22e102bdba76f4e",
+      "state": "closed_dependency_update_review_required",
+      "merged_prs": []
+    },
+    {
+      "branch": "dependabot/cargo/tree-sitter-c-sharp-0.24.0",
+      "head": "428f249c958e5f8b436337d38c87c551294104a2",
+      "state": "closed_dependency_update_review_required",
+      "merged_prs": []
+    },
+    {
+      "branch": "dependabot/cargo/windows-sys-0.101.0",
+      "head": "ed45b1eb6ae29984d537ab2ee8bf5b820c7dcd4f",
+      "state": "closed_dependency_update_review_required",
+      "merged_prs": []
+    },
+    {
+      "branch": "dependabot/github_actions/github-actions-321546ba53",
+      "head": "dd6cb752abc5ccab3476ff6275c6dc5b365ae5f7",
+      "state": "closed_dependency_update_review_required",
+      "merged_prs": []
+    },
+    {
+      "branch": "dependabot/npm_and_yarn/npm-minor-patch-a58aa30942",
+      "head": "b0b1ba58ff95ceab1a72f7cceec6b663216c69f9",
+      "state": "closed_dependency_update_review_required",
+      "merged_prs": []
+    },
+    {
+      "branch": "dependabot/pip/numpy-gte-1.26-and-lt-3",
+      "head": "5500686c31302aede847d35c205c90817a81387e",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 416,
+          "merge_commit": "71cae61e6e2cdb630a9658fc0dddaaccd9f0aeea"
+        }
+      ]
+    },
+    {
+      "branch": "design/technical-workspace-overview",
+      "head": "e4838e83c13d9ba78aac933b4f1edfd3bc03f6dd",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 184,
+          "merge_commit": "2ca9cd8415102426b6a199ab1318638397974f96"
+        }
+      ]
+    },
+    {
+      "branch": "disk-backed-quality-graph",
+      "head": "24dffda0297bb5214a6f0b3005f9cd731575d23f",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 398,
+          "merge_commit": "40527565d720c0d6220daacd642a5520eb088d6d"
+        }
+      ]
+    },
+    {
+      "branch": "docs/cybersecurity-platform-workflow",
+      "head": "74237d46d0d6c815166694887715ba8f7055759c",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 194,
+          "merge_commit": "345a1031130ec7d98f3a9436b2b537fd25dcaa57"
+        }
+      ]
+    },
+    {
+      "branch": "docs/readme-workflow-update",
+      "head": "939ac46775378b29d3d904160a21e1449d024c68",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 78,
+          "merge_commit": "9cc360b5a357551718247a30c67327433bdfac3e"
+        }
+      ]
+    },
+    {
+      "branch": "durable-orchestration-platform",
+      "head": "47ee6cbf62cde865747772e1af276a8ba48c5435",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 365,
+          "merge_commit": "e57eeebbe3ac2df641f7d63571ed4e2040821973"
+        }
+      ]
+    },
+    {
+      "branch": "durable-passive-security-evidence",
+      "head": "ae28465f852731c71bd0ec35fb02ee3cdc798cea",
+      "state": "web_stack_reconciliation_required",
+      "merged_prs": []
+    },
+    {
+      "branch": "feat/adaptive-cpu-scheduler",
+      "head": "44a357b5e72473f5dd16b476a4bff030ecb11d14",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 411,
+          "merge_commit": "12d702bdb9be4bc10ffa902db598b2ae61dfcf92"
+        }
+      ]
+    },
+    {
+      "branch": "feat/composer-psr4-resolution",
+      "head": "7a223dfae6f8fc30fd56827c001e57cb02fed83b",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 103,
+          "merge_commit": "7526496fbe44bb4a01a103bb944553a6e235408e"
+        }
+      ]
+    },
+    {
+      "branch": "feat/custom-js-discovery",
+      "head": "4fd1066efc4d7cf9753774b3d3053f8099a6e888",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 171,
+          "merge_commit": "bd6dcdd8448bdb7e6b0d9d746d68f4566c5930f2"
+        }
+      ]
+    },
+    {
+      "branch": "feat/django-handler-input-mapping",
+      "head": "dc6649249863d256e30514c450f7e53fcbb65264",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 112,
+          "merge_commit": "b4699dd12411a8a13ec1c2ab5d6900dcda742da8"
+        }
+      ]
+    },
+    {
+      "branch": "feat/django-json-body-mapping",
+      "head": "27880cbc3625e3dfeda0150071a789fa106081f0",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 113,
+          "merge_commit": "e88efad622cfc16868b6a94bdf79a0dc02921a68"
+        }
+      ]
+    },
+    {
+      "branch": "feat/django-method-evidenced-routes",
+      "head": "76f570b84415a12dec8ff2b5a651b955e998b5cc",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 111,
+          "merge_commit": "4d13bc651bc7afeb779e923b46a6b5ffaf2c0dcc"
+        }
+      ]
+    },
+    {
+      "branch": "feat/document-js-discovery",
+      "head": "0249a0cc1c15b6d288829e9febbe8a6289c9d884",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 172,
+          "merge_commit": "badf4dc623ea18f6dedc5e09dfaf495ad6a1b876"
+        }
+      ]
+    },
+    {
+      "branch": "feat/fastapi-input-aliases",
+      "head": "3165e9b5846f374b945bbead7045931c10ba91c7",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 107,
+          "merge_commit": "4427fd12df2069dd3df83e6cfb123251e733375c"
+        }
+      ]
+    },
+    {
+      "branch": "feat/fastapi-parameter-validation-aliases",
+      "head": "a9bd93691879e815e04b44a999620794abd41703",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 123,
+          "merge_commit": "90d09ce146aa2745dcdbafdb37eaffdc9379c385"
+        }
+      ]
+    },
+    {
+      "branch": "feat/flask-handler-input-mapping",
+      "head": "40e69892524a7d81033b21cad910c39c3e0ceff2",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 99,
+          "merge_commit": "5329e48633c06182b84646153107bd0e184d6ab3"
+        }
+      ]
+    },
+    {
+      "branch": "feat/gin-typed-binding-inputs",
+      "head": "6047e48dced3939224a544025eb79bf295f13b10",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 115,
+          "merge_commit": "91130f39c07310cb13e4ac502f1cc1a390ff1fba"
+        }
+      ]
+    },
+    {
+      "branch": "feat/go-body-schema-mapping",
+      "head": "c88de1287c17dcf1547dfa22edbbc95d8225b431",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 96,
+          "merge_commit": "df1984875c3dc124d32e5e2212e441674ea424ad"
+        }
+      ]
+    },
+    {
+      "branch": "feat/go-embedded-json-fields",
+      "head": "0f9cb46706a670fb1cb39e10eee36b49534ccc10",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 126,
+          "merge_commit": "c7a4ba8b1487a1f0b8444d5537059593abe1d3f5"
+        }
+      ]
+    },
+    {
+      "branch": "feat/go-handler-input-mapping",
+      "head": "29c792ea19b55b9aba6aa3264dcee80db5ca15a6",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 94,
+          "merge_commit": "d145d63d816f4b4a76edabc06daa9260644a97e9"
+        }
+      ]
+    },
+    {
+      "branch": "feat/go-handler-input-mapping-v2",
+      "head": "4daa4eaecd7461c440b2b9e1108ae216b9a4c590",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 95,
+          "merge_commit": "a2fd92fa3a54374951fdc71d323734a941e2d247"
+        }
+      ]
+    },
+    {
+      "branch": "feat/go-route-coverage",
+      "head": "cf017cdf33b841ffe895af2d7117ccc97cb83bee",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 91,
+          "merge_commit": "9f6949cead1f2ac1add3a2074482e35a6365c1ac"
+        }
+      ]
+    },
+    {
+      "branch": "feat/go-stdlib-route-patterns",
+      "head": "8f781231832d59df3b436b8ce0de6d2b59e6881f",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 93,
+          "merge_commit": "b331392ed0ff2a2ad047b5b99fb8bb8b61dbc17d"
+        }
+      ]
+    },
+    {
+      "branch": "feat/laravel-ambiguous-inputs",
+      "head": "f1e5841b16de5cefac8a56d68c21891cd1e884bf",
+      "state": "confirmed_ancestor",
+      "merged_prs": []
+    },
+    {
+      "branch": "feat/laravel-controller-input-mapping",
+      "head": "0c84a3059265f5600a835d606767e1c4589b2baa",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 100,
+          "merge_commit": "4056e9786eaf4a229f9a23f3c951de2b6e47c697"
+        }
+      ]
+    },
+    {
+      "branch": "feat/laravel-formrequest-mapping",
+      "head": "bd4650db7e1fef217cbb4cd83f9b0a138f23d0ae",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 101,
+          "merge_commit": "515e69c579d4e5077692e4f0bfa25125f3e40282"
+        }
+      ]
+    },
+    {
+      "branch": "feat/laravel-inline-validation",
+      "head": "b7fae5364f498391a2471124bc7a4ef0f96782dd",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 105,
+          "merge_commit": "f1e5841b16de5cefac8a56d68c21891cd1e884bf"
+        }
+      ]
+    },
+    {
+      "branch": "feat/laravel-resource-parameters",
+      "head": "b868d9f127e76af54446fb79176dcf1f6045ee3d",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 104,
+          "merge_commit": "5658a354e674cda9c9d3f2a52ca029bd8863b05c"
+        }
+      ]
+    },
+    {
+      "branch": "feat/m3-api-discovery",
+      "head": "14526b6a88ae9d39e13b765004f0157ac096c59b",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 173,
+          "merge_commit": "601b82585fe8cd6ba6ff92460d14e3dd7d4b1cb1"
+        }
+      ]
+    },
+    {
+      "branch": "feat/m4-auth-session-validation",
+      "head": "6c64e0161820ba66151c0efd6f201aaa77dec559",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 174,
+          "merge_commit": "06c87d543af3e2c1321ed37c677150c80c932932"
+        }
+      ]
+    },
+    {
+      "branch": "feat/m5-sql-verification",
+      "head": "948dd2d1fd91ccdbc5c874ec2b038f3c1c5bcf6b",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 175,
+          "merge_commit": "5db9cd3ee17ed98c37f24fa253c24b27dd3cb289"
+        }
+      ]
+    },
+    {
+      "branch": "feat/m6-xss-context-verification",
+      "head": "a6f801ce6ca2aa7f8154bc4233a59719e9036e25",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 176,
+          "merge_commit": "213e5c1b51c7eef66985c2ba16b8a897563eb94f"
+        }
+      ]
+    },
+    {
+      "branch": "feat/m7-object-access-policy",
+      "head": "ed018a1f131f83ebd9ae97d9e100492604fe0b1c",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 177,
+          "merge_commit": "7b96b6fca32abdfd9e595fcd814474115e3d72bc"
+        }
+      ]
+    },
+    {
+      "branch": "feat/m8-api-cors-csrf-redirect",
+      "head": "9ba968d7f38fae50daa4e2ceef9c54e61c8f6733",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 178,
+          "merge_commit": "3fef939c8a7cb498d21f28d7c41d2c548649778b"
+        }
+      ]
+    },
+    {
+      "branch": "feat/m9-policy-dashboard",
+      "head": "0745e268eaa3b7af3cf47f4fe9983ab643a6e5fd",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 179,
+          "merge_commit": "8dae1e46eac144a2c55eb7b7ab2124df223de7bf"
+        }
+      ]
+    },
+    {
+      "branch": "feat/m10-security-readiness",
+      "head": "a766f1d75f6169fb861c5053951f28961dbef9ad",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 180,
+          "merge_commit": "bef1c2cb7985c376a37c4e514b292691853b80c3"
+        }
+      ]
+    },
+    {
+      "branch": "feat/malware-re-incident-response",
+      "head": "9d6b5221294da2d7fb5b0c787c6f2f9f0e254590",
+      "state": "confirmed_ancestor",
+      "merged_prs": []
+    },
+    {
+      "branch": "feat/nextjs-cookie-input-mapping",
+      "head": "2511402db4400c04854ec9d2796720540960698b",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 108,
+          "merge_commit": "24051f521bcda6c96b35eafa44a588028e11242f"
+        }
+      ]
+    },
+    {
+      "branch": "feat/nextjs-handler-input-mapping",
+      "head": "651a793ad1c50e40ea5dc19086f2a091b6128bb8",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 98,
+          "merge_commit": "44b784d18c44474905d96c867fff813f86431e5b"
+        }
+      ]
+    },
+    {
+      "branch": "feat/nextjs-interface-inheritance",
+      "head": "f30d2185ad7bc08252874e1f5fa159b4a17a2506",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 119,
+          "merge_commit": "0a8dcf6ac0c9cfcf57291f255b8ae82efd385dc4"
+        }
+      ]
+    },
+    {
+      "branch": "feat/nextjs-json-type-assertions",
+      "head": "1a9cc484d868403ed1cbc452b13c7a86c795836d",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 132,
+          "merge_commit": "a91ed0821a0e88845b70d87c8cc1cbfac7058567"
+        }
+      ]
+    },
+    {
+      "branch": "feat/nextjs-local-intersection-models",
+      "head": "11b12ddcc17b7414e4e6b9fb24f66d94ab809f0a",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 130,
+          "merge_commit": "d94573fc2f3865e716ea27cffa97aabb60b22f61"
+        }
+      ]
+    },
+    {
+      "branch": "feat/nextjs-local-type-alias-chains",
+      "head": "23c4207acee8685cf8ee8c011ffd27c84463b49a",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 131,
+          "merge_commit": "02737798d7fc35bc55585d8d05e6aa8fd2d00764"
+        }
+      ]
+    },
+    {
+      "branch": "feat/nextjs-server-context-inputs",
+      "head": "7c4c7842528a48921440c84df68c187531d6fcfb",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 109,
+          "merge_commit": "b59fd9c957211cdd9ab08e7035e2293c50fbb1ea"
+        }
+      ]
+    },
+    {
+      "branch": "feat/nextjs-typed-json-inputs",
+      "head": "5849fa7f969997c723023cac56fc5619669c0abd",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 118,
+          "merge_commit": "da9d5ffe5fbe9655adb24d071550ba0cfb38f0f7"
+        }
+      ]
+    },
+    {
+      "branch": "feat/openapi-local-resolution",
+      "head": "1729a565e306510c2cfb12cbafc34b2428b7040b",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 147,
+          "merge_commit": "7ff6b050843b261621fd9f957cbd154ffded1856"
+        }
+      ]
+    },
+    {
+      "branch": "feat/php-grouped-imports",
+      "head": "46adcda3b19738f5aff03f269341562b399b1997",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 102,
+          "merge_commit": "e479119c0940e8bb484b117289d2c0eb048c9a7b"
+        }
+      ]
+    },
+    {
+      "branch": "feat/pydantic-alias-choices",
+      "head": "43531cd8d9cd5bf635596e7eec49a8ae6235c1ac",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 120,
+          "merge_commit": "84a80694eb61640b5225e545da9282a7f707aa93"
+        }
+      ]
+    },
+    {
+      "branch": "feat/pydantic-generator-import-aliases",
+      "head": "b25bf27215ac47f791aca902fbbcca3b21385cb3",
+      "state": "confirmed_ancestor",
+      "merged_prs": []
+    },
+    {
+      "branch": "feat/pydantic-known-alias-generators",
+      "head": "4d6c5427760f4f9f40fe1f5a8bdfb6c5cef50737",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 114,
+          "merge_commit": "3b37f7ab1057866677248cde8e65eb90897809f6"
+        }
+      ]
+    },
+    {
+      "branch": "feat/pydantic-local-alias-constants",
+      "head": "b95f739138900ea5aec9d4a72c9c4c1ba349a86c",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 122,
+          "merge_commit": "1d5e27a4265fe9531576953ccc102dc6ba28e7f3"
+        }
+      ]
+    },
+    {
+      "branch": "feat/pydantic-multiline-fields",
+      "head": "a7df2ecf74a409c10040f51ad1aaa03c6f4070ac",
+      "state": "confirmed_ancestor",
+      "merged_prs": []
+    },
+    {
+      "branch": "feat/pydantic-single-alias-path",
+      "head": "46fbb733332ce5614ba958ad5f22d2cd894a6b62",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 121,
+          "merge_commit": "03f3ab6f7bf4d9c12dc41ab0b99f76b83d37861b"
+        }
+      ]
+    },
+    {
+      "branch": "feat/route-framework-coverage",
+      "head": "ba4729f7262f4ee34d4615a10b327e6285346280",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 85,
+          "merge_commit": "bf2703aac8fa94efb44f2c2e5cdce6fe28674e89"
+        }
+      ]
+    },
+    {
+      "branch": "feat/route-inference-coverage",
+      "head": "c33da5bdfa84460d89cbc469940fecb12e9e97c9",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 87,
+          "merge_commit": "5a2439edae88ca0570898dc20e260bf103ca5e4e"
+        }
+      ]
+    },
+    {
+      "branch": "feat/rust-handler-input-mapping",
+      "head": "968221c75b54c9fd9310d4608dfb65cdda39bea5",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 97,
+          "merge_commit": "ebf696f680e06796ce8b652eb5ed1ddb0647ff01"
+        }
+      ]
+    },
+    {
+      "branch": "feat/rust-route-coverage",
+      "head": "133836ffc1002aefb024e2c51757b73b4f71cfbf",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 92,
+          "merge_commit": "260fc390c8781e329bb2decf869531c17ec1f788"
+        }
+      ]
+    },
+    {
+      "branch": "feat/rust-serde-deserialize-renames",
+      "head": "b53e7c96aef275e24af7371597e3231491948858",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 128,
+          "merge_commit": "f7ace55e32ef8bb04efe0bdb3a9b0da3302d0256"
+        }
+      ]
+    },
+    {
+      "branch": "feat/rust-serde-field-aliases",
+      "head": "eb13ade59807b3e012513f0a2acc89e9cb86945e",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 127,
+          "merge_commit": "f3a46c9b7fc03c6e66c78d61ebd87c08b7e955a6"
+        }
+      ]
+    },
+    {
+      "branch": "feat/rust-serde-field-names-v2",
+      "head": "1ff333936a073c1b0aba0f0de46ddc55c08edf30",
+      "state": "confirmed_ancestor",
+      "merged_prs": []
+    },
+    {
+      "branch": "feat/rust-serde-flatten-fields",
+      "head": "f06bd36e3fe0b5c6869fb38aeb96432796fdae89",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 124,
+          "merge_commit": "43da308187c4a62e228699e9b323e77d1ebbbcf5"
+        }
+      ]
+    },
+    {
+      "branch": "feat/rust-serde-multiline-attributes",
+      "head": "1ac1efdd00977f864a904d08a5d5d4a9fdc8efb8",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 117,
+          "merge_commit": "af0b2fb710645ebbb36d6e6b92ae52b9fd181326"
+        }
+      ]
+    },
+    {
+      "branch": "feat/rust-serde-rename-all",
+      "head": "cc1b8ad92b8bdb1a95482e7e63594220c46c5da5",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 106,
+          "merge_commit": "511f8f089c6e27c44c21059fa83046c2cf37671f"
+        }
+      ]
+    },
+    {
+      "branch": "feat/rust-serde-transparent-newtypes",
+      "head": "0f2a6a206495d9e6e2fd9f1b25ee4e1b84eff41f",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 129,
+          "merge_commit": "c8f49267e949b3898584557a7ddfe0ce4bf46a9f"
+        }
+      ]
+    },
+    {
+      "branch": "feat/rust-transparent-extractor-wrappers",
+      "head": "9af36234d6547f17fa528f69104ce593b557ceed",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 125,
+          "merge_commit": "96de379c0c4a5fa5d27984d9bd30eddaba244781"
+        }
+      ]
+    },
+    {
+      "branch": "feat/signed-desktop-release-pipeline",
+      "head": "0d125bfc8e54e31af30b43a8b989c5dad730e7ca",
+      "state": "confirmed_ancestor",
+      "merged_prs": []
+    },
+    {
+      "branch": "feat/trailing-slash-django-routes",
+      "head": "3fee8286042407e8d4cf8335030ca36f2e1e00aa",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 110,
+          "merge_commit": "b00b9999c1fc3dfdaaa7e9f187caee312f5b3495"
+        }
+      ]
+    },
+    {
+      "branch": "feat/typescript-utility-request-models",
+      "head": "ab0f55b1d53237cf4c283fd8b29363278bdee45e",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 153,
+          "merge_commit": "e4b8dc3000399ff0f42202afa4f5557a5c323034"
+        }
+      ]
+    },
+    {
+      "branch": "feat/workspace-ux-fixes",
+      "head": "4e710fe6976d39736ed026b4770a2167cb7098c2",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 412,
+          "merge_commit": "ea260152de41b5ff225106891f8f7b656fa1b8c5"
+        }
+      ]
+    },
+    {
+      "branch": "feature/adaptive-flow-followups",
+      "head": "ecc02e31c6fc75baf620b8183c8fcf5e54ee2c9f",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 240,
+          "merge_commit": "3dbc4572434df7b5889ede1430a64711c88872f9"
+        }
+      ]
+    },
+    {
+      "branch": "feature/approval-gated-ai-repair",
+      "head": "877f92f82c8170cbb00736805be24e2333f738a1",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 434,
+          "merge_commit": "dc52b630f3055a525fbc3dbfaeb1cd73f943c7d9"
+        }
+      ]
+    },
+    {
+      "branch": "feature/bounded-autonomous-planner",
+      "head": "29e5f64998d783da28867a47ae8ebc6a483d021e",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 332,
+          "merge_commit": "a1d6d5025108ef5d33fd4a6a8b92bbb6a5f8a46a"
+        }
+      ]
+    },
+    {
+      "branch": "feature/code-quality-analysis",
+      "head": "557d4cf4eb473347285eb5efc3e57297ab73cc92",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 11,
+          "merge_commit": "d5925980e883f815f782aafce0cf5421c6ae855a"
+        }
+      ]
+    },
+    {
+      "branch": "feature/code-quality-analysis-copy",
+      "head": "76c20ffa1f2898ebbb4ee311e04b1d0c0191e77c",
+      "state": "confirmed_ancestor",
+      "merged_prs": []
+    },
+    {
+      "branch": "feature/dashboard-cockpit",
+      "head": "2527d6986f66f8c59d16f0443945ea3d5233e479",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 42,
+          "merge_commit": "3d3e52f9f9de18259a523bd83034832da860f28f"
+        }
+      ]
+    },
+    {
+      "branch": "feature/dashboard-workspace",
+      "head": "e0d49ad39e8462d9a8800a259b276a8a1f006e82",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 69,
+          "merge_commit": "b9e277ba0b45eab4b4c3018923d6f63104ccefc7"
+        }
+      ]
+    },
+    {
+      "branch": "feature/database-analysis",
+      "head": "aae70fd6475da5f8c3806b5656a2aa49bad647bf",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 13,
+          "merge_commit": "696d0298d127ff5b4bb30956beb3bddd8d5d9631"
+        }
+      ]
+    },
+    {
+      "branch": "feature/database-desktop-workspace",
+      "head": "caf5788e15518f7ace240e683e06310723991272",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 15,
+          "merge_commit": "cb163d06893c27a690377c175f5da5c0df9f3a94"
+        }
+      ]
+    },
+    {
+      "branch": "feature/database-workspace",
+      "head": "696d0298d127ff5b4bb30956beb3bddd8d5d9631",
+      "state": "confirmed_ancestor",
+      "merged_prs": []
+    },
+    {
+      "branch": "feature/dataset-benchmarks",
+      "head": "57e187ff2f1850fff073440860a6c0f1c803b8e2",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 158,
+          "merge_commit": "ccaae90933342ec0bb6d8f6e32911c2fbfebf197"
+        }
+      ]
+    },
+    {
+      "branch": "feature/digital-twin-persistence",
+      "head": "ab1340b3020a7f14909170c46930a1455f63a4a9",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 4,
+          "merge_commit": "91b3ee253b245f38b70d9f23501cf5e982a089c0"
+        }
+      ]
+    },
+    {
+      "branch": "feature/external-signer-trust-policy",
+      "head": "3d18ff8cd124025d57b3c2e2dc873461f8193065",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 263,
+          "merge_commit": "992bc91bc5f50a10470e02a37c26a4a0e2773429"
+        }
+      ]
+    },
+    {
+      "branch": "feature/externally-verifiable-evidence",
+      "head": "851101473132fccff84ea9f561f792f3802c1a27",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 261,
+          "merge_commit": "457c89276f6ad2d79dac2e51a440b4befb2dd189"
+        }
+      ]
+    },
+    {
+      "branch": "feature/go-dispatch-sqlite-audit",
+      "head": "dc1ac0003b3c4b5cb70ead511bf5634decee345b",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 232,
+          "merge_commit": "e0b66f9ddb3cd7329ccb414a91c2d831ec46bb2e"
+        }
+      ]
+    },
+    {
+      "branch": "feature/go-sidecar-packaging",
+      "head": "3d7da196e9b055ccc2ccc25f331088cb68909e56",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 225,
+          "merge_commit": "0b129d7670a2363ad02cc62c538fc189f5c09731"
+        }
+      ]
+    },
+    {
+      "branch": "feature/go-sqlite-review-memory",
+      "head": "d170df0528f74fa1e1416684125be0f8d8cec9f5",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 226,
+          "merge_commit": "9fbd4efa416ec9378956ae7c26eca50d67ea61dd"
+        }
+      ]
+    },
+    {
+      "branch": "feature/go-sqlite-security-engine",
+      "head": "6675d3728aa5d3a793eab84190de8392e25cb144",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 224,
+          "merge_commit": "d13b8669c0ca642ceebd19f033f29a56f03b64c0"
+        }
+      ]
+    },
+    {
+      "branch": "feature/go-sqlite-task-dispatch",
+      "head": "8ff374403d327b2d31d59ad3865a7ef20f4e98a8",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 229,
+          "merge_commit": "79d0ecd11f55715d8908ee2d911c77cb9820ab1a"
+        }
+      ]
+    },
+    {
+      "branch": "feature/go-subtask-refinement-sqlite",
+      "head": "94af672820bbee60a36e4afa7e29990048262fdd",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 237,
+          "merge_commit": "45911132a44c1a6a043a9d952eedff48bb4fa85a"
+        }
+      ]
+    },
+    {
+      "branch": "feature/go-verified-review-execution",
+      "head": "9fccae30aa3ebcf7163eba447ad1538dbcc0cd94",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 231,
+          "merge_commit": "0d2c6582316ee46c2efceaaffadc6f3bff5ff464"
+        }
+      ]
+    },
+    {
+      "branch": "feature/guided-security-operator",
+      "head": "bb53665e7cb8fe105153f53a0bff3f4074b451e0",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 71,
+          "merge_commit": "bd60fc11e403cbded2428acd873beeff12193312"
+        }
+      ]
+    },
+    {
+      "branch": "feature/https-observation-diagnostics",
+      "head": "56cd5ebe8665b2d2c0f363a578e5965342c900ba",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 215,
+          "merge_commit": "6204ea6e4ec7259448945de597d7aa7063e69cb8"
+        }
+      ]
+    },
+    {
+      "branch": "feature/impact-analysis",
+      "head": "6276de34db739a5bd4394d44d0d30445c4772ce0",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 7,
+          "merge_commit": "c1ff8ff849f9bac5294e6deb7cd5d76ff835ac5f"
+        }
+      ]
+    },
+    {
+      "branch": "feature/import-binding-evidence",
+      "head": "9da28861e6386f39b7437dec5c902d53f616a5a6",
+      "state": "confirmed_ancestor",
+      "merged_prs": []
+    },
+    {
+      "branch": "feature/java-security",
+      "head": "0e65980ec7f28ad8ebb15a22c14420456d7719ac",
+      "state": "confirmed_ancestor",
+      "merged_prs": []
+    },
+    {
+      "branch": "feature/jvm-dotnet-dependencies",
+      "head": "568e82b8852e390a00a638c0b537c786fa16754d",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 160,
+          "merge_commit": "0e92521fbba537753b47ed4d33e6a62cdd9b3881"
+        }
+      ]
+    },
+    {
+      "branch": "feature/local-execution-safety-runtime",
+      "head": "4a324dc2df5efb05863a2d69c5643142be064f7b",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 81,
+          "merge_commit": "889c07728ceb0b46b52f9e70ad21e1304176801b"
+        }
+      ]
+    },
+    {
+      "branch": "feature/lsp-semantic-enrichment",
+      "head": "47403967fdc3fb1fe3dd0fcbfcbc8c5a125a6d23",
+      "state": "confirmed_ancestor",
+      "merged_prs": []
+    },
+    {
+      "branch": "feature/lsp-semantic-navigation",
+      "head": "2e49d926479575f286454485b0e33aab0d1f7fcb",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 10,
+          "merge_commit": "76c20ffa1f2898ebbb4ee311e04b1d0c0191e77c"
+        }
+      ]
+    },
+    {
+      "branch": "feature/lsp-semantic-navigation-copy",
+      "head": "c0b5c8e4ccc323d3d00de394d3427188407be3df",
+      "state": "confirmed_ancestor",
+      "merged_prs": []
+    },
+    {
+      "branch": "feature/ml-datasets",
+      "head": "62062d45bb5b4485f97877586b3992bcaaecc16b",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 5,
+          "merge_commit": "acaead5d2efc38803eadca74d3590d4bd10c9490"
+        }
+      ]
+    },
+    {
+      "branch": "feature/ml-desktop-workspace",
+      "head": "0d7dfa7d39a3afc8681d6bcd3de0e21ceec4723e",
+      "state": "confirmed_ancestor",
+      "merged_prs": []
+    },
+    {
+      "branch": "feature/ml-inference-isolation",
+      "head": "c5311b7ce791f852aa3afefea244c02a02b7dae7",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 21,
+          "merge_commit": "4832f5de83fef31dfc7b30545ec3269c4285c625"
+        }
+      ]
+    },
+    {
+      "branch": "feature/ml-inference-provenance",
+      "head": "6e594efd0cccaca1bcb6b66140626c4bc6ab9e3a",
+      "state": "confirmed_ancestor",
+      "merged_prs": []
+    },
+    {
+      "branch": "feature/ml-model-registry",
+      "head": "c1d949ba5a7144a7db18c9e0582d655cec233a54",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 17,
+          "merge_commit": "950b2b0a0361f94ef080d4e3780b9b5111fa8a34"
+        }
+      ]
+    },
+    {
+      "branch": "feature/network-cancellation-integrity",
+      "head": "e558a9a8849bd4c08197790f980a3822c68f280b",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 219,
+          "merge_commit": "eec8cef8c8af776e18dc2b4e73823ba43b04882a"
+        }
+      ]
+    },
+    {
+      "branch": "feature/network-evidence-reports",
+      "head": "88282af018f3cede543a5bbec345d864bf521773",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 284,
+          "merge_commit": "bdec9f0220d311b25b28893babf4628dd79b8582"
+        }
+      ]
+    },
+    {
+      "branch": "feature/network-https-posture",
+      "head": "bc427c20860d180d71bc97edcf3d796c88d244cd",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 214,
+          "merge_commit": "4463f9e252a9e0bf460778639be92c8099cbeaca"
+        }
+      ]
+    },
+    {
+      "branch": "feature/neural-smoke-reproducibility",
+      "head": "d0c0961e8f18d14f48fb6e9a493fcecdc9e7e76d",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 222,
+          "merge_commit": "8616aad7782ba8142cf22350fd0cbbf44c9f3bfd"
+        }
+      ]
+    },
+    {
+      "branch": "feature/offline-sandbox-attestation",
+      "head": "b86e2d17bf615747f0b8fb780217e23668e05357",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 223,
+          "merge_commit": "87512525c0b38c5bcb05211234864b5dc28b8d59"
+        }
+      ]
+    },
+    {
+      "branch": "feature/offline-scanner-safety",
+      "head": "226a4250a9126147ec70d0ca78d35dab6833937e",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 216,
+          "merge_commit": "c7eb097e5107af8667c6964a26314f277021acd0"
+        }
+      ]
+    },
+    {
+      "branch": "feature/offline-worker-process-integration",
+      "head": "9616736910c8b5fcd0a30f086b8cdd7a986a90a7",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 218,
+          "merge_commit": "6d55c77fdff56f0d9c936bdb144ee512dd723b35"
+        }
+      ]
+    },
+    {
+      "branch": "feature/onnx-inference-runtime",
+      "head": "f16570909781a1890b59dfb78c4346b667c1b1d5",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 18,
+          "merge_commit": "4a8e688b2d5b25bc60f7431a26fbaca125edd790"
+        }
+      ]
+    },
+    {
+      "branch": "feature/openmindai-dataset-assets",
+      "head": "acaead5d2efc38803eadca74d3590d4bd10c9490",
+      "state": "confirmed_ancestor",
+      "merged_prs": []
+    },
+    {
+      "branch": "feature/openmindai-dataset-bootstrap",
+      "head": "acaead5d2efc38803eadca74d3590d4bd10c9490",
+      "state": "confirmed_ancestor",
+      "merged_prs": []
+    },
+    {
+      "branch": "feature/openmindai-dataset-bootstrap-2",
+      "head": "acaead5d2efc38803eadca74d3590d4bd10c9490",
+      "state": "confirmed_ancestor",
+      "merged_prs": []
+    },
+    {
+      "branch": "feature/openmindai-dataset-bootstrap-temp",
+      "head": "acaead5d2efc38803eadca74d3590d4bd10c9490",
+      "state": "confirmed_ancestor",
+      "merged_prs": []
+    },
+    {
+      "branch": "feature/openmindai-dataset-install",
+      "head": "acaead5d2efc38803eadca74d3590d4bd10c9490",
+      "state": "confirmed_ancestor",
+      "merged_prs": []
+    },
+    {
+      "branch": "feature/openmindai-dataset-package",
+      "head": "acaead5d2efc38803eadca74d3590d4bd10c9490",
+      "state": "confirmed_ancestor",
+      "merged_prs": []
+    },
+    {
+      "branch": "feature/openmindai-dataset-release",
+      "head": "ca7cf32b2bd681016a8ed97b3be4eb2e1e1a24bd",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 6,
+          "merge_commit": "8634a0632608730734da7e934b4a30d0b3ebb137"
+        }
+      ]
+    },
+    {
+      "branch": "feature/openmindai-dataset-release2",
+      "head": "acaead5d2efc38803eadca74d3590d4bd10c9490",
+      "state": "confirmed_ancestor",
+      "merged_prs": []
+    },
+    {
+      "branch": "feature/openmindai-dataset-release-final",
+      "head": "acaead5d2efc38803eadca74d3590d4bd10c9490",
+      "state": "confirmed_ancestor",
+      "merged_prs": []
+    },
+    {
+      "branch": "feature/openmindai-dataset-release-final2",
+      "head": "acaead5d2efc38803eadca74d3590d4bd10c9490",
+      "state": "confirmed_ancestor",
+      "merged_prs": []
+    },
+    {
+      "branch": "feature/paginated-evidence-history",
+      "head": "2b22182d1511a6ccd24c9c2ef0d92a42aa93c9b2",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 259,
+          "merge_commit": "66a0a709cd3407ea7091e66bf31070ad9e8afb95"
+        }
+      ]
+    },
+    {
+      "branch": "feature/pentagi-go-rust-integration",
+      "head": "04c10239ff382a3f82262554c36d721897ab438e",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 210,
+          "merge_commit": "6eaba2ba4afb8e1fb58e0d20f339687ea85a13aa"
+        }
+      ]
+    },
+    {
+      "branch": "feature/qa-approval-manifest-binding",
+      "head": "777da68b4945bf175e616606b41a42d54d6a3a7e",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 37,
+          "merge_commit": "41b16a477de022eed696e718431877b349ef12b5"
+        }
+      ]
+    },
+    {
+      "branch": "feature/qa-desktop-workspace",
+      "head": "f6ba93fc9356a344e118d1e755af52c0e01aeb33",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 26,
+          "merge_commit": "8992d955b1a207aba07b415f61a7a6ea38f5eb6e"
+        }
+      ]
+    },
+    {
+      "branch": "feature/qa-detached-workspace",
+      "head": "08de73e16867d51af1a9daded41a8afb5188c912",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 33,
+          "merge_commit": "69a20ede1416369aadd7cf9d24c007aac43e028a"
+        }
+      ]
+    },
+    {
+      "branch": "feature/qa-execution-foundation",
+      "head": "c57244b303481fbe742ae61cabd7f3072a392944",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 30,
+          "merge_commit": "3f6897f9af12a92357a47a6a978dadce46c4d141"
+        }
+      ]
+    },
+    {
+      "branch": "feature/qa-external-read-attestation",
+      "head": "9dd61321c4b97c17ffe4a30e9abd1ec256879b4d",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 38,
+          "merge_commit": "f6ad49b76993cca766e833f4c49c415322d25e6d"
+        }
+      ]
+    },
+    {
+      "branch": "feature/qa-project-mirror",
+      "head": "a06dfabd578b06f42c9866f9b9ae45e14e069794",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 36,
+          "merge_commit": "66b6db533b628939134f3952068a9a1624d40c00"
+        }
+      ]
+    },
+    {
+      "branch": "feature/qa-runtime-provenance",
+      "head": "284d1e479b9ce95adfc2adf05193e7d678f63efc",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 39,
+          "merge_commit": "92d336581dc137162c0a825f4ea0ccf4886f9a71"
+        }
+      ]
+    },
+    {
+      "branch": "feature/qa-test-discovery",
+      "head": "8ea9f8d2504661b7ccba6650a7af377e52dc76dd",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 25,
+          "merge_commit": "6a5ef4ea285ec52c66f5d9600447dc292520bd56"
+        }
+      ]
+    },
+    {
+      "branch": "feature/repair-desktop-workspace",
+      "head": "7e6b4779eeb85b38e2e804c32fd87df4daf0c4db",
+      "state": "confirmed_ancestor",
+      "merged_prs": []
+    },
+    {
+      "branch": "feature/repair-transactional-apply",
+      "head": "82928954130e3c406f80962875a5d07e1164b9a3",
+      "state": "confirmed_ancestor",
+      "merged_prs": []
+    },
+    {
+      "branch": "feature/review-attestation-desktop",
+      "head": "72bdbb33930e49a2760a365ff8eb94c996f39906",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 262,
+          "merge_commit": "05d5f8384475e536c1cb39d7607a7c9e3ed8ca98"
+        }
+      ]
+    },
+    {
+      "branch": "feature/runtime-desktop-workspace",
+      "head": "6ebea2bbd7d94294d619e0965d75a57814a46886",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 16,
+          "merge_commit": "c9a01362e6eb807d6d99c2b97de8c6897dfdfa86"
+        }
+      ]
+    },
+    {
+      "branch": "feature/runtime-reliability-analysis",
+      "head": "34e71330c923c2cf8c4f1941b6658c8c9221f8d8",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 14,
+          "merge_commit": "deba29f20c806a9e35ee09d254dcb61507b0f5f4"
+        }
+      ]
+    },
+    {
+      "branch": "feature/safe-local-ml-qa-runtime",
+      "head": "18d80e19a33b40c26bca356e9265883a0c9db198",
+      "state": "confirmed_ancestor",
+      "merged_prs": []
+    },
+    {
+      "branch": "feature/sbom-export",
+      "head": "d08df4f568c783995f34aab810ff987a3fd64e7f",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 161,
+          "merge_commit": "b141532d5094c46277cf287229587633d5974d51"
+        }
+      ]
+    },
+    {
+      "branch": "feature/scanner-audit-integrity",
+      "head": "eb667bb3317d6839c7dfbb22d9f769f4072a95cd",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 217,
+          "merge_commit": "6746f520195c2f2c1b7f57f355b2aec35e9b85df"
+        }
+      ]
+    },
+    {
+      "branch": "feature/scoped-network-assessment",
+      "head": "65cf731ccd67e726c1950ac0d9e07c84e1cf5e3d",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 212,
+          "merge_commit": "0a34aa7a1c99a228a281860bd5e1ae22aa7a4daa"
+        }
+      ]
+    },
+    {
+      "branch": "feature/scoped-network-services",
+      "head": "c931d49d19f9ca37a430f2aef9cee4b08ed5ef7e",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 213,
+          "merge_commit": "be7de9567e2da52d8cdedc9d169f1b3199e82707"
+        }
+      ]
+    },
+    {
+      "branch": "feature/secret-and-dependency-scanning",
+      "head": "94692fe2daf1a5ad6eb57bd912a7f28521dbb100",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 157,
+          "merge_commit": "1804ea451dabd2b9d4c872d8e7a968264db85025"
+        }
+      ]
+    },
+    {
+      "branch": "feature/secret-history-scan",
+      "head": "595a90334af63cae2793e84489d9670a0f90909e",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 159,
+          "merge_commit": "fceaa4e4887f44506c0cecc3cfc9df534b390a3f"
+        }
+      ]
+    },
+    {
+      "branch": "feature/security-analysis",
+      "head": "e3424d01c440f352eb0ffcb64f1d1c5e274f89be",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 12,
+          "merge_commit": "1e6fbb3e9776ffc60a76181e8495ee0fa9aa631f"
+        }
+      ]
+    },
+    {
+      "branch": "feature/security-fix-verify",
+      "head": "2066c1f0b8f802aaaed23b77007a22601e078c85",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 72,
+          "merge_commit": "0b891d258109798c2be8c41a5a40344c73707f19"
+        }
+      ]
+    },
+    {
+      "branch": "feature/security-remediation-campaigns",
+      "head": "5317cf80a72e17e46c7126b9391477a8270edd7b",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 77,
+          "merge_commit": "334e065145e7ff139e5e083fd8a228adb85a4279"
+        }
+      ]
+    },
+    {
+      "branch": "feature/semantic-symbol-resolution",
+      "head": "b9e99c31f87fa4e8096020632c5a607a6c0dc9b6",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 9,
+          "merge_commit": "9da28861e6386f39b7437dec5c902d53f616a5a6"
+        }
+      ]
+    },
+    {
+      "branch": "feature/source-aware-endpoint-mapping",
+      "head": "9d6c3e9070aacfc45f4c43ae738434e124155608",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 79,
+          "merge_commit": "d6e6d81b65aea60f644d7fb13fdf81380c43b99e"
+        }
+      ]
+    },
+    {
+      "branch": "feature/source-indexing",
+      "head": "e49cb3ecbdc72030b8258d8822e5495139dbac45",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 2,
+          "merge_commit": "1432a1b21bfb544044f72400ab68c6de095ca04a"
+        }
+      ]
+    },
+    {
+      "branch": "feature/sql-injection-hardening",
+      "head": "0adadb7d6baf8fa1e1dc4c181dd0b5b1b878d0f1",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 28,
+          "merge_commit": "5429aa3220b43f23c5a3cff79e69a8301458147e"
+        }
+      ]
+    },
+    {
+      "branch": "feature/sqlite-action-lifecycle",
+      "head": "3fb1883e5fadb0add191d13c39368f63c951d9c5",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 238,
+          "merge_commit": "0219415772eeba4a9226ade40d4a1639179c8a34"
+        }
+      ]
+    },
+    {
+      "branch": "feature/sqlite-approved-flow-queue",
+      "head": "c47c56513b944a602db7eb86317611e26300dfdd",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 241,
+          "merge_commit": "c2cf3abd8e731cfcd8e2ecf197319bb2ecd4fa4e"
+        }
+      ]
+    },
+    {
+      "branch": "feature/sqlite-automated-flows",
+      "head": "a08e656b9bb55f95ba7edb2e2f69688742676d71",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 239,
+          "merge_commit": "dd6fa3ea3e5e748c7ab3ac2b37bfca642d770884"
+        }
+      ]
+    },
+    {
+      "branch": "feature/sqlite-flow-progress",
+      "head": "c3039c4995091efad3be8227f89f103a10810e6d",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 244,
+          "merge_commit": "39d08a1adcfe28178e76f4bbca5f19eae718a9b4"
+        }
+      ]
+    },
+    {
+      "branch": "feature/symbol-reference-evidence",
+      "head": "acb7a44643836894dd192c2668304e743994ea7a",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 8,
+          "merge_commit": "7be4cff10a0df2c5fdadf97f794ff99889d68b8a"
+        }
+      ]
+    },
+    {
+      "branch": "feature/tls-certificate-evidence",
+      "head": "a8008663631606230e95109a16051919cb1ebc2b",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 220,
+          "merge_commit": "ee952e475e974d3aef9f01a4dd304c8940167f4e"
+        }
+      ]
+    },
+    {
+      "branch": "feature/tls-certificate-local-verification",
+      "head": "cb578ae31103dfce6d4588761ffefc77aaf2e0cd",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 221,
+          "merge_commit": "8b6192bf87e601cc9e079cad5046f2df83675c22"
+        }
+      ]
+    },
+    {
+      "branch": "feature/verified-repair-workflow",
+      "head": "2ffe8e36cc5bc21991ae9aa853cd1e3ef7e80ea7",
+      "state": "confirmed_ancestor",
+      "merged_prs": []
+    },
+    {
+      "branch": "feature/verified-specialist-batches",
+      "head": "81522ca3462c5d5c00041942599de568d74bba7a",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 251,
+          "merge_commit": "0cb51b7d7c2b4efd66e0f194560ff9b8fedda360"
+        }
+      ]
+    },
+    {
+      "branch": "feature/web-security-desktop",
+      "head": "8851c52e197036b4477aa898695bb2abe7b1c915",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 29,
+          "merge_commit": "92a26d53fbec7fec23cb70e6739d1e20873746e7"
+        }
+      ]
+    },
+    {
+      "branch": "feature/web-security-review",
+      "head": "119f90292846fd7e25f88f54790a1e7db79ccf3e",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 27,
+          "merge_commit": "73afb77554ef274523a773a0afc43d9d22f02033"
+        }
+      ]
+    },
+    {
+      "branch": "feature/web-security-testing",
+      "head": "a989c46c836f6d35126e20ed79aa2cbb128e8c2c",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 70,
+          "merge_commit": "2a899c9d740f8faa65193b6b659b9e5f6a2a7833"
+        }
+      ]
+    },
+    {
+      "branch": "feature/windows-lpac-execution-bundle",
+      "head": "82fc61e991966c174e551b6d6820e1de0dba7f53",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 41,
+          "merge_commit": "a22bb5cbfaa80d19351342eda343254388769e3a"
+        }
+      ]
+    },
+    {
+      "branch": "feature/windows-lpac-read-boundary",
+      "head": "8d816dcad5cd50dba75f5c153b92bf0d8dcbe900",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 40,
+          "merge_commit": "9e2da5667d81b90fe5f7d67ad84e8f85e50c03d7"
+        }
+      ]
+    },
+    {
+      "branch": "feature/windows-preassigned-job",
+      "head": "b01e9e57d88653d55fbeb3dbe47a8da1eebe0ae4",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 32,
+          "merge_commit": "4a9735a141cff85505e3133c78a255bd3981ee76"
+        }
+      ]
+    },
+    {
+      "branch": "feature/windows-qa-executor",
+      "head": "ffc324b841f461589de8a49296046ef9c73da143",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 31,
+          "merge_commit": "c52e88ca9297bbba26f8a487a68eb6a81fb4e819"
+        }
+      ]
+    },
+    {
+      "branch": "feature/windows-restricted-identity",
+      "head": "21664f96a932fdb77f2b33fc754334ebe3078d7a",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 34,
+          "merge_commit": "ae831fb6337aa14be6fbc3a89b0a911e0a481c99"
+        }
+      ]
+    },
+    {
+      "branch": "feature/windows-restricted-launch",
+      "head": "fcf74345a940972fe2aed51d6fad98cb3dd8d8cc",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 35,
+          "merge_commit": "28f0a5c96299f98113a389be744660cb113758f3"
+        }
+      ]
+    },
+    {
+      "branch": "feature/windows-restricted-workspace",
+      "head": "4a9735a141cff85505e3133c78a255bd3981ee76",
+      "state": "confirmed_ancestor",
+      "merged_prs": []
+    },
+    {
+      "branch": "features/cs01-runtime-tool-library",
+      "head": "b7d9f381aab65bc41d35bd89c723f1cc8799e1a7",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 195,
+          "merge_commit": "c096b54d31c8c587b19669700f1408f260114aba"
+        }
+      ]
+    },
+    {
+      "branch": "features/cs02-passive-assessments",
+      "head": "2828432523e7bded3a9974cc0044f746916290cd",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 196,
+          "merge_commit": "c1a911a33df46a884e002c1ad613bb5ea449b2ab"
+        }
+      ]
+    },
+    {
+      "branch": "features/cs03-github-publication",
+      "head": "5c974e1f88c5549a460437ef7a42fa21e73428b6",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 199,
+          "merge_commit": "e353bd92dbdab6bba283e3bc3ed34b2769082254"
+        }
+      ]
+    },
+    {
+      "branch": "features/cs03-reviewed-branches",
+      "head": "433993ecc1626fc341b25e26cce9ab62cd24e295",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 197,
+          "merge_commit": "9a16dacc7c95becbac5118586655e25a996de33e"
+        }
+      ]
+    },
+    {
+      "branch": "features/cs03-selected-staged-commits",
+      "head": "6815f52d0132463c3394d0c8429443709928e90d",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 198,
+          "merge_commit": "72a1ada0a381c515fd7c29a4e0d6f50f5484b28e"
+        }
+      ]
+    },
+    {
+      "branch": "features/finding-repair-qa-evidence",
+      "head": "92e4a32e7d338fe1b975a5cd7583b9732f4de90e",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 190,
+          "merge_commit": "ca48a44882d7e9828b7277f9b09740e6533641f9"
+        }
+      ]
+    },
+    {
+      "branch": "features/incremental-index-controls",
+      "head": "71e5d215a832be800abb33eae0d7c055ed8a8c3b",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 192,
+          "merge_commit": "3c77700967139320b3888d71044259c9e0dda967"
+        }
+      ]
+    },
+    {
+      "branch": "features/local-git-review",
+      "head": "117600908f4e775c3860cdfe4e08d1a0656122ed",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 193,
+          "merge_commit": "23ad5d3cc506f480816b42098dd42efa8433f391"
+        }
+      ]
+    },
+    {
+      "branch": "features/security-finding-reviews",
+      "head": "a3b545121773aa04a353a13a97e6cf7d1a57d775",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 191,
+          "merge_commit": "8e5435cf24159327bc474a2bc398789b24d58d07"
+        }
+      ]
+    },
+    {
+      "branch": "fix/approved-flow-crash-recovery",
+      "head": "06e057a9f0e72fd90d1e1d85cb219ca934dc547b",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 246,
+          "merge_commit": "c3483373e1bd5523443d59aebb36af9d30adf9e8"
+        }
+      ]
+    },
+    {
+      "branch": "fix/atomic-approved-flow-queue",
+      "head": "169161b68b215831a9feeeba91851318e3f34fae",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 280,
+          "merge_commit": "22faea041d0f394a8e59108aee3b6115aaa06f04"
+        }
+      ]
+    },
+    {
+      "branch": "fix/atomic-delegation-parallel-cap",
+      "head": "be338e6e803df0199281a217e3b58871b1dc7845",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 282,
+          "merge_commit": "7bb7bfdce23ccd32943b1c575c6ee51d0a0f40a1"
+        }
+      ]
+    },
+    {
+      "branch": "fix/atomic-review-finalization",
+      "head": "3b99de2ad8aad574db652b9c5288c5d8f8a7165c",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 255,
+          "merge_commit": "e30c28bc15849f37998d6468f835891645c12865"
+        }
+      ]
+    },
+    {
+      "branch": "fix/atomic-signed-evidence-snapshot",
+      "head": "9c30fed5a1268212301ab40a2437d3793d24b6e8",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 266,
+          "merge_commit": "5104f6517ba91810b984d51f52854ba509ac9234"
+        }
+      ]
+    },
+    {
+      "branch": "fix/audit-ml-process-boundaries",
+      "head": "549144098f1a2d9980ec087bf85fa3552d33ad13",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 166,
+          "merge_commit": "63b0bb96a143688d1ad6267b8e2a7728dda3f711"
+        }
+      ]
+    },
+    {
+      "branch": "fix/bounded-worker-report-read",
+      "head": "492ee7544ce8cf3d520d9cee837b33c658351ff8",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 268,
+          "merge_commit": "fa31ef55454811a8f15bbb29f91e79498082e924"
+        }
+      ]
+    },
+    {
+      "branch": "fix/completed-evidence-receipt-integrity",
+      "head": "503f6e4764e817e84a65fc6767e900a116d1f7e7",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 256,
+          "merge_commit": "a5e78d68039729e32e7471f648a242d50910002a"
+        }
+      ]
+    },
+    {
+      "branch": "fix/concurrent-flow-cancellation-progress",
+      "head": "0e1a00c8a1d0a95ba3ea8ee0f97479186e940530",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 252,
+          "merge_commit": "ad260bd07d528694754a87b7d9c624e19ba63c21"
+        }
+      ]
+    },
+    {
+      "branch": "fix/dataset-release-integrity",
+      "head": "2853c3df9c08c87db11ffb6b73fe70a1c40ea0d7",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 150,
+          "merge_commit": "56ac304c10e1df10d7a29c648032f1e016fb399d"
+        }
+      ]
+    },
+    {
+      "branch": "fix/desktop-dev-loopback-and-root-commands",
+      "head": "6aa9868062505835a78028e5dd98a9421c1bed66",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 201,
+          "merge_commit": "1095163ea6e3073ae84b594a85a336055a948cb5"
+        },
+        {
+          "number": 200,
+          "merge_commit": "9d74cb43c17b2f07a8a0e23d7c6d7cc1470e1849"
+        }
+      ]
+    },
+    {
+      "branch": "fix/evidence-privacy-docs",
+      "head": "afba6a3c56792dacad76461573113fbc7df19b5c",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 144,
+          "merge_commit": "84df2e2a778259440097e02642ad5b0ebd1370b4"
+        }
+      ]
+    },
+    {
+      "branch": "fix/evidence-receipt-rustfmt",
+      "head": "8f5901b03187a65558ebad8221890c9cd5053551",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 257,
+          "merge_commit": "47084bcba80702cf017cec77d0472aab76e59305"
+        }
+      ]
+    },
+    {
+      "branch": "fix/flow-queue-independent-projects",
+      "head": "d640b228eaf82f7ed372f0b454f06068a28f3019",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 242,
+          "merge_commit": "f8f812c192f1a70bf802a03fd2f91d45b4bc2918"
+        }
+      ]
+    },
+    {
+      "branch": "fix/form-control-request-seeds",
+      "head": "109041e25b6acbe6f7d1ed5d1bce740f7ccba1a3",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 148,
+          "merge_commit": "afeb8182d5a0ccd28c2085a7f8f1456bae3e149c"
+        }
+      ]
+    },
+    {
+      "branch": "fix/go-bridge-format",
+      "head": "3011c4bf9f908f5d6c01fb2f68860b22841bc470",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 227,
+          "merge_commit": "01c79455c43d61e736fe8727c6c747c8a3bd3cad"
+        }
+      ]
+    },
+    {
+      "branch": "fix/go-sidecar-clippy-check",
+      "head": "85c14ae635ee92cd7c5f9a90f55251c958bb4ec0",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 228,
+          "merge_commit": "935719c127008d5838a9b0d4c430bbd7e34ced05"
+        }
+      ]
+    },
+    {
+      "branch": "fix/go-sidecar-dev-discovery",
+      "head": "78cdcbe2c28dc86b497656ee02b21c4f88759186",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 230,
+          "merge_commit": "9421d8c374895dee3a0d484b3aae0c539e73c697"
+        }
+      ]
+    },
+    {
+      "branch": "fix/historical-receipt-audit",
+      "head": "fe996b41b0cf9341e83cc9b0ff40c33e481647a0",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 258,
+          "merge_commit": "60c4c40da034da26af70bad014e93b18808db30e"
+        }
+      ]
+    },
+    {
+      "branch": "fix/history-cursor-test-type",
+      "head": "94ec2f8c59ff99afd655b914bc2dd446e27df8fa",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 260,
+          "merge_commit": "a25da4032c3c5ea6da9a99cb4194813c50c0d3a2"
+        }
+      ]
+    },
+    {
+      "branch": "fix/isolated-worker-restart-ledger",
+      "head": "5ce121b16225a867e09c909b801a99422ac4736f",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 248,
+          "merge_commit": "a42184f99fd10298b994ac413404955ae707662c"
+        }
+      ]
+    },
+    {
+      "branch": "fix/live-search-navigation",
+      "head": "a736f1f028e439b8d584bec6f556ccc1ebdd0572",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 170,
+          "merge_commit": "0417f5c509e5d4ca4464355bed7325ca97e076ee"
+        }
+      ]
+    },
+    {
+      "branch": "fix/lossless-parameter-locations",
+      "head": "bc93fb28039df0c2c17263832f42c35d97886b9c",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 137,
+          "merge_commit": "101487db01b17e4c65f3e39fb1b08fafdced87b7"
+        }
+      ]
+    },
+    {
+      "branch": "fix/lsp-environment-sanitization",
+      "head": "e806249e766c14b4296706a4fe53b7587ec285b5",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 140,
+          "merge_commit": "39996fea443df4d2a67ffa5b0da8a9b5772fd3ec"
+        }
+      ]
+    },
+    {
+      "branch": "fix/ml-sidecar-identity",
+      "head": "28ba27cc9cc15f9115138cdbf8115fc79ff733ff",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 89,
+          "merge_commit": "451e72f9e9002b208400434c92fefe6c3fc6f1c4"
+        }
+      ]
+    },
+    {
+      "branch": "fix/ml-staged-artifact-integrity",
+      "head": "4aff9853a56c610cf7a7e6901decd8e6ad59af85",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 139,
+          "merge_commit": "3faae7dc20a1cf9834065d690bc1214b1f816103"
+        }
+      ]
+    },
+    {
+      "branch": "fix/ml-windows-boundary",
+      "head": "5385716366fd6764723ba6015a80d1092c17b07c",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 88,
+          "merge_commit": "bd507cce20ae8ef8e72d0dd0b5eebb727fab1ed7"
+        }
+      ]
+    },
+    {
+      "branch": "fix/native-modal-keyboard-focus",
+      "head": "8aa359ccbe5a9344a4c08eda590b7eb6572b62cf",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 181,
+          "merge_commit": "76e245aa5f78be31732087e3623946bf43963290"
+        }
+      ]
+    },
+    {
+      "branch": "fix/parallel-receipt-atomicity",
+      "head": "4d4f0a13ccc9be1e5ab9175d67fccab46ab877f2",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 254,
+          "merge_commit": "f3c8b58ae00c665822f0b7cadb64d2a0302fd33a"
+        }
+      ]
+    },
+    {
+      "branch": "fix/parallel-specialist-failure-evidence",
+      "head": "4252b82d8497e90d8ea6a1e7192e41d9c385a4b0",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 253,
+          "merge_commit": "36363f498246b3c4cfe0787c33a6168fdc9d0e0d"
+        }
+      ]
+    },
+    {
+      "branch": "fix/python-quality-onnx-gates",
+      "head": "fc17fb6f2748458b77f8440bff238610f18cc58c",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 145,
+          "merge_commit": "1e4957551c3ad7a89f4c5e1e912f63efea81b26d"
+        }
+      ]
+    },
+    {
+      "branch": "fix/qa-lpac-attestation-cleanup",
+      "head": "011db1c5faf5c3160afb4e6730a01f50c7a8200a",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 82,
+          "merge_commit": "d26baf262bbffdf82af952234fa08256b2117b6e"
+        }
+      ]
+    },
+    {
+      "branch": "fix/qa-private-desktop",
+      "head": "03f3ab6f7bf4d9c12dc41ab0b99f76b83d37861b",
+      "state": "confirmed_ancestor",
+      "merged_prs": []
+    },
+    {
+      "branch": "fix/qa-sqlite-write-upgrade",
+      "head": "d246fa6805477baa6a76e60e6de4b91226df7cac",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 270,
+          "merge_commit": "fb1760600be5a4be7888d51ceaf812d46cfd8b50"
+        }
+      ]
+    },
+    {
+      "branch": "fix/qa-ui-surface-hardening",
+      "head": "436c7f2611b3ebf73d58602d3c58ea04b0dc6541",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 90,
+          "merge_commit": "1479572b3e2e155cf9e9ab1801ad5cc5c307b453"
+        }
+      ]
+    },
+    {
+      "branch": "fix/quality-spooled-optional-import",
+      "head": "8f4642dc2235d87e1a49eb613fb5626a83500486",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 401,
+          "merge_commit": "51344a1d39026753afdcdaaa9c6a60b5dc95d3fb"
+        }
+      ]
+    },
+    {
+      "branch": "fix/queue-crash-recovery-format",
+      "head": "df1b313fbb328047a51656d22b164be3f2e5989f",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 247,
+          "merge_commit": "0fdf44a8ed68e09357380044c3fca71ec4f8a0fb"
+        }
+      ]
+    },
+    {
+      "branch": "fix/queued-flow-terminal-consistency",
+      "head": "2a6e70eb3e102cbebda832cb2d20a1c3762d6428",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 243,
+          "merge_commit": "b1098fd7b642d9f50ea8e59a32281b7f2f824446"
+        }
+      ]
+    },
+    {
+      "branch": "fix/repair-crash-recovery",
+      "head": "78792f969a3b923cc6e95ca5d1f0b1cc4ebe802b",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 141,
+          "merge_commit": "442cb650bc017da38aad1d6159a377cc8cb8f300"
+        }
+      ]
+    },
+    {
+      "branch": "fix/repair-interrupted-application-recovery",
+      "head": "39996fea443df4d2a67ffa5b0da8a9b5772fd3ec",
+      "state": "confirmed_ancestor",
+      "merged_prs": []
+    },
+    {
+      "branch": "fix/restore-green-build",
+      "head": "79c761bee577d16f6e97b9588c72434ac62f3d10",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 152,
+          "merge_commit": "f853827ab01b447f093342096c743683ff77d0fe"
+        }
+      ]
+    },
+    {
+      "branch": "fix/route-prefix-resolution",
+      "head": "992802ceffff62fca97d8803c1e365e912b254dd",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 86,
+          "merge_commit": "1faeff10c8a8c881d547feb7f4e459295f47b30e"
+        }
+      ]
+    },
+    {
+      "branch": "fix/runtime-trust-hardening",
+      "head": "641f3567e3e708790cce53992161a20dfae69c23",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 84,
+          "merge_commit": "59e1456687d4d34d32898160284cd13f2cbe0094"
+        }
+      ]
+    },
+    {
+      "branch": "fix/security-boundary-hardening",
+      "head": "0380180e03f2509a8e1ae431d32fb7576989721d",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 83,
+          "merge_commit": "347d493b768966b891ca2fe2300ec66a1a307df0"
+        }
+      ]
+    },
+    {
+      "branch": "fix/security-dataset-pins",
+      "head": "a98d14e26122a71005398dd2af4b8b45ec41200e",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 151,
+          "merge_commit": "f257ed1c771e37ef96394cb6f20ed4c2aa9e4279"
+        }
+      ]
+    },
+    {
+      "branch": "fix/security-endpoint-metadata-merge",
+      "head": "24c441deb81642269c359b44a6bce14d26fe3623",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 138,
+          "merge_commit": "a4070698451b09921cebb1ddfb798e204293c074"
+        }
+      ]
+    },
+    {
+      "branch": "fix/security-network-scope-addresses",
+      "head": "1ac5c385547ffa302359d94292f541f7790cb1b4",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 135,
+          "merge_commit": "a2b1ae37faa5afffec7511b3011dcc3d44b9b423"
+        }
+      ]
+    },
+    {
+      "branch": "fix/security-parameter-location-evidence",
+      "head": "8bb59649172086c6e6cb02e5be74e7064554cd2f",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 136,
+          "merge_commit": "48e7df5b94836fd880ce3698be8368e693d47c14"
+        }
+      ]
+    },
+    {
+      "branch": "fix/security-retest-baseline-integrity",
+      "head": "f40d14972fe241b42ae16346cef4c227095b9ce9",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 133,
+          "merge_commit": "909f6e1b0fc3db96e10cb8e586c7110d5abcaa63"
+        }
+      ]
+    },
+    {
+      "branch": "fix/security-scan-terminal-state",
+      "head": "05e894c75e22045b095897d6e3515b4b31859c8b",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 134,
+          "merge_commit": "586976520be855bf6478797dfc90b1c44e367339"
+        }
+      ]
+    },
+    {
+      "branch": "fix/source-index-resource-bounds",
+      "head": "e4aa0bc83fc7934900ea27237540cfbe79a13e10",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 143,
+          "merge_commit": "c70a9dbe4c5517ebbe642b1ce37e287503a00a5d"
+        }
+      ]
+    },
+    {
+      "branch": "fix/sqlite-flow-progress-diagnostics",
+      "head": "fa6ed1b3a40b3f49e816f4c30d7e02ab7a0d0866",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 245,
+          "merge_commit": "dc011a29b09511ed12d575b239f6fa831aeb438e"
+        }
+      ]
+    },
+    {
+      "branch": "fix/sqlite-native-worker-contention",
+      "head": "fbc3955574a4f1b1659e84e24a6ff114492b49da",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 264,
+          "merge_commit": "7e3ef4defe346a89e276f9283601d3d92ffa6172"
+        }
+      ]
+    },
+    {
+      "branch": "fix/sqlite-restart-test-format",
+      "head": "288bdeb945b8de6ff1cfa3ec948efb2c2c5572a3",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 236,
+          "merge_commit": "14f703f885908d525339103199026649f264c882"
+        }
+      ]
+    },
+    {
+      "branch": "fix/sqlite-review-crash-recovery",
+      "head": "11740b3f7076d0acb6ec39d7cf9506346b641d00",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 233,
+          "merge_commit": "d7797946e2b0350d172d9298eb3561bbefb7b68b"
+        }
+      ]
+    },
+    {
+      "branch": "fix/sqlite-review-terminal-consistency",
+      "head": "a27a98232272004fe24dfa15643124fa64dbf0ab",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 234,
+          "merge_commit": "02a05ac30e80c93d0bdb8a535de73fb869608185"
+        }
+      ]
+    },
+    {
+      "branch": "fix/web-request-context-fidelity",
+      "head": "09eb0a8b89e1315cfe2a76567aac209412c2338e",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 142,
+          "merge_commit": "d6c4d7233721f731d85370f3b3649030e6d44c73"
+        }
+      ]
+    },
+    {
+      "branch": "fix/windows-desktop-icon-resource",
+      "head": "bc10adb81e15819cd5781090f7972945a9af217b",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 203,
+          "merge_commit": "949051108751ec275a76073a082590d44304d0ce"
+        }
+      ]
+    },
+    {
+      "branch": "fix/windows-git-publication-fixture-sockets",
+      "head": "7cc2b9b3cc376a385912293a81892dc84694ade1",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 202,
+          "merge_commit": "fc3996370cab7f82a8e264f3f1fb089bed6d5610"
+        }
+      ]
+    },
+    {
+      "branch": "fix/worker-audit-rustfmt",
+      "head": "ac2517590799d5246b2db4f3c321c23de3ba659a",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 249,
+          "merge_commit": "035ab44618b6065eeb4913bc38c12aa1da2a05b2"
+        }
+      ]
+    },
+    {
+      "branch": "fix/worker-cleanup-verification",
+      "head": "f6aa0f34d35f060bdf25e7f8556c9d87a48f9139",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 250,
+          "merge_commit": "ceb0c9f272305e5583c6b35ea3db409e2dff277c"
+        }
+      ]
+    },
+    {
+      "branch": "fix/workspace-design",
+      "head": "61b5096eda4a50767f3be31fd144cb507fce2aa0",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 169,
+          "merge_commit": "b5fb2d246d68746d9033824b97ae3c04d523e3d5"
+        }
+      ]
+    },
+    {
+      "branch": "hardening/all-green-system-audit",
+      "head": "9c2c38327ec04ee4096fd84de6ed2ca6e4314d3d",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 46,
+          "merge_commit": "1bdab4bcc7fe23bd506c99c60e23dd5c5099ce14"
+        }
+      ]
+    },
+    {
+      "branch": "hardening/production-readiness",
+      "head": "9838864c87f44e3253ef0c409bc1a3fc765015f7",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 154,
+          "merge_commit": "bf8626e99be7b2c99385af4085b952435590929d"
+        }
+      ]
+    },
+    {
+      "branch": "indexed-retry-queue",
+      "head": "e6bfbc81b581b115a3978a228dca8561d56b4dfa",
+      "state": "web_stack_reconciliation_required",
+      "merged_prs": []
+    },
+    {
+      "branch": "integrate/pending-analysis-branches",
+      "head": "348534771462381199708fce9a2020d7b55f9d7a",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 167,
+          "merge_commit": "9fda290f7a7b7baa940d388e569b7a6c5e94b0fe"
+        }
+      ]
+    },
+    {
+      "branch": "main",
+      "head": "dc52b630f3055a525fbc3dbfaeb1cd73f943c7d9",
+      "state": "main",
+      "merged_prs": []
+    },
+    {
+      "branch": "p1-endpoint-security-pr",
+      "head": "57bca08f1da04524128c37c3dc652edfb6c77cea",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 369,
+          "merge_commit": "177ca2f07830263061b8be8af1578fe258e3c1b5"
+        }
+      ]
+    },
+    {
+      "branch": "p1-native-endpoint-security",
+      "head": "28597d53ca42fd323ba5e49d68fd132e21234c04",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 370,
+          "merge_commit": "53bcaddedf0cb42cfd56ad86e56952c8705552d9"
+        }
+      ]
+    },
+    {
+      "branch": "p2-adversarial-web-security",
+      "head": "af4a103991d9c68a9346fd69ac5f3dcf1ba77a8e",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 372,
+          "merge_commit": "383d105cabbacda4afa3c67eb34a91eb75b7a936"
+        }
+      ]
+    },
+    {
+      "branch": "p22-autonomous-browser",
+      "head": "151de24e555164d2354dcadd81285176f1c0b20c",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 373,
+          "merge_commit": "deee218b60ab642a3063d8059e2948519dc0acc8"
+        }
+      ]
+    },
+    {
+      "branch": "p23-authz-coverage",
+      "head": "4ff8e3c37c5b28bd42acdac485c556e29da20fa5",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 375,
+          "merge_commit": "3066fdc97b1efc0e8e793ec2db55ffe0516bb6af"
+        }
+      ]
+    },
+    {
+      "branch": "p23-business-logic-intelligence",
+      "head": "35e6f212febf0c5e59117a825990dc5962f977fe",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 374,
+          "merge_commit": "2f15f8603e53a1672c875c32c8cfe8ed453f5231"
+        }
+      ]
+    },
+    {
+      "branch": "p23-evidence-trail",
+      "head": "590acab12a0e33c672cb72e519c85794f535ab6a",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 377,
+          "merge_commit": "7c69f0162440b52f6f7fc9156d9e64a14e833f85"
+        }
+      ]
+    },
+    {
+      "branch": "p23-saas-entitlements",
+      "head": "0faea8731c9173b9e07319efa80629257850403d",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 378,
+          "merge_commit": "41e1d16ade0bfd0da83c69476cdf577e824fa65a"
+        }
+      ]
+    },
+    {
+      "branch": "p23-session-picker",
+      "head": "a6be63fc778e9b924052da3d92d181354ff457fa",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 379,
+          "merge_commit": "9f76debaab0e53185497d9106c0b6bbe76359c61"
+        }
+      ]
+    },
+    {
+      "branch": "p23-verified-remediation",
+      "head": "258b297021b7ec8653ba02874e1e28f7f045f4c8",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 376,
+          "merge_commit": "7b0e9508523e25f9cd0d9150045a24f2d9508a36"
+        }
+      ]
+    },
+    {
+      "branch": "p24-deep-security-intelligence",
+      "head": "df6b819ed13e6ca4bd906e4e42628918aed15a51",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 380,
+          "merge_commit": "dada7ce73d819d1b5946849da079f818a382bfa3"
+        }
+      ]
+    },
+    {
+      "branch": "p25-runtime-aware-security",
+      "head": "2c5dad4f40025c9443c017328188f247919e67e5",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 381,
+          "merge_commit": "e7674aefeb51162e46ab01184f0231f0e206efd8"
+        }
+      ]
+    },
+    {
+      "branch": "p26-object-authorization-hardening",
+      "head": "11203b4b578c7c965002ba378a46a46cc2f16490",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 382,
+          "merge_commit": "59e2ab5714e8977cbd2e49fe875b7f639c7d8066"
+        }
+      ]
+    },
+    {
+      "branch": "p27-advanced-security-validation",
+      "head": "5b66d7ed36fc0de40f6ad006ff664f9317765b3a",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 383,
+          "merge_commit": "20bed4dad4465bda669e5d602f442b9ef9a79560"
+        }
+      ]
+    },
+    {
+      "branch": "p28-production-reliability",
+      "head": "fe9110bd5fe4c3368922b58bd012d3ca61331b68",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 384,
+          "merge_commit": "7d307b8c982a5ec901c4f38908193bff048199e2"
+        }
+      ]
+    },
+    {
+      "branch": "passive-evidence-privacy-guards",
+      "head": "f80d3ebc332f91d4c52ef4ba9ce9bb3d5c035534",
+      "state": "web_stack_reconciliation_required",
+      "merged_prs": []
+    },
+    {
+      "branch": "persistent-web-scan-queue",
+      "head": "0baa09dbb6402aeb597edc209e11e87682667b54",
+      "state": "web_stack_reconciliation_required",
+      "merged_prs": []
+    },
+    {
+      "branch": "redacted-security-report-exports",
+      "head": "410c066bb90ed29b66816ecc7bd1861bfb3ca5d3",
+      "state": "web_stack_reconciliation_required",
+      "merged_prs": []
+    },
+    {
+      "branch": "refactor/independent-task-refinement",
+      "head": "7bacd094dbd2566db4493e206349d2340c8346bd",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 279,
+          "merge_commit": "969cc7a640cd0c148739d86d03def74b412d0173"
+        }
+      ]
+    },
+    {
+      "branch": "research/original-research-article",
+      "head": "305bb87039d37d229ae15da6c15333767c9a5214",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 420,
+          "merge_commit": "d638c885a344f17b14c3d3ef76fb9153984c430a"
+        }
+      ]
+    },
+    {
+      "branch": "research/rq-evidence-validation-2026-12-17",
+      "head": "0cbc1df9524089d6fd3c7ba83e8ae981656c738c",
+      "state": "open_research_pr",
+      "merged_prs": []
+    },
+    {
+      "branch": "scan-coverage-reconcile-main",
+      "head": "3e48b9a6e7a98a76c9b7640ac0175ddffcdaf6cf",
+      "state": "coverage_stack_semantic_review_required",
+      "merged_prs": []
+    },
+    {
+      "branch": "scan-report-exports",
+      "head": "b4c82baf9df9f07f8868f9450996eea246755a56",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 385,
+          "merge_commit": "dd793703786c7c4892ef2c7a1a11b98ea6366470"
+        }
+      ]
+    },
+    {
+      "branch": "security/anchor-dirfd-publication",
+      "head": "dfbd843a560db784c249c180ef1edb6d29a3be8c",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 291,
+          "merge_commit": "80500e1b234b229b3f727aba66633df8d49ffada"
+        }
+      ]
+    },
+    {
+      "branch": "security/anchor-read-metadata-consistency",
+      "head": "b6636a2bbfbbd6b44acffdc62633b54e5c534299",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 288,
+          "merge_commit": "8bab999577d3d7e866b408ea8be3ce970725439b"
+        }
+      ]
+    },
+    {
+      "branch": "security/atomic-external-anchor-publish",
+      "head": "23d3449f2f02b33c1f1cd05c8b9edd3f84d4f10e",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 272,
+          "merge_commit": "6b11f6ae0e23af47508cd09c483a87c55d134e22"
+        }
+      ]
+    },
+    {
+      "branch": "security/audit-anchor-metadata-recheck",
+      "head": "4a5807831d1a0b67217f57ed4f6752d818c10365",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 297,
+          "merge_commit": "86cf5f5791ebff11a09007e0b25d6916ae51d5ab"
+        }
+      ]
+    },
+    {
+      "branch": "security/audit-clock-regression-observation",
+      "head": "409220b26eba79cfd05c86eb255c774a60bad653",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 361,
+          "merge_commit": "52be1b76f6d2e1e54e28703cb37da046298958b3"
+        }
+      ]
+    },
+    {
+      "branch": "security/audit-final-anchor-directory-check",
+      "head": "36d3254f497aa9089cab1f09ace0e17036211d7c",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 307,
+          "merge_commit": "e8d0303ac840e606017663c7d0e9c6831972e8b9"
+        }
+      ]
+    },
+    {
+      "branch": "security/audit-final-anchor-file-recheck",
+      "head": "ecc84453c105e7a699a2b60fac7f937194e6f164",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 308,
+          "merge_commit": "71172f174c599169b89406a23ba3ee28de20f706"
+        }
+      ]
+    },
+    {
+      "branch": "security/audit-policy-exact-byte-reread",
+      "head": "87dd29fa7946906f836523fd06240f40261be6e0",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 287,
+          "merge_commit": "5aace4a74f01ff9a60b869d3c21bd64771b8ad81"
+        }
+      ]
+    },
+    {
+      "branch": "security/audit-policy-metadata-recheck",
+      "head": "7eb75377882173d500e4e8f9f5cd72334aebe1d3",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 298,
+          "merge_commit": "79cb785aea360544967fca48a383a838e7408076"
+        }
+      ]
+    },
+    {
+      "branch": "security/audit-policy-reread",
+      "head": "84252316d8d618b6eb8fa7370cf7d223d9cedfb7",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 275,
+          "merge_commit": "bd0a8d61ad8758ed5f58b8e645e08ca752cbf31a"
+        }
+      ]
+    },
+    {
+      "branch": "security/authenticated-signer-policy",
+      "head": "9bf37a81cf149b4b332c028e019cdddf3210a97a",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 265,
+          "merge_commit": "d86e4c59c70b814b68a03e233ae3ac3ef910b49a"
+        }
+      ]
+    },
+    {
+      "branch": "security/bound-anchor-json-nesting",
+      "head": "3843cf39962423866c0d0840ece32d939f7a3237",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 328,
+          "merge_commit": "f215fb3f2dd08786859af0500f8fbabc51385f83"
+        }
+      ]
+    },
+    {
+      "branch": "security/bound-policy-parser-direct-input",
+      "head": "f4b95caaa9c60223831ee6cb062ae5e2bbdd831d",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 327,
+          "merge_commit": "7db63766e712129cfd1d700355896e0b88eaca04"
+        }
+      ]
+    },
+    {
+      "branch": "security/bounded-checkpoint-age",
+      "head": "53b6821f330d5fe7e0d45b2d4509f2823a9e825c",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 360,
+          "merge_commit": "ecf0b9ae10de5967aa6eb82661dcf076934adf33"
+        }
+      ]
+    },
+    {
+      "branch": "security/bounded-checkpoint-json-depth",
+      "head": "ede7639c3fdeb614d89f696aef523798134c499d",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 351,
+          "merge_commit": "94d8dd4bb63402fb5e0f7ea60635b54d0c6b19cf"
+        }
+      ]
+    },
+    {
+      "branch": "security/bounded-private-key-scans",
+      "head": "040f4f3bb9724dc99a9e8da27d09c0edc24f90b2",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 344,
+          "merge_commit": "d6d676217603043fa8c8142fd7e69289b5302425"
+        }
+      ]
+    },
+    {
+      "branch": "security/checkpoint-age-clock-observation",
+      "head": "e37bb3ab14c0887dfa8531a1c7b49c6df3299928",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 362,
+          "merge_commit": "e255265b71b698ad51cbb3e73873e1232682b667"
+        }
+      ]
+    },
+    {
+      "branch": "security/checkpoint-evidence-key-separation",
+      "head": "947ed5069681f76f26cd54944eb306299a573c46",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 350,
+          "merge_commit": "0bcc8530b0cd40fd27e3f049b469c25de79393de"
+        }
+      ]
+    },
+    {
+      "branch": "security/checkpoint-final-crosscheck",
+      "head": "dec1ea71cb781a78c2dccec84924310c87e6f69b",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 349,
+          "merge_commit": "f0e52cc5110063a361193f29797b6ada26c2590b"
+        }
+      ]
+    },
+    {
+      "branch": "security/checkpoint-post-read-identity",
+      "head": "6eed599caec199e74d1dc718f8d20f5256827295",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 348,
+          "merge_commit": "8727c62d3e4f4c8d06e07dd5392070161a6149f1"
+        }
+      ]
+    },
+    {
+      "branch": "security/detect-policy-read-mutations",
+      "head": "b01039c120586393e5a511caa799de91470219dd",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 285,
+          "merge_commit": "6c93a3eea7cb289b01ec4122ece502b709e142ac"
+        }
+      ]
+    },
+    {
+      "branch": "security/expiring-floor-checkpoint-v2",
+      "head": "654c7e914f793dae981b9f870c11314c3bff3c7e",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 357,
+          "merge_commit": "ae9460d280439cf1ae049789f907dd1d68960f5e"
+        }
+      ]
+    },
+    {
+      "branch": "security/external-anchor-audit",
+      "head": "8339d1fe5aa0122a844d9f29046343b78812adbf",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 274,
+          "merge_commit": "26334ddc715d37db3ad8cfcfe9afa4670397160e"
+        }
+      ]
+    },
+    {
+      "branch": "security/external-anchor-checkout-boundary",
+      "head": "ebdca7dc0fa7a85281abaadda24e49a8a163212a",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 312,
+          "merge_commit": "df8dd3ab6e8bb008b6428f0b040529663e56df29"
+        }
+      ]
+    },
+    {
+      "branch": "security/fail-closed-gitlinks",
+      "head": "64c00de2b6ac6f497938f73edc6eb22614c11c23",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 352,
+          "merge_commit": "d3add2fdf54e5ba83b3e98e929b8b78271f402c5"
+        }
+      ]
+    },
+    {
+      "branch": "security/fail-closed-index-mode-scan",
+      "head": "aac07c1c33b651d805f4f3947aa7230347c57184",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 341,
+          "merge_commit": "d574ae41a605bd3fb527c83e886fdd9a4db1c185"
+        }
+      ]
+    },
+    {
+      "branch": "security/fd-verified-key-scan",
+      "head": "843091b3f3bf71dc35d599508e499265a2aa4e73",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 342,
+          "merge_commit": "0ef003fed03a7fcf53b69e71d0bd97d693b097f8"
+        }
+      ]
+    },
+    {
+      "branch": "security/final-audit-directory-consistency",
+      "head": "a86310ac2f628488c6e2e2e207ff20bd0485f20e",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 313,
+          "merge_commit": "68dc7ea9246c64d6b00aed0ec52d9486e7950b50"
+        }
+      ]
+    },
+    {
+      "branch": "security/guard-policy-parent-paths",
+      "head": "36d1fd34ac3cf700cee99ea06319c0e0da34e708",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 286,
+          "merge_commit": "7bdbbaa4a7ab2a33820316c56a72a9b2e36d2b89"
+        }
+      ]
+    },
+    {
+      "branch": "security/guard-staged-anchor-cleanup",
+      "head": "cc88171a9fac7a928fc80fd255da287e92c64c1d",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 338,
+          "merge_commit": "871494335d65126bb99a9d821e5d05bebb429112"
+        }
+      ]
+    },
+    {
+      "branch": "security/historical-checkpoint-key-separation",
+      "head": "94e66c9b6312c83b36787edc11786f122e494767",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 353,
+          "merge_commit": "60082794057b2a87c26e6c7f32f1e4bc4d1b7cd0"
+        }
+      ]
+    },
+    {
+      "branch": "security/historical-policy-authority-separation",
+      "head": "c50326da23a23168a925b25451c585b65113d280",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 354,
+          "merge_commit": "03d745c6880d02d37fc0e61663f1d5cf8f055f65"
+        }
+      ]
+    },
+    {
+      "branch": "security/independent-audit-clock-floor",
+      "head": "735a6af9764eb0a4b3d6105ed7b9da1c3653c9a8",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 359,
+          "merge_commit": "bcd1168545f3b05dd3bf6b5840db4de72b847266"
+        }
+      ]
+    },
+    {
+      "branch": "security/independent-checkpoint-issuance-floor",
+      "head": "33e3b8bd50cdcbdc6c6003a2165acd97b057c9ba",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 358,
+          "merge_commit": "adc3f957fe05cce24ae62fa5b833a6e3b65f8394"
+        }
+      ]
+    },
+    {
+      "branch": "security/independent-floor-checkpoint-audit",
+      "head": "3f9c04ceb19036d532d584b41ed450e99c540437",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 346,
+          "merge_commit": "b1d08f0e6dd843f202269ac4000a0f2408f6d9e0"
+        }
+      ]
+    },
+    {
+      "branch": "security/index-blob-private-key-guard",
+      "head": "b5330f8d67aa301b8c3713feb5ef14739d92616e",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 343,
+          "merge_commit": "819e3c094d7a8ee83e1c04e52f9f160d0c53e7c2"
+        }
+      ]
+    },
+    {
+      "branch": "security/lock-custody-before-anchor-rename",
+      "head": "2a8debf8b457f6e87e22df6e235524fc94a4e616",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 314,
+          "merge_commit": "dd3963a8f136cff0e339529c35ea977060bd9554"
+        }
+      ]
+    },
+    {
+      "branch": "security/monotonic-audit-elapsed-20261028",
+      "head": "c9822eff140c041324f10a0d8f50bff7402c6184",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 364,
+          "merge_commit": "cc89d7087bd2edb2690d142fc405740a68be8996"
+        }
+      ]
+    },
+    {
+      "branch": "security/nonblocking-anchor-policy-reads",
+      "head": "aa05b4294d67ed65a7f1bd3237096397924e5f71",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 295,
+          "merge_commit": "077d2fae44a12e242d29a25dd9c80aab9d01b84b"
+        }
+      ]
+    },
+    {
+      "branch": "security/nonblocking-anchor-publisher-lock",
+      "head": "97dc77d19f83c36c5fae34d32564d2dde7bd5a5f",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 296,
+          "merge_commit": "8a3a508902a095cf188235278726f01c69753ea3"
+        }
+      ]
+    },
+    {
+      "branch": "security/pin-anchor-ancestor-identities",
+      "head": "a519e7f011fd80e5e7eecfff1ad15e23bacaf487",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 323,
+          "merge_commit": "7442d9bd2e3913b92131ce942a1319447c3f3c9c"
+        }
+      ]
+    },
+    {
+      "branch": "security/pin-policy-ancestor-identities",
+      "head": "e80d49673f782f1552e22c2223ea4f143adb49b4",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 322,
+          "merge_commit": "ff2b928ececa63d5350082a4da26e7d5e2c4d595"
+        }
+      ]
+    },
+    {
+      "branch": "security/pin-published-anchor-readback-inode",
+      "head": "f1eaded0d0838eb8fd0fe327757cb84593ef1d28",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 334,
+          "merge_commit": "0ccad0b953e072bcc03afe85bca6879d89b686fa"
+        }
+      ]
+    },
+    {
+      "branch": "security/pinned-signer-policy-digest",
+      "head": "5179a318db23fc7bd4f7c493a5f9b5d9a105f328",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 267,
+          "merge_commit": "07fafa739a96968aab68ca356f17602df36136fd"
+        }
+      ]
+    },
+    {
+      "branch": "security/policy-json-quoted-bracket-regression",
+      "head": "febd34fd8a9d09a4d57af92def13a81874993786",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 326,
+          "merge_commit": "0c581c10cfebdd9a67a1b9790c67041f992aa258"
+        }
+      ]
+    },
+    {
+      "branch": "security/policy-open-metadata-consistency",
+      "head": "89757272863abb06ff86d6472b1c976fbdb14e3e",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 306,
+          "merge_commit": "a3043b6e36c62856155d973d8bcd0feba9ea4b4a"
+        }
+      ]
+    },
+    {
+      "branch": "security/policy-rotation-preflight-20261024",
+      "head": "30b48f7a5cee99cda8b0a1d78dd7c38d269c5407",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 271,
+          "merge_commit": "20b013ecc6e92451873f3388d51392079460cef4"
+        }
+      ]
+    },
+    {
+      "branch": "security/published-anchor-metadata-readback",
+      "head": "2a8e106939566fba4a3d94c3aa4fc931239b2a63",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 339,
+          "merge_commit": "fa273c34f3d378cd0ab9c2350c4863a832699db1"
+        }
+      ]
+    },
+    {
+      "branch": "security/recheck-anchor-after-decoding",
+      "head": "8865fa1c77afe6a7d08ecdc114dd744ef382f412",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 337,
+          "merge_commit": "e6c76fd3b739b3fe41ffbafd2bd546ab95432859"
+        }
+      ]
+    },
+    {
+      "branch": "security/recheck-anchor-before-rename",
+      "head": "3929308007d7278a74a247e6954143f1319728b3",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 293,
+          "merge_commit": "974ab5725a55ca5d7b7fdb3b7089b30ec705f526"
+        }
+      ]
+    },
+    {
+      "branch": "security/recheck-anchor-directory-identity",
+      "head": "6935539cf06820cf02b6b3f5debb059a4bcf02d5",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 290,
+          "merge_commit": "9a67f90f47bb99a2254ea0f61e61e488d6d9f90c"
+        }
+      ]
+    },
+    {
+      "branch": "security/recheck-anchor-lock-before-publish",
+      "head": "0a4cb98db26915bfa537341866f3b574112c565b",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 292,
+          "merge_commit": "254e2914bb8296e376340c46e5c48ab583e230f8"
+        }
+      ]
+    },
+    {
+      "branch": "security/recheck-anchor-readback-custody",
+      "head": "bf666b130347ca4040e765cb07f913d6ba4f6972",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 336,
+          "merge_commit": "89df268b574081a4b93471be307f592f14080c4c"
+        }
+      ]
+    },
+    {
+      "branch": "security/recheck-custody-after-staged-read",
+      "head": "7fcf59be4b5dabfb26a144713110e8bde926484d",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 321,
+          "merge_commit": "64328ceb84bb5ddd8f69525fa045fc58d1d706f3"
+        }
+      ]
+    },
+    {
+      "branch": "security/recheck-policy-at-audit-return",
+      "head": "798ba449cedb35436af6a45c2cb1a812e95ac105",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 330,
+          "merge_commit": "6f600f1d4e94c287a32769309f5c546c18d8ecec"
+        }
+      ]
+    },
+    {
+      "branch": "security/recheck-policy-path-after-read",
+      "head": "3a22a28c01af66d2d7a76e4fb7b8e9f5bd31b7bb",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 294,
+          "merge_commit": "337e74519b573745f1e08299ca14ff22b5b9bdd4"
+        }
+      ]
+    },
+    {
+      "branch": "security/recheck-rotation-input-pair",
+      "head": "aca8b1ca87664edc29158205acc679e6a24791e7",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 331,
+          "merge_commit": "408e1c1b489fecc589644150ec45a48bb74bd8ac"
+        }
+      ]
+    },
+    {
+      "branch": "security/reject-deep-policy-json",
+      "head": "63e8c0667df6a2382e732a3311ba701cc623dcc3",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 325,
+          "merge_commit": "812bc8819e4cf656aa102293e6f05502313ad228"
+        }
+      ]
+    },
+    {
+      "branch": "security/reject-duplicate-nested-evidence-keys",
+      "head": "bfdd0877e930b72855d5efb4399874648a35312a",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 305,
+          "merge_commit": "65013e1cc13da1d74707fb29d766406591264e7f"
+        }
+      ]
+    },
+    {
+      "branch": "security/reject-linked-staged-anchor",
+      "head": "11dfbe7a5b029775fd01dd5d4e8b1f0b823d77b7",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 335,
+          "merge_commit": "ca3fefad0663a1ee3f30ca09223f3d2622e6e048"
+        }
+      ]
+    },
+    {
+      "branch": "security/reject-negative-anchor-verification",
+      "head": "7658a27a7c1c92721391b799b894940cf3954636",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 311,
+          "merge_commit": "018271036f62a57275bb42b85d51ce5cfad4cf24"
+        }
+      ]
+    },
+    {
+      "branch": "security/reject-rotation-policy-aliases",
+      "head": "e104cd14591ae832ca6bafbe06a4c5137132c192",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 309,
+          "merge_commit": "ab521fd4599b2f5d47333046966bb06a28c558c5"
+        }
+      ]
+    },
+    {
+      "branch": "security/reject-unsafe-ancestor-paths",
+      "head": "897471963612ae31051ddc9e95e8b38147a52545",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 319,
+          "merge_commit": "8b92422d3706c3f291909f8cec93bf28c7434021"
+        }
+      ]
+    },
+    {
+      "branch": "security/reject-unsigned-evidence-fields",
+      "head": "419175881a79a5047ec2d241dfff8c0bdc79118a",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 304,
+          "merge_commit": "9dc2fe841ed932bd3874179f49d0a50eadbb83fb"
+        }
+      ]
+    },
+    {
+      "branch": "security/reject-writable-policy-inputs",
+      "head": "5d2519c784decaeb452d24873b8f50b67717501b",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 283,
+          "merge_commit": "3ac7e981baa9ad0090df04d3464c1967d74713a6"
+        }
+      ]
+    },
+    {
+      "branch": "security/require-boolean-anchor-approval",
+      "head": "273fcd426e401dd3a05e54ae083757688e1522bc",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 333,
+          "merge_commit": "0eccd5bcfd6776c1595e47884b38f4b79ca9d941"
+        }
+      ]
+    },
+    {
+      "branch": "security/require-explicit-policy-verification-success",
+      "head": "2be6c46a0fe98c9090a146e653253712be064f03",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 329,
+          "merge_commit": "d4afef91157c5986d56f65a5c957c5ca253fd58e"
+        }
+      ]
+    },
+    {
+      "branch": "security/require-independent-audit-floor",
+      "head": "44d28b326cd5dfc1ac2f780452f1f1518e2a4484",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 324,
+          "merge_commit": "ec1192db9f7e12e62841a037276a4583ccff4b80"
+        }
+      ]
+    },
+    {
+      "branch": "security/require-independent-revision-floor",
+      "head": "e63f7430bddcd964fddaaac256850da1a5e3c039",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 317,
+          "merge_commit": "ab29ae3dcfd16b68c93b7203b3b59b1ad40021ab"
+        }
+      ]
+    },
+    {
+      "branch": "security/require-signed-floor-checkpoint",
+      "head": "787edbb1bb6f666fe487cdff3c3fd5237c2557f2",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 347,
+          "merge_commit": "9355262d63b596b15fca3d155a8d28299d2da6bd"
+        }
+      ]
+    },
+    {
+      "branch": "security/require-verified-anchor-publication",
+      "head": "235ab0ec5821c0bf2852f84a6808f005719b1334",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 310,
+          "merge_commit": "45fe41c431f12a6c67313cab42a8d29d7e3eacd5"
+        }
+      ]
+    },
+    {
+      "branch": "security/restrict-signed-policy-file-ownership",
+      "head": "5c2cca7c1efc5904c869363fd54c4dc42b3bdcb9",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 318,
+          "merge_commit": "6ee9fffde56b0132ac2e5f45dbe237a9fed2a547"
+        }
+      ]
+    },
+    {
+      "branch": "security/reverify-policies-under-anchor-lock",
+      "head": "147db77cb044d7010adb44766f6f584bad0337c8",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 278,
+          "merge_commit": "8f4267c84cf4d780629d187935a880e5ff8a981f"
+        }
+      ]
+    },
+    {
+      "branch": "security/reverify-policy-after-anchor-staging",
+      "head": "9bb0c2e93306dfc6a54b63ec602d055221d7c69e",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 315,
+          "merge_commit": "eb399582a7cb11418046ccad26d3af6b48b06f8b"
+        }
+      ]
+    },
+    {
+      "branch": "security/revoked-checkpoint-authority-audit",
+      "head": "ca1dcd57d469168b0dc0bcf544f25dbb1550b43e",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 355,
+          "merge_commit": "f539759e62b12d637e3cbf1169ac66276798d77d"
+        }
+      ]
+    },
+    {
+      "branch": "security/rotation-byte-snapshot",
+      "head": "de33d702face183de66443da7c4cc1e7e50c14a9",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 277,
+          "merge_commit": "ccd7b98d11a989d302f6a9835fd97618e8273500"
+        }
+      ]
+    },
+    {
+      "branch": "security/rotation-policy-consistency",
+      "head": "c6bf3f8140b37171b9c8c3fef6bfdd162b2baf09",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 276,
+          "merge_commit": "e19f5907db867b0fa2a5c36046f210abe5f18c85"
+        }
+      ]
+    },
+    {
+      "branch": "security/rotation-policy-snapshot-check",
+      "head": "aec37eb910b467d3a0b14d68492146f4f6404375",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 299,
+          "merge_commit": "3737f01f500d6bb10bc10f513b20b82a0a93c118"
+        }
+      ]
+    },
+    {
+      "branch": "security/separate-policy-authority-keys",
+      "head": "31edbf9f1b790d852a68db5bb58577adc5bef41e",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 269,
+          "merge_commit": "305ae7b61d474bd5f9641513f6b3fb7127233de3"
+        }
+      ]
+    },
+    {
+      "branch": "security/staged-symlink-key-guard",
+      "head": "96469fb031d71d3b107086289f5756b1e81cb2cf",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 345,
+          "merge_commit": "80d644a2fb65e03afe7df60ea86d769c66bbd516"
+        }
+      ]
+    },
+    {
+      "branch": "security/tracked-private-key-guard",
+      "head": "36d6cd462e4f5d7bcea3703a195067b96f012443",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 340,
+          "merge_commit": "eeba35da3bb10364c5e936c03d08e75d425bd1e9"
+        }
+      ]
+    },
+    {
+      "branch": "security/tracked-symlink-index-consistency",
+      "head": "e56df1e0897f6b4844d330ba54f22d81f111ab35",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 356,
+          "merge_commit": "5ac444c3e25c5e31ed3b48bd6dfe58497d4ef2e8"
+        }
+      ]
+    },
+    {
+      "branch": "security/v2-checkpoint-clock-rollback",
+      "head": "e195e99fbae70a8fe624a5c066500ad5c9833fce",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 363,
+          "merge_commit": "c71ae91fb8544d69d6ac8ba304f04602b043bbff"
+        }
+      ]
+    },
+    {
+      "branch": "security/verify-anchor-lock-inode",
+      "head": "b4e4b99031c171ee46de20bccea5149af9cfe5be",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 289,
+          "merge_commit": "17d5e2485a344ec7effe37be8fdc0641c4fc8241"
+        }
+      ]
+    },
+    {
+      "branch": "security/verify-external-policy-before-anchor-publish",
+      "head": "1c07a60b8647ce19e5cdadfad4b8df228bd10ef4",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 273,
+          "merge_commit": "94d45da080983c7cedd106f72e33a89d17918b51"
+        }
+      ]
+    },
+    {
+      "branch": "security/verify-staged-anchor-after-final-read",
+      "head": "1046a74e1b87e7adae93aea0a61ecf222ceae4c5",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 320,
+          "merge_commit": "1beb7bd72fda9996ba2501f55215b7aa239137bc"
+        }
+      ]
+    },
+    {
+      "branch": "security/verify-staged-anchor-before-rename",
+      "head": "b354628f9561663b5e8d527e87d96ecb9c824281",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 316,
+          "merge_commit": "cd3bb5cd5cad277154104a5d441857c746748254"
+        }
+      ]
+    },
+    {
+      "branch": "security/worker-cleanup-hold-snapshot",
+      "head": "1def6976e88b64ad4b010fff7f66ebc6ed6902a2",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 281,
+          "merge_commit": "1eb300a5e6b6a3a19834d627b6508c0330712170"
+        }
+      ]
+    },
+    {
+      "branch": "streamed-quality-and-secret-audits",
+      "head": "b15b4800a4450d1fbd42ab45080f42841bc46597",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 397,
+          "merge_commit": "b01938cca5593dc15bed0df318ebb300af89aa1e"
+        }
+      ]
+    },
+    {
+      "branch": "streaming-complete-security-exports",
+      "head": "a4f2c23e3bf6446c745eab579f7fa6873b31d89f",
+      "state": "web_stack_reconciliation_required",
+      "merged_prs": []
+    },
+    {
+      "branch": "test/sqlite-review-durable-restart",
+      "head": "aa1577a237bcfeb8fd9df262d9ff69edde0bed04",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 235,
+          "merge_commit": "3d4f74c69da731726010b5ea21075696a25bf722"
+        }
+      ]
+    },
+    {
+      "branch": "universal-platform-gaps",
+      "head": "3d4ab7ac6ff0f219e03fa797a9d5c04ddb9ffb45",
+      "state": "confirmed_ancestor",
+      "merged_prs": []
+    },
+    {
+      "branch": "verified-scanning-integration",
+      "head": "79415a48b451b770684ccd9bb0e135e8e05904d4",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 399,
+          "merge_commit": "20cb419363d828e2266b51b5067ff3405b155d17"
+        }
+      ]
+    },
+    {
+      "branch": "web-inventory-pagination",
+      "head": "b695737ea9d8f2c2b7a78154905feb487257cc54",
+      "state": "web_stack_reconciliation_required",
+      "merged_prs": []
+    },
+    {
+      "branch": "website-coverage-integrity",
+      "head": "eb84b38a91c0dac03dd366c6bc27313043ddda6c",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 400,
+          "merge_commit": "6f412925b3dc7b5b12302fc412dc19b695b3c05a"
+        }
+      ]
+    },
+    {
+      "branch": "work/evidence-attestation-clean",
+      "head": "72bdbb33930e49a2760a365ff8eb94c996f39906",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 262,
+          "merge_commit": "05d5f8384475e536c1cb39d7607a7c9e3ed8ca98"
+        }
+      ]
+    },
+    {
+      "branch": "workspace-durable-scan-queue",
+      "head": "342bbc84bfbd5cd4a883d258252c936f2a8402e9",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 396,
+          "merge_commit": "2c97349edfaa460ba78fb8760b98405fbf4204ba"
+        }
+      ]
+    },
+    {
+      "branch": "workspace-unlimited-project-visibility",
+      "head": "540595bb9c35ab3f4ec9ad400183d80462efe350",
+      "state": "exact_head_merged_pr_record",
+      "merged_prs": [
+        {
+          "number": 394,
+          "merge_commit": "429eda6571bcd013a6c7cbf3edb7eafa34e3412b"
+        }
+      ]
+    }
+  ],
+  "content_audit": {
+    "web_terminal": {
+      "head": "410c066bb90ed29b66816ecc7bd1861bfb3ca5d3",
+      "base": "4bc8fd95f8cb41859bc7fdd7e94c509ad33339c5",
+      "changed_files": 38,
+      "equal_to_main": 0,
+      "absent_in_main": 18,
+      "main_unchanged_from_base": 5,
+      "main_changed_differently": 15,
+      "blocker": "Migration versions 0084–0088 already used by different schema changes; main has migrations through 0097. Do not copy or renumber without coordinated registry, upgrade, rollback and data-integrity validation."
+    },
+    "coverage": {
+      "head": "3e48b9a6e7a98a76c9b7640ac0175ddffcdaf6cf",
+      "base": "0263b771058772bdd853d4651b264bb45f0",
+      "changed_files": 133,
+      "equal_to_main": 78,
+      "main_changed_differently": 55,
+      "absent_in_main": 0
+    },
+    "original_research": {
+      "head": "305bb87039d37d229ae15da6c15333767c9a5214",
+      "changed_files": 83,
+      "equal_to_main": 80,
+      "main_changed_differently": 3,
+      "absent_in_main": 0
+    },
+    "approval_repair": {
+      "head": "877f92f82c8170cbb00736805be24e2333f738a1",
+      "net_diff_from_merge_base": 0
+    }
+  },
+  "blockers": [
+    "GitHub clone unavailable: DNS resolution failed in execution environment.",
+    "Main CI previously showed runner_id=0 and no executed steps. PR #435 head reports 14 failed checks; no required checks bypassed.",
+    "No source tree regression tests executed for production integration."
+  ],
+  "decision": "Preserve all branches and stable main. Recover only independently reviewable non-production artifacts in a draft integration PR; do not merge legacy web stack before migration reconciliation and real tests."
+}

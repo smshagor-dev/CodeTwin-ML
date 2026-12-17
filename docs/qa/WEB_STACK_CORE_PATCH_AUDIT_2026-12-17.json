@@ -1,0 +1,45 @@
+{
+  "main": "a7eb8036fe16a4ce4155b7241e3a162943dc2d8b",
+  "legacy": "410c066bb90ed29b66816ecc7bd1861bfb3ca5d3",
+  "method": "Unique exact-context hunks only; all-or-nothing per file; unresolved files untouched. No semantic/build verification.",
+  "results": [
+    {
+      "path": "crates/codetwin-core/src/lib.rs",
+      "original": "de8179ef740dc0eaabeb8c3add91bf30a76ff9ff",
+      "error": "hunk 1: conflict",
+      "applied": 0,
+      "total": 1
+    },
+    {
+      "path": "crates/codetwin-core/src/web_discovery_queue.rs",
+      "original": "2b988160c53432b2a2436164c4b657bcb0a844dc",
+      "error": "hunk 1: conflict",
+      "applied": 0,
+      "total": 18
+    },
+    {
+      "path": "crates/codetwin-core/src/web_security.rs",
+      "original": "3b9ae08e013919c0093555741caaf09ba4ea5408",
+      "applied": 14,
+      "total": 14
+    },
+    {
+      "path": "crates/web-security-testing/src/browser.rs",
+      "original": "04d3337f7e5c53e65fcf5e464a69d79560c678b1",
+      "applied": 3,
+      "total": 3
+    },
+    {
+      "path": "crates/web-security-testing/src/discover.rs",
+      "original": "ffaad9ca0fbc3acbd0b1c739158c01ae2551a7a0",
+      "applied": 1,
+      "total": 1
+    },
+    {
+      "path": "crates/web-security-testing/src/lib.rs",
+      "original": "bb47ff0f05587fe0f24938440addc85e3b1cc639",
+      "applied": 1,
+      "total": 1
+    }
+  ]
+}

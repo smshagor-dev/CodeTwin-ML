@@ -918,6 +918,27 @@ html[data-theme="dark"] .ws-file-list button.selected { background: #222b4d !imp
   gap: 12px;
 }
 .ws-security-toolbar > .ws-field { min-width: 240px; }
+/* The inventory contains only one keyset page in the DOM, even when the
+   SQLite scan inventory contains millions of rows. */
+.ws-websec-inventory-scroll { max-height: 430px; overflow: auto; }
+.ws-websec-inventory-table { table-layout: auto; min-width: 740px; }
+.ws-websec-inventory-table thead th {
+  position: sticky; top: 0; z-index: 1;
+}
+.ws-websec-inventory-table td code {
+  display: block; max-width: min(42vw, 430px);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+.ws-websec-inventory-table td:not(:nth-child(2)) { white-space: nowrap; }
+.ws-websec-inventory-progress {
+  display: grid; gap: 6px; font-size: 12px; color: var(--ws-muted);
+}
+.ws-websec-inventory-progress progress {
+  display: block; width: 100%; height: 9px;
+  accent-color: var(--ws-primary);
+}
+
 .ws-websec-safety { flex: 1; margin: 0; }
 
 .ws-websec-summary {
