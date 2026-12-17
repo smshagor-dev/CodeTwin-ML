@@ -238,10 +238,30 @@ const DOWN_MIGRATIONS: &[(i64, &str)] = &[
         97,
         include_str!("../migrations/0097_repair_sequence_journal.down.sql"),
     ),
+    (
+        98,
+        include_str!("../migrations/0098_browser_http_handoff.down.sql"),
+    ),
+    (
+        99,
+        include_str!("../migrations/0099_web_passive_evidence.down.sql"),
+    ),
+    (
+        100,
+        include_str!("../migrations/0100_web_inventory_pagination.down.sql"),
+    ),
+    (
+        101,
+        include_str!("../migrations/0101_web_link_ingestion.down.sql"),
+    ),
+    (
+        102,
+        include_str!("../migrations/0102_web_retry_queue_indexes.down.sql"),
+    ),
 ];
 
 /// Highest schema version this build applies.
-pub const LATEST_SCHEMA_VERSION: i64 = 97;
+pub const LATEST_SCHEMA_VERSION: i64 = 102;
 /// Pre-migration backups retained next to the database file.
 const MIGRATION_BACKUPS_KEPT: usize = 3;
 
@@ -648,6 +668,26 @@ impl Database {
         self.apply_migration(
             97,
             include_str!("../migrations/0097_repair_sequence_journal.sql"),
+        )?;
+        self.apply_migration(
+            98,
+            include_str!("../migrations/0098_browser_http_handoff.sql"),
+        )?;
+        self.apply_migration(
+            99,
+            include_str!("../migrations/0099_web_passive_evidence.sql"),
+        )?;
+        self.apply_migration(
+            100,
+            include_str!("../migrations/0100_web_inventory_pagination.sql"),
+        )?;
+        self.apply_migration(
+            101,
+            include_str!("../migrations/0101_web_link_ingestion.sql"),
+        )?;
+        self.apply_migration(
+            102,
+            include_str!("../migrations/0102_web_retry_queue_indexes.sql"),
         )?;
         Ok(())
     }
