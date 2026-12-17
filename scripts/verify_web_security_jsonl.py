@@ -31,30 +31,56 @@ LOCATION_KEYS = {
 MAX_META_LINE_BYTES = 16 * 1024 * 1024  # each individual row, not global file size
 
 
-def check_locations(value: object, path: str = "row") -> None:
+MAX_NESTING = 64
+
+
+def _unique_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate JSON key")
+        result[key] = value
+    return result
+
+
+def _reject_constant(value: str) -> None:
+    raise ValueError("non-finite JSON constant")
+
+
+def _load_json(raw: str | bytes) -> object:
+    try:
+        return json.loads(raw, object_pairs_hook=_unique_object,
+                          parse_constant=_reject_constant)
+    except RecursionError as error:
+        raise ValueError("JSON nesting exceeds parser budget") from error
+
+
+def check_locations(value: object, path: str = "row", depth: int = 0) -> None:
     """Verify known URL-bearing fields, including embedded legacy JSON."""
+    if depth > MAX_NESTING:
+        raise ValueError("JSON nesting exceeds validation budget")
     if isinstance(value, dict):
         for key, child in value.items():
             next_path = f"{path}.{key}"
             if key.lower() in LOCATION_KEYS and isinstance(child, str):
                 if "?" in child or "#" in child:
                     raise ValueError(f"query/fragment value in {next_path}")
-                if "://" in child:
+                if "://" in child or child.startswith("//"):
                     parsed = urlsplit(child)
                     if parsed.username or parsed.password:
                         raise ValueError(f"URL user-info in {next_path}")
-            check_locations(child, next_path)
+            check_locations(child, next_path, depth + 1)
     elif isinstance(value, list):
         for index, child in enumerate(value):
-            check_locations(child, f"{path}[{index}]")
+            check_locations(child, f"{path}[{index}]", depth + 1)
     elif isinstance(value, str):
         trimmed = value.strip()
         if trimmed.startswith("{") or trimmed.startswith("["):
             try:
-                embedded = json.loads(trimmed)
-            except (json.JSONDecodeError, ValueError):
+                embedded = _load_json(trimmed)
+            except json.JSONDecodeError:
                 return
-            check_locations(embedded, path + ".embedded_json")
+            check_locations(embedded, path + ".embedded_json", depth + 1)
 
 
 def validate(path: Path) -> dict[str, object]:
@@ -64,22 +90,26 @@ def validate(path: Path) -> dict[str, object]:
     last_type = None
     row_number = 0
     with path.open("rb", buffering=64 * 1024) as handle:
-        for raw in handle:
+        while raw := handle.readline(MAX_META_LINE_BYTES + 1):
             row_number += 1
             if len(raw) > MAX_META_LINE_BYTES:
                 raise ValueError(f"JSONL row {row_number} exceeds individual record budget")
             if not raw.endswith(b"\n"):
                 raise ValueError(f"JSONL row {row_number} missing newline delimiter")
             try:
-                row = json.loads(raw)
+                row = _load_json(raw)
             except (json.JSONDecodeError, UnicodeDecodeError) as error:
                 raise ValueError(f"invalid JSON at line {row_number}: {error}") from error
             if not isinstance(row, dict):
                 raise ValueError(f"JSONL row {row_number} must be an object")
             kind = row.get("type")
+            if not isinstance(kind, str):
+                raise ValueError("report record type must be a string")
             if manifest is None:
                 if kind != "manifest" or row.get("schema") != "codetwin-security-jsonl-v1":
                     raise ValueError("first record must be the versioned manifest")
+                if not isinstance(row.get("scan"), dict):
+                    raise ValueError("manifest scan must be an object")
                 manifest = row
                 check_locations(row)
                 last_type = kind
@@ -87,6 +117,7 @@ def validate(path: Path) -> dict[str, object]:
             if complete is not None:
                 raise ValueError(f"records follow completion marker at line {row_number}")
             if kind == "complete":
+                check_locations(row)
                 complete = row
                 last_type = kind
                 continue
