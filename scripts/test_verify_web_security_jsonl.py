@@ -2,6 +2,7 @@
 import json
 import tempfile
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 from scripts.verify_web_security_jsonl import validate
@@ -87,6 +88,46 @@ class JsonlValidationTests(unittest.TestCase):
         self.check([manifest(endpoints=0), complete(endpoints=0), {
             "type": "endpoint", "record": {"url": "/late"},
         }], False)
+
+    def test_scheme_relative_userinfo_rejected(self):
+        self.check([manifest(), {"type": "endpoint", "record": {
+            "url": "//alice:secret@example.test"}}, complete()], False)
+
+    def test_duplicate_keys_rejected(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "fixture.jsonl"
+            path.write_bytes(b'{"type":"manifest","type":"manifest"}\n')
+            with self.assertRaisesRegex(ValueError, "duplicate JSON key"):
+                validate(path)
+
+    def test_oversized_row_rejected(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "fixture.jsonl"
+            path.write_bytes(b"x" * 1024 + b"\n")
+            with patch("scripts.verify_web_security_jsonl.MAX_META_LINE_BYTES", 128):
+                with self.assertRaisesRegex(ValueError, "record budget"):
+                    validate(path)
+
+    def test_deep_nesting_rejected(self):
+        nested = 0
+        for _ in range(70):
+            nested = [nested]
+        self.check([manifest(), {"type": "endpoint", "record": {
+            "metadata": nested}}, complete()], False)
+
+    def test_completion_location_checked(self):
+        final = complete(endpoints=0)
+        final["url"] = "https://example.test/?secret=x"
+        self.check([manifest(endpoints=0), final], False)
+
+    def test_nonfinite_json_rejected(self):
+        self.check([manifest(), {"type": "endpoint", "record": {
+            "value": float("nan")}}, complete()], False)
+
+    def test_invalid_scan_shape_rejected(self):
+        first = manifest(endpoints=0)
+        first["scan"] = []
+        self.check([first, complete(endpoints=0)], False)
 
 
 if __name__ == "__main__":
