@@ -105,6 +105,7 @@ pub mod semantic_resolution;
 pub mod semantic_service;
 pub mod symbol_reference;
 pub mod web_discovery_queue;
+mod web_report_redaction;
 pub mod web_security;
 pub mod workspace;
 
