@@ -1,8 +1,8 @@
 """Reproducible SQLite-only queue-claim microbenchmark.
 
-Uses the shipped v83 queue schema and v88 indexes. No HTTP requests,
+Uses the shipped v83 queue schema and v102 indexes. No HTTP requests,
 Chromium, Rust integration, external load, or production performance claims.
-The legacy query scans in depth/id order; the v88 query isolates fresh
+The legacy query scans in depth/id order; the v102 query isolates fresh
 URLs from future-dated retries, while prioritizing due retries.
 """
 from __future__ import annotations
@@ -63,7 +63,7 @@ def build_fixture(rows: int) -> sqlite3.Connection:
     db.executescript("CREATE TABLE web_security_scans(id TEXT PRIMARY KEY);")
     for sql_file in (
         "0083_web_discovery_queue.sql",
-        "0088_web_retry_queue_indexes.sql",
+        "0102_web_retry_queue_indexes.sql",
     ):
         db.executescript((MIGRATIONS / sql_file).read_text(encoding="utf-8"))
     db.execute("INSERT INTO web_security_scans(id) VALUES('fixture')")
@@ -103,7 +103,7 @@ def main() -> None:
         "SELECT id FROM web_discovery_items WHERE url='https://example.invalid/ready'"
     ).fetchone()[0]
 
-    # The SQL planner must use both v88 indexes for the two eligible queues.
+    # The SQL planner must use both v102 indexes for the two eligible queues.
     plan = db.execute(
         "EXPLAIN QUERY PLAN " + INDEXED_PICK, ("fixture", 1000)
     ).fetchall()

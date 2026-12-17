@@ -139,6 +139,10 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
+      - name: Verify v83 and v98-v102 URL queue migrations and indexed claims
+        run: python scripts/check_web_discovery_migrations.py
+      - name: Verify streaming full-report JSONL framing and corruption rejection
+        run: python -m unittest scripts.test_verify_web_security_jsonl -v
       - name: Reject tracked private-key armor
         run: python scripts/check_tracked_private_keys.py
       - name: Install Python quality tools
