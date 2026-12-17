@@ -11,6 +11,14 @@ ALTER TABLE web_discovery_runs ADD COLUMN finding_count INTEGER NOT NULL DEFAULT
 ALTER TABLE web_discovery_runs ADD COLUMN evidence_count INTEGER NOT NULL DEFAULT 0
   CHECK(evidence_count>=0);
 
+-- Backfill pre-existing stored rows when upgrading or re-applying after rollback.
+UPDATE web_discovery_runs SET
+  finding_count=(SELECT COUNT(*) FROM web_security_findings f
+                 WHERE f.scan_id=web_discovery_runs.scan_id),
+  evidence_count=(SELECT COUNT(*) FROM web_security_evidence e
+                  JOIN web_security_findings f ON f.id=e.finding_id
+                  WHERE f.scan_id=web_discovery_runs.scan_id);
+
 -- Insert-only counters reflect *unique persisted findings/evidence*, rather
 -- than retries, duplicate fingerprints, or the number of in-memory candidates.
 CREATE TRIGGER trg_web_discovery_finding_insert

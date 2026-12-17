@@ -35,8 +35,17 @@ def main() -> None:
     );
     """)
     apply(db, "0083_web_discovery_queue.sql")
+    # Existing rows must survive upgrade and initialize persisted counters.
+    db.execute("INSERT INTO web_security_scans(id) VALUES('preupgrade')")
+    db.execute("INSERT INTO web_discovery_runs(scan_id,status) VALUES('preupgrade','paused')")
+    db.execute("INSERT INTO web_security_findings(id,scan_id) VALUES('pre-f','preupgrade')")
+    db.execute("INSERT INTO web_security_evidence(id,finding_id) VALUES('pre-e','pre-f')")
     apply(db, "0098_browser_http_handoff.sql")
     apply(db, "0099_web_passive_evidence.sql")
+    assert db.execute(
+        "SELECT finding_count,evidence_count FROM web_discovery_runs WHERE scan_id='preupgrade'"
+    ).fetchone() == (1, 1)
+    db.execute("DELETE FROM web_security_scans WHERE id='preupgrade'")
     apply(db, "0100_web_inventory_pagination.sql")
     apply(db, "0101_web_link_ingestion.sql")
     apply(db, "0102_web_retry_queue_indexes.sql")
@@ -289,7 +298,7 @@ def main() -> None:
     ).fetchone() == (0,)
     db.execute("DROP TRIGGER fail_batch_check")
 
-    # Test v88's exact new claim strategy against thousands of future-dated
+    # Test v102's exact new claim strategy against thousands of future-dated
     # retries plus two currently eligible URLs. The query must avoid walking
     # a large ineligible prefix to find ready work.
     db.execute("INSERT INTO web_security_scans(id) VALUES('scan-retry')")
