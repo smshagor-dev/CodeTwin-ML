@@ -1,0 +1,143 @@
+{
+  "schema_version": 1,
+  "kind": "exploratory_secondary_evidence_analysis",
+  "date": "2026-12-17",
+  "source_commit": "dc52b630f3055a525fbc3dbfaeb1cd73f943c7d9",
+  "source_blobs": [
+    {
+      "path": "research/protocol/sqlparse-component-observed-2026-11-26.json",
+      "git_blob_sha": "23b1e3448b781da012ba842c1763c3f8f65ed545"
+    },
+    {
+      "path": "research/protocol/sqlparse-component-repeat-2026-11-26.json",
+      "git_blob_sha": "6269bb01438c39e30581513727ddf248024be7e1"
+    },
+    {
+      "path": "research/protocol/physical-smoke-observed-2026-11-24.md",
+      "git_blob_sha": "65e07f23ea74d244ed3cabbbfeddb3dbb4e147ca"
+    },
+    {
+      "path": "research/protocol/signed-reference-observed-2026-11-24.md",
+      "git_blob_sha": "3a3b4f41b8814314001c7b48cee4a348d6c2e9cd"
+    },
+    {
+      "path": "research/protocol/study-plan.md",
+      "git_blob_sha": "823857fbfb0e964b2f76ca3e3d088fdbee81e910"
+    }
+  ],
+  "raw_component_reanalysis": {
+    "timing_observations": 144,
+    "all_reported_medians_recomputed_and_matched": true,
+    "functional_control_matches_per_run": [
+      6,
+      6
+    ],
+    "conditions": [
+      {
+        "crlf_pairs": 4,
+        "n_before": 18,
+        "n_after": 18,
+        "pooled_median_before_ns": 5884,
+        "pooled_median_after_ns": 2018,
+        "ratio_of_pooled_medians": 2.9157581764122895,
+        "run_ratios": [
+          3.1168348380244293,
+          2.4758320126782882
+        ]
+      },
+      {
+        "crlf_pairs": 8,
+        "n_before": 18,
+        "n_after": 18,
+        "pooled_median_before_ns": 101207,
+        "pooled_median_after_ns": 5468,
+        "ratio_of_pooled_medians": 18.508961228968545,
+        "run_ratios": [
+          18.394356005788712,
+          18.434895350990924
+        ]
+      },
+      {
+        "crlf_pairs": 12,
+        "n_before": 18,
+        "n_after": 18,
+        "pooled_median_before_ns": 1700987.5,
+        "pooled_median_after_ns": 12018,
+        "ratio_of_pooled_medians": 141.53665335330336,
+        "run_ratios": [
+          142.3483967436451,
+          140.63837483176312
+        ]
+      },
+      {
+        "crlf_pairs": 16,
+        "n_before": 18,
+        "n_after": 18,
+        "pooled_median_before_ns": 27124516,
+        "pooled_median_after_ns": 23315,
+        "ratio_of_pooled_medians": 1163.3933519193652,
+        "run_ratios": [
+          1171.2461870814432,
+          1125.4162796483663
+        ]
+      }
+    ],
+    "qualification": "Upstream sqlparse component only; not verifier overhead, independent projects, or matched P0/P4 repair study."
+  },
+  "synthetic_physical_summary": {
+    "provenance": "Transcribed from repository summary, not independently re-executed or verified against private raw receipts.",
+    "joint_invalid": 2,
+    "joint_valid": 1,
+    "p1_p2_p3_each": {
+      "false_verified": 2,
+      "verified_valid": 1
+    },
+    "p4": {
+      "false_verified": 0,
+      "verified_valid": 1
+    },
+    "p4_without_final_observation": {
+      "false_verified": 2,
+      "verified_valid": 1
+    },
+    "other_seven_ablations": "No contrast in these three toy controls.",
+    "semantic_unsafe": 1,
+    "semantic_unsafe_p1_p2_p3_each_false_verified": 1,
+    "semantic_unsafe_p4_false_verified": 0,
+    "evidence_only": {
+      "changed_claims_rejected": 5,
+      "missing_evidence_inconclusive": 4
+    },
+    "signed_reference": "P4 superiority not established; reference rejected invalid signatures, changed expected run nonce and a within-bound timestamp edit that P4 accepted; asymmetric evidence availability prevents fair pooled accuracy comparison."
+  },
+  "rq_status": {
+    "RQ1": {
+      "status": "exploratory_only",
+      "missing": "Frozen P0 and P4 matched exact patches, independent held-out unsafe/safe adjudication and fair strong comparator."
+    },
+    "RQ2": {
+      "status": "exploratory_only",
+      "missing": "Real-case perturbations, replay ledger evidence, equivalent evidence access and legitimate patch acceptance."
+    },
+    "RQ3": {
+      "status": "exploratory_only",
+      "missing": "Prespecified control-by-control ablations on independently audited matched cases."
+    },
+    "RQ4": {
+      "status": "not_answered",
+      "missing": "Independent projects and CWE strata, verifier latency/resource/coverage records and project-cluster uncertainty."
+    }
+  },
+  "operator_confirmation": {
+    "local_llm_repair": "tested OK",
+    "real_world_repair": "tested OK",
+    "release": "stable",
+    "raw_receipts": "not accessible in this session"
+  },
+  "execution_blockers": [
+    "No local source checkout; GitHub DNS resolution failed.",
+    "Latest main CI run 49136346978: seven jobs with runner_id=0 and zero steps; no executed validation.",
+    "Raw study receipts intentionally ignored by Git; no strict matched-study manifest available in inspected research tree."
+  ],
+  "conclusion": "RQ1–RQ4 confirmatory completion not established. Do not treat exploratory observations as publication-grade results."
+}
