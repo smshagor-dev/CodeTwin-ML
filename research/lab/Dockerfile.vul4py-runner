@@ -1,0 +1,26 @@
+# Build only from a reviewed, locally available digest-pinned Linux base.
+# The build context must contain the pinned Vul4Py checkout and its reviewed
+# dependency lock/installer material; this image is not an oracle image.
+ARG PYTHON_BASE
+FROM ${PYTHON_BASE}
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    HOME=/tmp \
+    PIP_DISABLE_PIP_VERSION_CHECK=1
+
+ARG VUL4PY_COMMIT
+RUN test -n "${VUL4PY_COMMIT}" && test "${VUL4PY_COMMIT}" = "f80f861012cb7b7cfeca7323be51d33e72eaf8f3"
+
+COPY dependencies/ /opt/dependencies/
+RUN test -x /opt/dependencies/micromamba \
+    && install -m 0555 /opt/dependencies/micromamba /usr/local/bin/micromamba \
+    && command -v git && command -v python \
+    && rm -rf /opt/dependencies
+
+COPY vul4py/ /opt/vul4py/
+RUN git -C /opt/vul4py rev-parse HEAD | grep -Fx "${VUL4PY_COMMIT}" \
+    && git -C /opt/vul4py config --global --add safe.directory /opt/vul4py
+
+WORKDIR /opt/vul4py
+USER 65534:65534
