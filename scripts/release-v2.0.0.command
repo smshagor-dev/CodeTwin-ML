@@ -15,3 +15,9 @@ done
 (cd "$OUT" && shasum -a 256 * > SHA256SUMS.txt)
 
 echo "CodeTwin-ML v2.0.0 macOS release build completed."
+installer=$(find "$OUT" -type f -name '*.dmg' -print -quit)
+if [ -n "${installer:-}" ]; then
+  open "$installer"
+else
+  echo "No DMG found; setup was not launched."
+fi
