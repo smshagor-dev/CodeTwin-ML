@@ -16,12 +16,14 @@
     "runner_image": "codetwin/vul4py-runner@sha256:992af5efd865103b70e272c44b96385fe77442680e20a712c304485f770ef31c",
     "benign_smoke_test": "passed",
     "research_tests": {
-      "targeted_passed": 68,
-      "complete_suite": {"tests": 267, "failures": 3, "errors": 33, "expected_skips": 6},
-      "notes": "Windows-only SQLite cleanup/fixture, Docker doctor expectation, and CRLF/symlink behavior remain; no research evidence is affected."
+      "targeted_passed": 46,
+      "complete_suite": {"tests": 267, "passed": 267, "failures": 0, "errors": 0, "expected_skips": 7},
+      "notes": "All Python tests pass. Seven skips are platform/dependency justified, including Windows symlink privilege and Docker-dependent cases."
     },
-    "rust": {"cargo_check_workspace": "passed", "cargo_clippy": "passed", "cargo_fmt_check": "failed_on_existing_unformatted_files"},
-    "github_actions": {"jobs": 14, "executed_steps": 0, "result": "runner_allocation_failure"}
+    "rust": {"cargo_fmt_check": "passed", "cargo_check_workspace": "passed", "cargo_clippy": "passed", "targeted_core_test": "passed", "cargo_test_workspace": "blocked_by_windows_resource_quota", "cargo_test_workspace_blocker": "memory allocation failures, OS error 1453, and STATUS_STACK_BUFFER_OVERRUN; no assertion failure observed"},
+    "frontend": {"typecheck": "passed", "production_build": "passed"},
+    "go_security_engine": {"go_test": "passed"},
+    "github_actions": {"jobs": 14, "executed_steps": 0, "result": "runner_allocation_failure", "evidence": "all inspected jobs have empty step lists and no failure logs"}
   },
   "eligible_cases": 0,
   "executed_confirmatory_experiments": false,

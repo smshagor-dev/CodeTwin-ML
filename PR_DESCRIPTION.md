@@ -32,14 +32,18 @@ resource limits, dropped capabilities, no-new-privileges, and no Docker socket.
 
 ## Validation actually performed
 
-- Research subset: 68 passed, 0 failed, 2 expected Windows symlink skips.
-- Complete Python suite: 267 tests, 3 failures, 33 errors, 6 skips. The
-  failures/errors are Windows SQLite cleanup/fixture behavior, Docker doctor
-  environment expectations, and CRLF/symlink behavior; they are not research
-  measurements.
-- `cargo check --workspace`: passed; `cargo clippy --workspace --all-targets
-  --all-features -- -D warnings`: passed. `cargo fmt --all -- --check` found
-  existing unformatted workspace files and was not silently bypassed.
+- Targeted Python regression suite: 46 passed, 0 failed, 3 justified platform
+  skips.
+- Complete Python suite: 267 passed, 0 failures, 0 errors, 7 justified skips.
+- `cargo fmt --all -- --check`, `cargo check --workspace --all-targets --locked`,
+  and `cargo clippy --workspace --all-targets --all-features -- -D warnings`
+  passed. The isolated `codetwin-core` regression test passed.
+- The complete `cargo test --workspace --locked` could not complete on this
+  Windows host because of memory allocation failures, Windows OS error 1453,
+  and `STATUS_STACK_BUFFER_OVERRUN`. No Rust assertion failure is being
+  reported as a pass; a sufficiently provisioned Linux runner is required.
+- Frontend typecheck and production build passed. Go Security Engine tests
+  passed.
 - Container smoke test: passed.
 - JSON and diff validation: passed.
 - GitHub Actions: all 14 jobs failed before executing any step because no
