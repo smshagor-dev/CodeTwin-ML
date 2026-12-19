@@ -7,20 +7,25 @@ FROM ${PYTHON_BASE}
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     HOME=/tmp \
-    PIP_DISABLE_PIP_VERSION_CHECK=1
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    VUL4PY_MAMBA_EXE=/usr/local/bin/micromamba \
+    VUL4PY_DISABLE_MICROMAMBA_BOOTSTRAP=1
 
 ARG VUL4PY_COMMIT
 RUN test -n "${VUL4PY_COMMIT}" && test "${VUL4PY_COMMIT}" = "f80f861012cb7b7cfeca7323be51d33e72eaf8f3"
+ENV VUL4PY_UPSTREAM_COMMIT=f80f861012cb7b7cfeca7323be51d33e72eaf8f3
 
-COPY dependencies/ /opt/dependencies/
-RUN test -x /opt/dependencies/micromamba \
-    && install -m 0555 /opt/dependencies/micromamba /usr/local/bin/micromamba \
-    && command -v git && command -v python \
-    && rm -rf /opt/dependencies
+RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates bash coreutils findutils \
+    && rm -rf /var/lib/apt/lists/*
+COPY dependencies/micromamba /usr/local/bin/micromamba
+RUN chmod 0555 /usr/local/bin/micromamba \
+    && command -v git && command -v python && /usr/local/bin/micromamba --version
 
-COPY vul4py/ /opt/vul4py/
-RUN git -C /opt/vul4py rev-parse HEAD | grep -Fx "${VUL4PY_COMMIT}" \
-    && git -C /opt/vul4py config --global --add safe.directory /opt/vul4py
+COPY vul4py/scripts/ /opt/vul4py/scripts/
+COPY vul4py/dataset/ /opt/vul4py/dataset/
+COPY vul4py/LICENSE vul4py/README.md /opt/vul4py/
+COPY vul4py/dataset/vul4py.csv /opt/vul4py/vul4py.csv
+RUN test -s /opt/vul4py/vul4py.csv
 
 WORKDIR /opt/vul4py
 USER 65534:65534

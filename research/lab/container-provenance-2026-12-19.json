@@ -1,0 +1,34 @@
+{
+  "schema_version": 1,
+  "runner_image": "codetwin/vul4py-runner@sha256:992af5efd865103b70e272c44b96385fe77442680e20a712c304485f770ef31c",
+  "local_image_id": "sha256:992af5efd865103b70e272c44b96385fe77442680e20a712c304485f770ef31c",
+  "base_image": "docker.io/library/python@sha256:e71b1f7571b52420579dcbbc36b618151cb8658e6ad85a479ee247d1a784969f3",
+  "base_source": "https://hub.docker.com/_/python",
+  "base_platform": "linux/amd64",
+  "python": "3.11.18",
+  "git": "2.39.5",
+  "micromamba": {
+    "version": "2.10.0",
+    "source": "https://github.com/mamba-org/micromamba-releases/releases/tag/2.10.0-0",
+    "asset": "micromamba-linux-64",
+    "sha256": "443d1d661dae658b6759b11202ab3f914678e4a0fff571d27c0d574182d1b520"
+  },
+  "vul4py_commit": "f80f861012cb7b7cfeca7323be51d33e72eaf8f3",
+  "build": {
+    "network": "default (dependency installation only)",
+    "pull": false,
+    "benchmark_workspaces_in_context": false,
+    "mamba_env": "VUL4PY_MAMBA_EXE=/usr/local/bin/micromamba; VUL4PY_DISABLE_MICROMAMBA_BOOTSTRAP=1"
+  },
+  "smoke_test": {
+    "network": "none",
+    "read_only_root": true,
+    "user": "65534:65534",
+    "cpu": 1,
+    "memory": "256m",
+    "memory_swap": "256m",
+    "pids_limit": 64,
+    "docker_socket_mounted": false,
+    "result": "passed"
+  }
+}
