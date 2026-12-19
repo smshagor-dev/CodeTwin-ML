@@ -1,11 +1,38 @@
 {
   "schema_version": 1,
   "study_id": "codetwin-ml-rq1-rq4-2026-12-19",
-  "protocol_status": "frozen_audit_only",
+  "protocol_status": "engineering_infrastructure_ready_external_validation_blocked",
   "policies": ["P0", "P1", "P2", "P3", "P3+", "P4"],
   "repetitions": null,
+  "dataset": {
+    "name": "Vul4Py",
+    "upstream_commit": "f80f861012cb7b7cfeca7323be51d33e72eaf8f3",
+    "catalog_cases": 100,
+    "prepared_cases": 98,
+    "documented_exclusions": ["CVE-2024-47164", "CVE-2024-4941"]
+  },
+  "engineering_validation": {
+    "migration_tooling": "completed",
+    "runner_image": "codetwin/vul4py-runner@sha256:992af5efd865103b70e272c44b96385fe77442680e20a712c304485f770ef31c",
+    "benign_smoke_test": "passed",
+    "research_tests": {
+      "targeted_passed": 68,
+      "complete_suite": {"tests": 267, "failures": 3, "errors": 33, "expected_skips": 6},
+      "notes": "Windows-only SQLite cleanup/fixture, Docker doctor expectation, and CRLF/symlink behavior remain; no research evidence is affected."
+    },
+    "rust": {"cargo_check_workspace": "passed", "cargo_clippy": "passed", "cargo_fmt_check": "failed_on_existing_unformatted_files"},
+    "github_actions": {"jobs": 14, "executed_steps": 0, "result": "runner_allocation_failure"}
+  },
   "eligible_cases": 0,
   "executed_confirmatory_experiments": false,
   "raw_evidence": [],
-  "blockers": ["missing benchmark checkout", "missing independent oracle receipts", "missing baseline repair database", "missing held-out adjudication"]
+  "blockers": [
+    "independent oracle approval and held-out oracle custody",
+    "authorized isolated benchmark execution boundary",
+    "per-case license eligibility review",
+    "genuine P0 baseline repair database and exact-byte pairing receipts",
+    "held-out independent adjudication",
+    "protocol-required sample-size/precision justification"
+  ],
+  "rq_status": {"RQ1":"BLOCKED","RQ2":"BLOCKED","RQ3":"BLOCKED","RQ4":"BLOCKED"}
 }
