@@ -1,0 +1,42 @@
+{
+  "schema_version": 1,
+  "kind": "vul4py_acquisition_status",
+  "upstream_repository": "https://github.com/tabudz/vul4py",
+  "upstream_commit": "f80f861012cb7b7cfeca7323be51d33e72eaf8f3",
+  "catalog_cases": 100,
+  "preparation": {
+    "successful": 98,
+    "failed": 2,
+    "summary_path": ".lab/vul4py/workspaces/prepare_summary.tsv",
+    "failed_cases": [
+      {
+        "case_id": "CVE-2024-47164",
+        "registered_fix_commit": "08b51590163b306fd874f543f6fcaf23ac7d2646",
+        "reason": "Registered SHA is not advertised by github.com/gradio-app/gradio; fixed checkout failed; revision was not changed."
+      },
+      {
+        "case_id": "CVE-2024-4941",
+        "registered_fix_commit": "ee1e2942e0a1ae84a08a05464e41c8108a03fa9c",
+        "reason": "Registered SHA is not advertised by github.com/gradio-app/gradio; fixed checkout failed; revision was not changed."
+      }
+    ]
+  },
+  "lab": {
+    "docker_server": "29.6.1",
+    "docker_context": "desktop-linux",
+    "host_os": "Windows",
+    "linux_execution_status": "blocked",
+    "blocker": "Upstream runner requires Unix fcntl and Linux micromamba bootstrap; WSL has no running general-purpose Linux distribution."
+  },
+  "scan": {
+    "status": "blocked_before_case_execution",
+    "command": "python scripts/vul4py.py --workspace-root workspaces scan --jobs 1",
+    "observed_error": "Unsupported platform for micromamba bootstrap: windows / amd64",
+    "cases_executed": 0
+  },
+  "research_status": "BLOCKED_LINUX_LAB",
+  "limitations": [
+    "No scan, strict admission, oracle calibration, P0, policy, or RQ result is claimed.",
+    "Third-party project license eligibility remains to be reviewed in the authorized Linux lab."
+  ]
+}
