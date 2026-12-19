@@ -26,7 +26,23 @@
     "docker_context": "desktop-linux",
     "host_os": "Windows",
     "linux_execution_status": "blocked",
-    "blocker": "Upstream runner requires Unix fcntl and Linux micromamba bootstrap; WSL has no running general-purpose Linux distribution."
+    "blocker": "Registered protocol requires a disposable host VM or independently approved protocol amendment; Docker Desktop is only exploratory infrastructure."
+  },
+  "engineering_validation": {
+    "migration_tooling": "completed",
+    "transfer_validation": "completed for 98 prepared cases; exact metadata refs, Git HEADs, permissions and symlink conditions checked",
+    "runner_image": {
+      "status": "built",
+      "image": "codetwin/vul4py-runner@sha256:992af5efd865103b70e272c44b96385fe77442680e20a712c304485f770ef31c",
+      "base_image": "docker.io/library/python@sha256:e71b1f7571b52420579dcbbc36b618151cb8658e6ad85a479ee247d1a784969f3",
+      "micromamba_version": "2.10.0",
+      "micromamba_sha256": "443d1d661dae658b6759b11202ab3f914678e4a0fff571d27c0d574182d1b520"
+    },
+    "benign_smoke_test": {
+      "status": "passed",
+      "controls": ["network=none", "read-only root", "uid=65534", "no Docker socket", "CPU/memory/PID limits"]
+    },
+    "research_execution": "not executed"
   },
   "scan": {
     "status": "blocked_before_case_execution",
@@ -34,9 +50,16 @@
     "observed_error": "Unsupported platform for micromamba bootstrap: windows / amd64",
     "cases_executed": 0
   },
-  "research_status": "BLOCKED_LINUX_LAB",
+  "research_status": "RESEARCH_INFRASTRUCTURE_READY_EXTERNAL_VALIDATION_BLOCKED",
+  "external_requirements": [
+    "Independent reviewer approval of the oracle source, exploit/functional semantics, image provenance and manifest digest.",
+    "Authorized isolated benchmark execution boundary: disposable Linux host VM, or written approval of the Docker Desktop amendment for exploratory-only use.",
+    "Per-case license eligibility and source-revision review for all pilot candidates.",
+    "Genuine CodeTwin v1.0.0 baseline database and exact-byte patch pairing receipts.",
+    "Held-out independent adjudication and protocol-required sample-size/precision justification."
+  ],
   "limitations": [
-    "No scan, strict admission, oracle calibration, P0, policy, or RQ result is claimed.",
+    "No upstream scan, strict admission, oracle calibration, P0, policy, statistical, or RQ result is claimed.",
     "Third-party project license eligibility remains to be reviewed in the authorized Linux lab."
   ]
 }
