@@ -40,10 +40,14 @@ resource limits, dropped capabilities, no-new-privileges, and no Docker socket.
   passed. The isolated `codetwin-core` regression test passed.
 - The complete `cargo test --workspace --locked` could not complete on this
   Windows host because of memory allocation failures, Windows OS error 1453,
-  and `STATUS_STACK_BUFFER_OVERRUN`. No Rust assertion failure is being
-  reported as a pass; a sufficiently provisioned Linux runner is required.
+  and `STATUS_STACK_BUFFER_OVERRUN` under parallel execution. A sequential
+  Windows run using `-j 1 -- --test-threads=1` subsequently completed with all
+  executed tests passing; prerequisite-gated tests remained ignored.
 - Frontend typecheck and production build passed. Go Security Engine tests
   passed.
+- The full sequential Windows workspace run completed successfully. Chromium
+  and P2.5 framework-lab tests remain prerequisite-gated because Chromium is
+  not installed and the prepared Laravel/Next.js lab is absent.
 - Container smoke test: passed.
 - JSON and diff validation: passed.
 - GitHub Actions: all 14 jobs failed before executing any step because no
