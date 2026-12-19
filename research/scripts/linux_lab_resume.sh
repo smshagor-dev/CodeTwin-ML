@@ -18,8 +18,23 @@ LAB_ROOT="$LAB_ROOT" VUL4PY="$VUL4PY" python3 "$RESEARCH/research/scripts/valida
 export VUL4PY_TOOLS_ROOT="${VUL4PY}/workspaces/.vul4py_tools"
 export VUL4PY_TEST_TIMEOUT="900"
 cd "$VUL4PY"
-if [[ -f workspaces/scan_report.tsv && "${RESUME_SCAN:-0}" != "1" ]]; then
-  echo "Existing scan_report.tsv preserved; set RESUME_SCAN=1 only for an explicitly reviewed rerun." >&2
+if [[ -f workspaces/scan_report.tsv ]]; then
+  if LAB_ROOT="$LAB_ROOT" VUL4PY="$VUL4PY" python3 - <<'PY'
+import csv, os
+from pathlib import Path
+root = Path(os.environ["VUL4PY"])
+summary = {r.split("\t", 1)[0] for r in (root / "workspaces/prepare_summary.tsv").read_text().splitlines()[1:]}
+with (root / "workspaces/scan_report.tsv").open(newline="", encoding="utf-8") as f:
+    rows = list(csv.DictReader(f, delimiter="\t"))
+ids = {r.get("vuln_id") or r.get("case_id") for r in rows}
+raise SystemExit(0 if len(rows) == 100 and ids == summary else 1)
+PY
+  then
+    echo "Complete scan_report.tsv preserved; skipping scan."
+  else
+    echo "Partial scan_report.tsv detected; resuming missing cases." >&2
+    python3 scripts/vul4py.py --workspace-root workspaces scan --jobs "${JOBS:-1}"
+  fi
 else
   python3 scripts/vul4py.py --workspace-root workspaces scan --jobs "${JOBS:-1}"
 fi

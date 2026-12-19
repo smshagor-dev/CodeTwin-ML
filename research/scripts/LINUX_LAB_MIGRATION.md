@@ -1,5 +1,8 @@
 # Linux lab migration and resume
 
+The immutable Vul4Py benchmark pin used by every command below is the full
+40-character SHA `f80f861012cb7b7cfeca7323be51d33e72eaf8f3`.
+
 The current Codex session has no authorized Ubuntu VM. Run the following from
 an operator-controlled Ubuntu VM and a Windows transfer shell. These commands
 transfer the already prepared workspace; they do not rerun `prepare.py`.
