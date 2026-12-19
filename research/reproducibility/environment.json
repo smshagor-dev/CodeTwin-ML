@@ -1,0 +1,9 @@
+{
+  "captured_at": "2026-12-19T00:00:00+03:00",
+  "os": "Windows",
+  "python": "3.14.3",
+  "docker": "29.6.1",
+  "git_commit": "88fd7b584d44c8c3a59b2f9fed88e9f571a7ff84",
+  "repository_state": "clean before research artifacts",
+  "limitations": ["No benchmark checkout, raw receipts, SQLite repair database, or independently audited oracle image was present in the workspace."]
+}

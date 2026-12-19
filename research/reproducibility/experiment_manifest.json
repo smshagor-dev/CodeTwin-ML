@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "study_id": "codetwin-ml-rq1-rq4-2026-12-19",
+  "protocol_status": "frozen_audit_only",
+  "policies": ["P0", "P1", "P2", "P3", "P3+", "P4"],
+  "repetitions": null,
+  "eligible_cases": 0,
+  "executed_confirmatory_experiments": false,
+  "raw_evidence": [],
+  "blockers": ["missing benchmark checkout", "missing independent oracle receipts", "missing baseline repair database", "missing held-out adjudication"]
+}
