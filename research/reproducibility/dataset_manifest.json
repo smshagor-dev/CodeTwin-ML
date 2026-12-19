@@ -1,0 +1,6 @@
+{
+  "status": "BLOCKED",
+  "eligible_cases": 0,
+  "datasets": [],
+  "reason": "No licensed, pinned benchmark source trees and independently audited exploit/functional oracle evidence were available locally."
+}
