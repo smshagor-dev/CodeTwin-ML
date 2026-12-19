@@ -48,6 +48,10 @@ resource limits, dropped capabilities, no-new-privileges, and no Docker socket.
 - The full sequential Windows workspace run completed successfully. Chromium
   and P2.5 framework-lab tests remain prerequisite-gated because Chromium is
   not installed and the prepared Laravel/Next.js lab is absent.
+- The opt-in Windows security-readiness benchmark completed with 7 cases × 3
+  repetitions and zero mismatches (3 positive controls, 6 negative controls,
+  12 inconclusive controls). This is a synthetic loopback readiness benchmark,
+  not Vul4Py evidence or a population accuracy estimate.
 - Container smoke test: passed.
 - JSON and diff validation: passed.
 - GitHub Actions: all 14 jobs failed before executing any step because no

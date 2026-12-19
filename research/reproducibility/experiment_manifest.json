@@ -24,7 +24,7 @@
     "frontend": {"typecheck": "passed", "production_build": "passed"},
     "go_security_engine": {"go_test": "passed"},
     "github_actions": {"jobs": 14, "executed_steps": 0, "result": "runner_allocation_failure", "evidence": "all inspected jobs have empty step lists and no failure logs"},
-    "optional_validation": {"p25_lab": "not_prepared", "chromium": "not_installed", "reason": "Windows host lacks Chromium; P2.5 preparation requires additional dependencies and current free disk is approximately 10.7 GiB"}
+    "optional_validation": {"security_readiness_benchmark": {"status": "passed", "platform": "windows", "cases": 7, "repetitions": 3, "mismatches": 0, "positive_controls": 3, "negative_controls": 6, "inconclusive_controls": 12, "latency_ms": {"min": 1000.6197, "p50": 1508.7475, "p95": 1761.6585, "max": 1771.932}, "limitations": "Synthetic loopback fixtures only; not a population accuracy estimate."}, "p25_lab": "not_prepared", "chromium": "not_installed", "reason": "Windows host lacks Chromium; P2.5 preparation requires additional dependencies and current free disk is approximately 10.7 GiB"}
   },
   "eligible_cases": 0,
   "executed_confirmatory_experiments": false,
