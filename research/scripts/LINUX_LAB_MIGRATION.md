@@ -20,9 +20,14 @@ and `VM_USER` with the authorized VM identity:
 
 ```powershell
 $lab = 'D:\CodeTwin-ML\.lab\vul4py'
-tar -czf D:\CodeTwin-ML\.lab\vul4py-prepared.tar.gz -C D:\CodeTwin-ML\.lab vul4py
+# Transfer only the pinned benchmark checkout, prepared workspaces, catalog,
+# and summary. Do not copy .git credentials, .env files, production data,
+# caches, Docker state, or an additional archive.
+tar --exclude='vul4py/workspaces/.vul4py_tools' `
+  --exclude='vul4py/runs' -czf D:\CodeTwin-ML\.lab\vul4py-prepared.tar.gz `
+  -C D:\CodeTwin-ML\.lab vul4py
 scp D:\CodeTwin-ML\.lab\vul4py-prepared.tar.gz VM_USER@VM_HOST:/srv/codetwin-lab/
-scp -r D:\CodeTwin-ML VM_USER@VM_HOST:/srv/codetwin-lab/
+scp -r D:\CodeTwin-ML\research VM_USER@VM_HOST:/srv/codetwin-lab/CodeTwin-ML/
 ```
 
 On Ubuntu, unpack without changing file contents, then verify the pinned
@@ -48,8 +53,11 @@ LAB_ROOT=/srv/codetwin-lab JOBS=1 research/scripts/linux_lab_resume.sh
 ```
 
 The script refuses a wrong upstream commit, missing Docker, malformed
-preparation summary, symlinks, non-regular files, or invalid source revision
-metadata. It retains `CVE-2024-47164` and `CVE-2024-4941` as the recorded
+preparation summary, non-regular files, or invalid source revision metadata.
+It verifies tracked symlinks and reports their case IDs; it never rewrites
+legitimate upstream symlinks. Such cases may be excluded by the strict oracle
+admission gate, with the exclusion recorded explicitly. It retains
+`CVE-2024-47164` and `CVE-2024-4941` as the recorded
 checkout failures and never substitutes their revisions.
 
 After admission, calibration still requires a reviewed digest-pinned oracle

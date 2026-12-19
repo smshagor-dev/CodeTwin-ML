@@ -13,38 +13,19 @@ command -v python3 >/dev/null
 command -v docker >/dev/null
 test "$(git -C "$VUL4PY" rev-parse HEAD)" = "$PIN"
 test "$(docker info --format '{{.ServerVersion}}')" != ""
-python3 - <<'PY'
-from pathlib import Path
-import json, os, stat, subprocess
-root = Path(os.environ.get("VUL4PY", "/srv/codetwin-lab/vul4py"))
-summary = root / "workspaces/prepare_summary.tsv"
-rows = summary.read_text(encoding="utf-8").splitlines()[1:]
-assert len(rows) == 100, len(rows)
-assert sum("\tOK\t" in r for r in rows) == 98
-assert sum("\tERROR\t" in r for r in rows) == 2
-for case in ("CVE-2024-47164", "CVE-2024-4941"):
-    row = next(r for r in rows if r.startswith(case + "\t"))
-    assert "ERROR" in row
-for meta in root.glob("workspaces/*/meta.json"):
-    data = json.loads(meta.read_text(encoding="utf-8"))
-    for key in ("vulnerable_revision", "fixed_revision"):
-        assert len(data[key]) == 40 and all(c in "0123456789abcdef" for c in data[key])
-    for tree in (meta.parent / "vulnerable", meta.parent / "fixed"):
-        assert tree.is_dir() and not tree.is_symlink()
-        for p in tree.rglob("*"):
-            assert not p.is_symlink(), p
-            if p.is_file():
-                assert stat.S_ISREG(p.stat().st_mode)
-print("transfer integrity checks passed")
-PY
+LAB_ROOT="$LAB_ROOT" VUL4PY="$VUL4PY" python3 "$RESEARCH/research/scripts/validate_vul4py_transfer.py" --vul4py "$VUL4PY"
 
 export VUL4PY_TOOLS_ROOT="${VUL4PY}/workspaces/.vul4py_tools"
 export VUL4PY_TEST_TIMEOUT="900"
 cd "$VUL4PY"
-python3 scripts/vul4py.py --workspace-root workspaces scan --jobs "${JOBS:-1}"
+if [[ -f workspaces/scan_report.tsv && "${RESUME_SCAN:-0}" != "1" ]]; then
+  echo "Existing scan_report.tsv preserved; set RESUME_SCAN=1 only for an explicitly reviewed rerun." >&2
+else
+  python3 scripts/vul4py.py --workspace-root workspaces scan --jobs "${JOBS:-1}"
+fi
 
 cd "$RESEARCH"
-python3 -m research.tools.admit_vul4py \
+LAB_ROOT="$LAB_ROOT" VUL4PY="$VUL4PY" python3 -m research.tools.admit_vul4py \
   --dataset-csv "$VUL4PY/dataset/vul4py.csv" \
   --scan-report "$VUL4PY/workspaces/scan_report.tsv" \
   --workspace-root "$VUL4PY/workspaces" \
