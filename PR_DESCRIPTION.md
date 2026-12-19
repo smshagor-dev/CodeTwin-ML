@@ -52,6 +52,13 @@ resource limits, dropped capabilities, no-new-privileges, and no Docker socket.
   repetitions and zero mismatches (3 positive controls, 6 negative controls,
   12 inconclusive controls). This is a synthetic loopback readiness benchmark,
   not Vul4Py evidence or a population accuracy estimate.
+- Newly executed Windows labs: autonomous Chromium 6/6 passed; P2.5 Laravel
+  5/5 passed; P2.5 Chromium frontend 1/1 passed; P2.6 ownership 3/3 passed
+  with precision/recall 1.0 and zero false positives/negatives; P2.6
+  concurrency 1/1 passed with verified four-request concurrency.
+- No compatible local LLM runtime or model installation was found. Live model
+  repair remains unexecuted; provider-contract and mock tests are not live
+  inference evidence.
 - Container smoke test: passed.
 - JSON and diff validation: passed.
 - GitHub Actions: all 14 jobs failed before executing any step because no
