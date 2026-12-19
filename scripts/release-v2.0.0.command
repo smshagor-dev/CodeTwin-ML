@@ -1,0 +1,17 @@
+#!/bin/bash
+set -euo pipefail
+
+cd "$(dirname "$0")/.."
+
+git status --short --branch
+npm run tauri -- build --bundles dmg,app
+
+VERSION="2.0.0"
+OUT="release/v${VERSION}/macos"
+mkdir -p "$OUT"
+find target/release/bundle -type f \( -name '*.dmg' -o -name '*.app.tar.gz' \) -print0 | while IFS= read -r -d '' artifact; do
+  cp -R "$artifact" "$OUT/"
+done
+(cd "$OUT" && shasum -a 256 * > SHA256SUMS.txt)
+
+echo "CodeTwin-ML v2.0.0 macOS release build completed."
