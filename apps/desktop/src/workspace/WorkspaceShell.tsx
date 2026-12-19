@@ -411,6 +411,11 @@ export function WorkspaceShell({ route }: { route: WorkspaceRoute }) {
           <NavLinks items={primaryNav} route={route}/>
           <p className="ws-nav-label ws-nav-mode">{targetMode === "local" ? "Local codebase" : "Web target"}</p>
           <NavLinks items={modeItems} route={route}/>
+          <div className="ws-nav-item">
+            <a href={routeHref("repair")} aria-label="Repair" title="Repair" className={window.location.hash.startsWith("#/repair") ? "active" : ""}>
+              <Icon name="code"/><span>Repair</span>
+            </a>
+          </div>
           <p className="ws-nav-label">Account</p>
           <NavLinks items={secondaryNav} route={route}/>
           <details className="ws-sidebar-more">
