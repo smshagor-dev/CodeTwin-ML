@@ -58,7 +58,10 @@ resource limits, dropped capabilities, no-new-privileges, and no Docker socket.
   concurrency 1/1 passed with verified four-request concurrency.
 - No compatible local LLM runtime or model installation was found. Live model
   repair remains unexecuted; provider-contract and mock tests are not live
-  inference evidence.
+  inference evidence. Ollama Portable 0.40.24 and `qwen2.5-coder:7b` are now
+  installed locally, and a real OpenAI-compatible loopback chat completion
+  generated a unified diff. This is an inference smoke test, not a completed
+  CodeTwin repair workflow.
 - Container smoke test: passed.
 - JSON and diff validation: passed.
 - GitHub Actions: all 14 jobs failed before executing any step because no
