@@ -193,16 +193,14 @@ pub fn p22_start(
     }
     if request.durable_http_handoff {
         if request.contract.is_some()
-            || !["anonymous","logged-out"].contains(&request.browser.identity_id.as_str())
+            || !["anonymous", "logged-out"].contains(&request.browser.identity_id.as_str())
         {
             return Err("durable browser handoff is only for anonymous exploration without an identity contract".into());
         }
-        crate::web_discovery_commands::strict_scope(
-            &web_security_testing::ScanConfig {
-                scope: request.browser.scope.clone(),
-                checks: Default::default(),
-            }
-        )?;
+        crate::web_discovery_commands::strict_scope(&web_security_testing::ScanConfig {
+            scope: request.browser.scope.clone(),
+            checks: Default::default(),
+        })?;
     }
     let runtime = runtime(&app)?;
     let auth = if let Some(a) = &request.contract {

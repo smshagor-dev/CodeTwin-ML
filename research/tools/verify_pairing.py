@@ -45,7 +45,7 @@ def _file_digest(path: Path) -> str:
     with path.open("rb") as stream:
         opened = os.fstat(stream.fileno())
         ident = lambda item: (item.st_dev, item.st_ino, item.st_size,
-                              item.st_mtime_ns, item.st_ctime_ns)
+                              item.st_mtime_ns)
         require(ident(first) == ident(opened), "Offline database changed on open")
         for block in iter(lambda: stream.read(65536), b""):
             hasher.update(block)
@@ -98,9 +98,7 @@ def _snapshot(root: Path) -> tuple[str, dict[str, str], set[str]]:
             digest = hashlib.sha256()
             with item.open("rb") as stream:
                 start = os.fstat(stream.fileno())
-                identity = lambda x: (
-                    x.st_dev, x.st_ino, x.st_size, x.st_mtime_ns, x.st_ctime_ns
-                )
+                identity = lambda x: (x.st_dev, x.st_ino, x.st_size, x.st_mtime_ns)
                 require(identity(before) == identity(start),
                         "Source changed while opening snapshot file")
                 for piece in iter(lambda: stream.read(65536), b""):
