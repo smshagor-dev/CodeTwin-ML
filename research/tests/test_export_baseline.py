@@ -6,6 +6,7 @@ All fixtures are synthetic; no production database is opened or represented.
 from __future__ import annotations
 
 import json
+from contextlib import closing
 from pathlib import Path
 import sqlite3
 import tempfile
@@ -23,7 +24,7 @@ class BaselineExporterTests(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.root = Path(directory.name)
         self.db = self.root / "snapshot.sqlite"
-        with sqlite3.connect(self.db) as conn:
+        with closing(sqlite3.connect(self.db)) as conn:
             conn.executescript("""
                 CREATE TABLE repair_plans(
                     id TEXT, project_id TEXT, finding_id TEXT, status TEXT);
@@ -48,10 +49,12 @@ class BaselineExporterTests(unittest.TestCase):
                           "resolved", 1, 0, 0, "2026-11-22 19:00:00"))
             conn.execute("INSERT INTO repair_verification_items VALUES (?,?,?,?,?)",
                          ("run1", "change1", "matched", "b" * 64, "b" * 64))
+            conn.commit()
 
     def mutate(self, query: str, args: tuple = ()) -> None:
-        with sqlite3.connect(self.db) as conn:
+        with closing(sqlite3.connect(self.db)) as conn:
             conn.execute(query, args)
+            conn.commit()
 
     def export(self) -> dict:
         return export_receipt(self.db, "repair-secret-id", KEY, COMMIT)

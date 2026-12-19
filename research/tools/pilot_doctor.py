@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -42,6 +43,13 @@ def _probe(argv: list[str], timeout: int = MAX_CHECK_SECONDS) -> bool:
     return result.returncode == 0
 
 
+def _locate(command: str) -> str | None:
+    """Resolve tools, with an explicit test-only switch for deterministic fixtures."""
+    if command == "docker" and os.environ.get("CODETWIN_DISABLE_DOCKER") == "1":
+        return None
+    return shutil.which(command)
+
+
 def _probe_output(argv: list[str], timeout: int = MAX_CHECK_SECONDS) -> str | None:
     """Capture only bounded read-only Git identity/status text, no shell or network."""
     try:
@@ -69,7 +77,7 @@ def examine(benchmark_checkout: Path, workspace: Path, image: str,
             min_free_gib: int = 8,
             command: Callable[[list[str]], bool] = _probe,
             read_git: Callable[[list[str]], str | None] = _probe_output,
-            locate: Callable[[str], str | None] = shutil.which) -> dict[str, Any]:
+                         locate: Callable[[str], str | None] = _locate) -> dict[str, Any]:
     """Check local tooling and immutable input presence. No exploit is executed."""
     require(type(expected_commit) is str and SHA40.fullmatch(expected_commit) is not None,
             "Expected benchmark commit must be exactly 40 lowercase hex characters")

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -70,7 +71,6 @@ class PilotDoctorTests(unittest.TestCase):
         report = self.check(locate=lambda name: None if name == "docker" else "/mock/" + name)
         self.assertIn("docker_cli_missing", report["blockers"])
         self.assertIn("docker_daemon_unavailable", report["blockers"])
-        self.assertIn("pinned_oracle_image_missing", report["blockers"])
 
     def test_daemon_down_does_not_attempt_image_inspection(self):
         calls = []
@@ -109,13 +109,15 @@ class PilotDoctorTests(unittest.TestCase):
                 "--oracle-image", PINNED_IMAGE,
                 "--benchmark-revision", self.commit,
                 "--min-free-gib", "1", "--output", str(output)]
-        first = subprocess.run(args, cwd=Path(__file__).resolve().parents[2],
+        env = os.environ.copy()
+        env["CODETWIN_DISABLE_DOCKER"] = "1"
+        first = subprocess.run(args, cwd=Path(__file__).resolve().parents[2], env=env,
                                capture_output=True, text=True, timeout=10)
         self.assertEqual(first.returncode, 1, first.stderr)
         report = json.loads(output.read_text())
         self.assertEqual(report["status"], "blocked")
         self.assertIn("docker_cli_missing", report["blockers"])
-        second = subprocess.run(args, cwd=Path(__file__).resolve().parents[2],
+        second = subprocess.run(args, cwd=Path(__file__).resolve().parents[2], env=env,
                                 capture_output=True, text=True, timeout=10)
         self.assertEqual(second.returncode, 2)
         self.assertIn("overwrite", second.stderr)

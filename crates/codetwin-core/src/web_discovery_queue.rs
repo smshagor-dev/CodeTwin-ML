@@ -1322,6 +1322,7 @@ mod tests {
         let expected = passive_report_url(query_url).unwrap();
         assert_eq!(expected, "http://127.0.0.1:8057/report");
         let mut good = passive_payload(&page.url, true);
+        good.endpoint.depth = page.depth;
         good.findings[0].finding.target = expected.clone();
         good.findings[0].finding.endpoint_url = expected.clone();
         good.findings[0].evidence[0].request_metadata_json =
