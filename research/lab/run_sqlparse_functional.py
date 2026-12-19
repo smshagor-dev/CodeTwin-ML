@@ -23,6 +23,8 @@ def command(image, workspace, script, name):
     for path in (workspace, script):
         if any(c in str(path) for c in ',\n\r\x00'):
             raise ValueError('Unsafe Docker mount path')
+    workspace = str(workspace).replace('\\', '/')
+    script = str(script).replace('\\', '/')
     return ['docker', 'run', '--rm', '--pull=never', '--name', name,
             '--network=none', '--read-only', '--cap-drop=ALL',
             '--security-opt=no-new-privileges', '--pids-limit=64',

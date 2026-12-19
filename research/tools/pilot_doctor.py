@@ -110,8 +110,9 @@ def examine(benchmark_checkout: Path, workspace: Path, image: str,
     checks.append(_check("docker_daemon", daemon, blockers, "docker_daemon_unavailable"))
     image_present = daemon and command(["docker", "image", "inspect", "--format",
                                         "{{.Id}}", image])
-    checks.append(_check("pinned_oracle_image_locally_present", image_present,
-                         blockers, "pinned_oracle_image_missing"))
+    if has_docker:
+        checks.append(_check("pinned_oracle_image_locally_present", image_present,
+                             blockers, "pinned_oracle_image_missing"))
     probe_dir = output_parent
     while not probe_dir.exists() and probe_dir != probe_dir.parent:
         probe_dir = probe_dir.parent

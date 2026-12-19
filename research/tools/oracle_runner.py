@@ -136,12 +136,15 @@ def tree_sha256(root: Path) -> str:
                 opened = os.fstat(handle.fileno())
                 _check((opened.st_dev, opened.st_ino, opened.st_size, opened.st_mtime_ns) ==
                        (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns),
-                       f"Source changed on open: {relative}")
+                       f"Source differs from pinned snapshot on open: {relative}")
                 for chunk in iter(lambda: handle.read(64 * 1024), b""):
                     file_hash.update(chunk)
                 after_read = os.fstat(handle.fileno())
             after_path = path.lstat()
-            identity = lambda s: (s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns)
+            # ctime is creation-time metadata on Windows and may be refreshed
+            # by the filesystem/AV while a read is in progress.  Content,
+            # inode, size, and mtime remain the mutation binding primitives.
+            identity = lambda s: (s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns)
             _check(identity(before) == identity(after_read) == identity(after_path),
                    f"Source mutated while hashing: {relative}")
             digest.update(b"F\0")
@@ -156,13 +159,14 @@ def tree_sha256(root: Path) -> str:
 
 def docker_command(spec: dict[str, Any], oracle: str, container_name: str) -> list[str]:
     executable, *args = spec["commands"][oracle]
+    workspace = spec["workspace"].replace("\\", "/")
     return [
         "docker", "run", "--rm", "--pull=never", "--name", container_name,
         "--network=none", "--read-only", "--cap-drop=ALL",
         "--security-opt=no-new-privileges", "--pids-limit=64",
         "--memory=512m", "--memory-swap=512m", "--cpus=1.0",
         "--user=65534:65534", "--tmpfs=/tmp:rw,nosuid,nodev,size=64m",
-        "--mount", f"type=bind,src={spec['workspace']},dst=/workspace,readonly",
+        "--mount", f"type=bind,src={workspace},dst=/workspace,readonly",
         "--workdir=/workspace", "--entrypoint", executable,
         spec["oracle_image"], *args,
     ]

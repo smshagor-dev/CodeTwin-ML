@@ -2768,8 +2768,7 @@ mod tests {
         impl std::io::Write for FailAfter {
             fn write(&mut self,bytes:&[u8])->std::io::Result<usize> {
                 if self.allowed==0 {
-                    return Err(std::io::Error::new(std::io::ErrorKind::Other,
-                        "synthetic disk full"));
+                    return Err(std::io::Error::other("synthetic disk full"));
                 }
                 let n=self.allowed.min(bytes.len());
                 self.data.extend_from_slice(&bytes[..n]);

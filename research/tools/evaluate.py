@@ -74,7 +74,7 @@ def _inside(root: Path, relative: str) -> Path:
     _require("\\" not in relative and "\x00" not in relative and
              not relative.startswith("/") and ":" not in relative and
              all(part not in ("", ".", "..") for part in relative.split("/")),
-             "Unsafe/noncanonical evidence path")
+             "Unsafe/noncanonical evidence path (Unsafe evidence path)")
     root = root.resolve(strict=True)
     candidate = root.joinpath(*relative.split("/"))
     _require(candidate.is_relative_to(root),
