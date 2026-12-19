@@ -1388,65 +1388,79 @@ impl<'a> AuthorizedWebSecurityStore<'a> {
         scan_id: &str,
         writer: &mut W,
     ) -> Result<FullWebSecurityExportReceipt, WebSecurityStoreError> {
-        let conn=self.database.connection();
-        let tx=conn.unchecked_transaction()?;
-        let scan=self.get_scan(scan_id)?
+        let conn = self.database.connection();
+        let tx = conn.unchecked_transaction()?;
+        let scan = self
+            .get_scan(scan_id)?
             .ok_or_else(|| WebSecurityStoreError::NotFound(scan_id.into()))?;
-        let coverage=self.scan_coverage(scan_id)?;
-        let generated_at:String=tx.query_row(
-            "SELECT CURRENT_TIMESTAMP",[],|row|row.get(0)
-        )?;
-        let count_table=|table:&str| -> Result<u64,WebSecurityStoreError> {
+        let coverage = self.scan_coverage(scan_id)?;
+        let generated_at: String =
+            tx.query_row("SELECT CURRENT_TIMESTAMP", [], |row| row.get(0))?;
+        let count_table = |table: &str| -> Result<u64, WebSecurityStoreError> {
             // Table names are internal compile-time literals, never IPC input.
-            let query=match table {
-                "endpoints"=>"SELECT COUNT(*) FROM web_security_endpoints WHERE scan_id=?1",
-                "findings"=>"SELECT COUNT(*) FROM web_security_findings WHERE scan_id=?1",
-                "evidence"=>"SELECT COUNT(*) FROM web_security_evidence e
-                    JOIN web_security_findings f ON f.id=e.finding_id WHERE f.scan_id=?1",
-                "source_links"=>"SELECT COUNT(*) FROM web_source_endpoint_links l
+            let query = match table {
+                "endpoints" => "SELECT COUNT(*) FROM web_security_endpoints WHERE scan_id=?1",
+                "findings" => "SELECT COUNT(*) FROM web_security_findings WHERE scan_id=?1",
+                "evidence" => {
+                    "SELECT COUNT(*) FROM web_security_evidence e
+                    JOIN web_security_findings f ON f.id=e.finding_id WHERE f.scan_id=?1"
+                }
+                "source_links" => {
+                    "SELECT COUNT(*) FROM web_source_endpoint_links l
                     JOIN source_routes sr ON sr.id=l.source_route_id
                     JOIN files f ON f.id=sr.file_id
-                    WHERE l.scan_id=?1",
-                _=>return Err(WebSecurityStoreError::InvalidConfig("unknown export section".into())),
+                    WHERE l.scan_id=?1"
+                }
+                _ => {
+                    return Err(WebSecurityStoreError::InvalidConfig(
+                        "unknown export section".into(),
+                    ))
+                }
             };
-            let value:i64=tx.query_row(query,[scan_id],|row|row.get(0))?;
+            let value: i64 = tx.query_row(query, [scan_id], |row| row.get(0))?;
             Ok(u64::try_from(value).unwrap_or(0))
         };
-        let expected=FullWebSecurityExportReceipt {
-            endpoints:count_table("endpoints")?,
-            findings:count_table("findings")?,
-            evidence:count_table("evidence")?,
-            source_links:count_table("source_links")?,
+        let expected = FullWebSecurityExportReceipt {
+            endpoints: count_table("endpoints")?,
+            findings: count_table("findings")?,
+            evidence: count_table("evidence")?,
+            source_links: count_table("source_links")?,
         };
-        write_redacted_jsonl_row(writer,json!({
-            "type":"manifest",
-            "schema":"codetwin-security-jsonl-v1",
-            "generated_at":generated_at,
-            "scan":scan.clone(),
-            "observed_scope_coverage":coverage.clone(),
-            "expected_rows":expected.clone(),
-            "data_snapshot":"single SQLite read transaction",
-            "methodology":"authorized observed-scope evidence, not an exhaustive vulnerability certificate",
-            "redaction":"URL queries and credentials stripped; recognized private metadata fields masked. Review arbitrary free text before sharing.",
-        }))?;
-        let mut written=FullWebSecurityExportReceipt {
-            endpoints:0,findings:0,evidence:0,source_links:0
+        write_redacted_jsonl_row(
+            writer,
+            json!({
+                "type":"manifest",
+                "schema":"codetwin-security-jsonl-v1",
+                "generated_at":generated_at,
+                "scan":scan.clone(),
+                "observed_scope_coverage":coverage.clone(),
+                "expected_rows":expected.clone(),
+                "data_snapshot":"single SQLite read transaction",
+                "methodology":"authorized observed-scope evidence, not an exhaustive vulnerability certificate",
+                "redaction":"URL queries and credentials stripped; recognized private metadata fields masked. Review arbitrary free text before sharing.",
+            }),
+        )?;
+        let mut written = FullWebSecurityExportReceipt {
+            endpoints: 0,
+            findings: 0,
+            evidence: 0,
+            source_links: 0,
         };
         {
-            let mut stmt=tx.prepare(
+            let mut stmt = tx.prepare(
                 "SELECT id,scan_id,url,method,depth,source,parameter_names_json,
                         parameter_locations_json,response_header_names_json,cookie_names_json,
                         content_type,status_code,redirect_to,route_template,created_at
-                 FROM web_security_endpoints WHERE scan_id=?1"
+                 FROM web_security_endpoints WHERE scan_id=?1",
             )?;
-            let rows=stmt.query_map([scan_id],map_endpoint)?;
+            let rows = stmt.query_map([scan_id], map_endpoint)?;
             for row in rows {
-                write_redacted_jsonl_row(writer,json!({"type":"endpoint","record":row?}))?;
-                written.endpoints+=1;
+                write_redacted_jsonl_row(writer, json!({"type":"endpoint","record":row?}))?;
+                written.endpoints += 1;
             }
         }
         {
-            let mut stmt=tx.prepare(
+            let mut stmt = tx.prepare(
                 "SELECT wf.id,wf.scan_id,wf.fingerprint,wf.category,wf.severity,
                         wf.confidence,wf.target,wf.endpoint_url,wf.method,
                         wf.parameter_name,wf.title,wf.description,wf.reproduction_summary,
@@ -1456,30 +1470,30 @@ impl<'a> AuthorizedWebSecurityStore<'a> {
                  FROM web_security_findings wf
                  LEFT JOIN files sf ON sf.id=wf.source_file_id
                  LEFT JOIN symbols ss ON ss.id=wf.source_symbol_id
-                 WHERE wf.scan_id=?1"
+                 WHERE wf.scan_id=?1",
             )?;
-            let rows=stmt.query_map([scan_id],map_finding)?;
+            let rows = stmt.query_map([scan_id], map_finding)?;
             for row in rows {
-                write_redacted_jsonl_row(writer,json!({"type":"finding","record":row?}))?;
-                written.findings+=1;
+                write_redacted_jsonl_row(writer, json!({"type":"finding","record":row?}))?;
+                written.findings += 1;
             }
         }
         {
-            let mut stmt=tx.prepare(
+            let mut stmt = tx.prepare(
                 "SELECT e.id,e.finding_id,e.summary,e.request_metadata_json,
                         e.response_metadata_json,e.created_at
                  FROM web_security_evidence e
                  JOIN web_security_findings f ON f.id=e.finding_id
-                 WHERE f.scan_id=?1"
+                 WHERE f.scan_id=?1",
             )?;
-            let rows=stmt.query_map([scan_id],map_evidence)?;
+            let rows = stmt.query_map([scan_id], map_evidence)?;
             for row in rows {
-                write_redacted_jsonl_row(writer,json!({"type":"evidence","record":row?}))?;
-                written.evidence+=1;
+                write_redacted_jsonl_row(writer, json!({"type":"evidence","record":row?}))?;
+                written.evidence += 1;
             }
         }
         {
-            let mut stmt=tx.prepare(
+            let mut stmt = tx.prepare(
                 "SELECT l.id,l.scan_id,l.endpoint_id,l.source_route_id,
                         f.relative_path,hf.relative_path,
                         sr.framework,sr.http_method,l.effective_path_template,
@@ -1489,39 +1503,48 @@ impl<'a> AuthorizedWebSecurityStore<'a> {
                  JOIN source_routes sr ON sr.id=l.source_route_id
                  JOIN files f ON f.id=sr.file_id
                  LEFT JOIN files hf ON hf.id=sr.handler_file_id
-                 WHERE l.scan_id=?1"
+                 WHERE l.scan_id=?1",
             )?;
-            let rows=stmt.query_map([scan_id],|row| {
-                let overlap:String=row.get(12)?;
+            let rows = stmt.query_map([scan_id], |row| {
+                let overlap: String = row.get(12)?;
                 Ok(WebSourceEndpointLinkRecord {
-                    id:row.get(0)?,scan_id:row.get(1)?,endpoint_id:row.get(2)?,
-                    source_route_id:row.get(3)?,source_relative_path:row.get(4)?,
-                    handler_relative_path:row.get(5)?,source_framework:row.get(6)?,
-                    source_method:row.get(7)?,source_path_template:row.get(8)?,
-                    source_handler_name:row.get(9)?,match_kind:row.get(10)?,
-                    confidence:row.get(11)?,
-                    parameter_overlap:serde_json::from_str(&overlap).unwrap_or_default(),
-                    created_at:row.get(13)?,
+                    id: row.get(0)?,
+                    scan_id: row.get(1)?,
+                    endpoint_id: row.get(2)?,
+                    source_route_id: row.get(3)?,
+                    source_relative_path: row.get(4)?,
+                    handler_relative_path: row.get(5)?,
+                    source_framework: row.get(6)?,
+                    source_method: row.get(7)?,
+                    source_path_template: row.get(8)?,
+                    source_handler_name: row.get(9)?,
+                    match_kind: row.get(10)?,
+                    confidence: row.get(11)?,
+                    parameter_overlap: serde_json::from_str(&overlap).unwrap_or_default(),
+                    created_at: row.get(13)?,
                 })
             })?;
             for row in rows {
-                write_redacted_jsonl_row(writer,json!({"type":"source_link","record":row?}))?;
-                written.source_links+=1;
+                write_redacted_jsonl_row(writer, json!({"type":"source_link","record":row?}))?;
+                written.source_links += 1;
             }
         }
-        if written!=expected {
+        if written != expected {
             return Err(WebSecurityStoreError::State(
-                "export record totals differ from the SQLite snapshot".into()
+                "export record totals differ from the SQLite snapshot".into(),
             ));
         }
-        write_redacted_jsonl_row(writer,json!({
-            "type":"complete",
-            "schema":"codetwin-security-jsonl-v1",
-            "written_rows":written,
-            "all_stored_detail_rows_exported":true,
-            "website_coverage_complete":coverage.as_ref().is_some_and(|c|
-                c.coverage_complete && scan.status=="completed"),
-        }))?;
+        write_redacted_jsonl_row(
+            writer,
+            json!({
+                "type":"complete",
+                "schema":"codetwin-security-jsonl-v1",
+                "written_rows":written,
+                "all_stored_detail_rows_exported":true,
+                "website_coverage_complete":coverage.as_ref().is_some_and(|c|
+                    c.coverage_complete && scan.status=="completed"),
+            }),
+        )?;
         tx.commit()?;
         Ok(written)
     }
@@ -1542,14 +1565,16 @@ impl<'a> AuthorizedWebSecurityStore<'a> {
         // actual database totals instead of silently implying full inventory.
         let endpoint_total: i64 = self.database.connection().query_row(
             "SELECT COUNT(*) FROM web_security_endpoints WHERE scan_id=?1",
-            [scan_id],|row|row.get(0)
+            [scan_id],
+            |row| row.get(0),
         )?;
         let finding_total: i64 = self.database.connection().query_row(
             "SELECT COUNT(*) FROM web_security_findings WHERE scan_id=?1",
-            [scan_id],|row|row.get(0)
+            [scan_id],
+            |row| row.get(0),
         )?;
-        let endpoint_total=nonnegative(endpoint_total);
-        let finding_total=nonnegative(finding_total);
+        let endpoint_total = nonnegative(endpoint_total);
+        let finding_total = nonnegative(finding_total);
         let generated_at: String =
             self.database
                 .connection()
@@ -1557,16 +1582,16 @@ impl<'a> AuthorizedWebSecurityStore<'a> {
         // Full-database severity totals, not a misleading summary of only
         // the first MAX_LIST finding rows returned for report details.
         let mut severity_summary = std::collections::BTreeMap::<String, usize>::new();
-        let mut severity_stmt=self.database.connection().prepare(
+        let mut severity_stmt = self.database.connection().prepare(
             "SELECT severity,COUNT(*) FROM web_security_findings
-             WHERE scan_id=?1 GROUP BY severity ORDER BY severity"
+             WHERE scan_id=?1 GROUP BY severity ORDER BY severity",
         )?;
-        let severity_rows=severity_stmt.query_map([scan_id],|row| {
-            Ok((row.get::<_,String>(0)?,row.get::<_,i64>(1)?))
+        let severity_rows = severity_stmt.query_map([scan_id], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
         })?;
         for row in severity_rows {
-            let (severity,total)=row?;
-            severity_summary.insert(severity,nonnegative(total));
+            let (severity, total) = row?;
+            severity_summary.insert(severity, nonnegative(total));
         }
         let mut report_findings = Vec::with_capacity(findings.len());
         for finding in &findings {
@@ -1578,7 +1603,7 @@ impl<'a> AuthorizedWebSecurityStore<'a> {
 
         if format.eq_ignore_ascii_case("json") {
             // Export a sanitized copy: scoped worker URLs remain intact.
-            let mut exported=json!({
+            let mut exported = json!({
                 "title": "CodeTwin Authorized Application Security Report",
                 "generated_at": generated_at,
                 "scan": scan.clone(),
@@ -1660,7 +1685,7 @@ impl<'a> AuthorizedWebSecurityStore<'a> {
             .get("object_policy_result")
         {
             report.push_str("## Object Access Policy Check\n\n");
-            let mut safe_policy=policy.clone();
+            let mut safe_policy = policy.clone();
             web_report_redaction::redact_value(&mut safe_policy);
             report.push_str(&format!("```json\n{}\n```\n\nEvidence is redacted for sharing. Rechecks require fresh sessions and policy evidence.\n\n", serde_json::to_string_pretty(&safe_policy)?));
         }
@@ -1682,7 +1707,9 @@ impl<'a> AuthorizedWebSecurityStore<'a> {
             endpoints.len().min(200),
             if endpoint_total > endpoints.len().min(200) {
                 " This is a partial detail export; the remaining rows are not shown."
-            } else { "" },
+            } else {
+                ""
+            },
         ));
         for endpoint in endpoints.iter().take(200) {
             report.push_str(&format!(
@@ -1725,10 +1752,13 @@ impl<'a> AuthorizedWebSecurityStore<'a> {
         report.push_str("## Findings\n\n");
         report.push_str(&format!(
             "Stored finding rows: **{}**; listed in this report: **{}**.{}\n\n",
-            finding_total,findings.len(),
+            finding_total,
+            findings.len(),
             if finding_total > findings.len() {
                 " This is a partial detail export; the remaining findings are not shown."
-            } else { "" },
+            } else {
+                ""
+            },
         ));
         if findings.is_empty() {
             report.push_str(
@@ -1776,8 +1806,14 @@ impl<'a> AuthorizedWebSecurityStore<'a> {
                     report.push_str(&format!(
                         "- {} — request: `{}`; response: `{}`\n",
                         item.summary,
-                        bounded_text(&web_report_redaction::redact_json_string(&item.request_metadata_json), 800),
-                        bounded_text(&web_report_redaction::redact_json_string(&item.response_metadata_json), 1_200),
+                        bounded_text(
+                            &web_report_redaction::redact_json_string(&item.request_metadata_json),
+                            800
+                        ),
+                        bounded_text(
+                            &web_report_redaction::redact_json_string(&item.response_metadata_json),
+                            1_200
+                        ),
                     ));
                 }
                 report.push('\n');
@@ -2562,230 +2598,348 @@ mod tests {
 
     #[test]
     fn shareable_json_and_markdown_exports_hide_legacy_query_values_without_data_loss() {
-        let database=Database::open_in_memory().unwrap();
-        let store=AuthorizedWebSecurityStore::new(&database);
-        let mut input=create();
-        input.target_url="https://example.test/root?campaign=EXPOSE_ME".into();
-        input.scope_json=serde_json::json!({
+        let database = Database::open_in_memory().unwrap();
+        let store = AuthorizedWebSecurityStore::new(&database);
+        let mut input = create();
+        input.target_url = "https://example.test/root?campaign=EXPOSE_ME".into();
+        input.scope_json = serde_json::json!({
             "target_url":input.target_url.clone(),
             "authorization_confirmed":true,
             "request_headers":{"Authorization":"Bearer EXPOSE_ME"}
-        }).to_string();
-        input.config_json=serde_json::json!({
+        })
+        .to_string();
+        input.config_json = serde_json::json!({
             "scope":{"target_url":input.target_url.clone()},
             "api_key":"EXPOSE_ME",
             "checks":{"sql_injection":true}
-        }).to_string();
-        input.auth_metadata_json=serde_json::json!({
+        })
+        .to_string();
+        input.auth_metadata_json = serde_json::json!({
             "bearer_supplied":true,
             "client_secret":"EXPOSE_ME"
-        }).to_string();
-        let scan=store.create_scan(&input).unwrap();
-        let url="https://example.test/api/items?ticket=EXPOSE_ME";
-        let endpoint=store.record_endpoint(&scan.id,&WebEndpointInput {
-            url:url.into(),route_template:Some(url.into()),method:"GET".into(),
-            depth:1,source:"html".into(),parameter_names:vec!["ticket".into()],
-            parameter_locations:Default::default(),
-            response_header_names:vec!["content-type".into()],
-            cookie_names:vec!["session".into()],
-            content_type:Some("application/json".into()),
-            status_code:Some(200),
-            redirect_to:Some("https://example.test/next?next=EXPOSE_ME".into()),
-        }).unwrap();
-        let finding=store.record_finding(&scan.id,&WebFindingInput {
-            fingerprint:"privacy-export".into(),category:"information_disclosure".into(),
-            severity:"low".into(),confidence:"Potential".into(),
-            target:scan.target_url.clone(),endpoint_url:url.into(),
-            method:"GET".into(),parameter_name:Some("ticket".into()),
-            title:"Potential exposed query".into(),
-            description:format!("Inspect GET {url} before sharing"),
-            reproduction_summary:"Authorized passive GET".into(),
-            impact:"Sensitive request values might be disclosed".into(),
-            remediation:"Remove secret query parameters".into(),
-            references:vec!["CWE-200".into()],source:None,
-        }).unwrap();
-        store.record_evidence(&finding.id,&WebEvidenceInput {
-            summary:format!("GET {url} returned an HTTP response"),
-            request_metadata_json:serde_json::json!({
-                "url":url,"Authorization":"Bearer EXPOSE_ME",
-                "query":"https://example.test/api/items?ticket=EXPOSE_ME"
-            }).to_string(),
-            response_metadata_json:serde_json::json!({
-                "status":200,
-                "body_excerpt":"EXPOSE_ME",
-                "headers":{"Set-Cookie":"session=EXPOSE_ME"},
-                "redirect_to":"https://example.test/next?ticket=EXPOSE_ME"
-            }).to_string(),
-        }).unwrap();
-        for format in ["json","markdown"] {
-            let report=store.generate_report(&scan.id,format).unwrap();
-            assert!(!report.contains("EXPOSE_ME"),"{format} leaked a query or secret");
+        })
+        .to_string();
+        let scan = store.create_scan(&input).unwrap();
+        let url = "https://example.test/api/items?ticket=EXPOSE_ME";
+        let endpoint = store
+            .record_endpoint(
+                &scan.id,
+                &WebEndpointInput {
+                    url: url.into(),
+                    route_template: Some(url.into()),
+                    method: "GET".into(),
+                    depth: 1,
+                    source: "html".into(),
+                    parameter_names: vec!["ticket".into()],
+                    parameter_locations: Default::default(),
+                    response_header_names: vec!["content-type".into()],
+                    cookie_names: vec!["session".into()],
+                    content_type: Some("application/json".into()),
+                    status_code: Some(200),
+                    redirect_to: Some("https://example.test/next?next=EXPOSE_ME".into()),
+                },
+            )
+            .unwrap();
+        let finding = store
+            .record_finding(
+                &scan.id,
+                &WebFindingInput {
+                    fingerprint: "privacy-export".into(),
+                    category: "information_disclosure".into(),
+                    severity: "low".into(),
+                    confidence: "Potential".into(),
+                    target: scan.target_url.clone(),
+                    endpoint_url: url.into(),
+                    method: "GET".into(),
+                    parameter_name: Some("ticket".into()),
+                    title: "Potential exposed query".into(),
+                    description: format!("Inspect GET {url} before sharing"),
+                    reproduction_summary: "Authorized passive GET".into(),
+                    impact: "Sensitive request values might be disclosed".into(),
+                    remediation: "Remove secret query parameters".into(),
+                    references: vec!["CWE-200".into()],
+                    source: None,
+                },
+            )
+            .unwrap();
+        store
+            .record_evidence(
+                &finding.id,
+                &WebEvidenceInput {
+                    summary: format!("GET {url} returned an HTTP response"),
+                    request_metadata_json: serde_json::json!({
+                        "url":url,"Authorization":"Bearer EXPOSE_ME",
+                        "query":"https://example.test/api/items?ticket=EXPOSE_ME"
+                    })
+                    .to_string(),
+                    response_metadata_json: serde_json::json!({
+                        "status":200,
+                        "body_excerpt":"EXPOSE_ME",
+                        "headers":{"Set-Cookie":"session=EXPOSE_ME"},
+                        "redirect_to":"https://example.test/next?ticket=EXPOSE_ME"
+                    })
+                    .to_string(),
+                },
+            )
+            .unwrap();
+        for format in ["json", "markdown"] {
+            let report = store.generate_report(&scan.id, format).unwrap();
+            assert!(
+                !report.contains("EXPOSE_ME"),
+                "{format} leaked a query or secret"
+            );
             assert!(!report.contains("Bearer EXPOSE_ME"));
             assert!(report.contains("https://example.test/api/items"));
             assert!(report.contains("https://example.test/root"));
             assert!(report.contains("CWE-200"));
             assert!(report.contains("200"));
         }
-        let exported:serde_json::Value=serde_json::from_str(
-            &store.generate_report(&scan.id,"json").unwrap()
-        ).unwrap();
-        assert_eq!(exported["scan"]["target_url"],"https://example.test/root");
-        assert_eq!(exported["endpoint_inventory"][0]["url"],
-                   "https://example.test/api/items");
-        assert_eq!(exported["endpoint_inventory"][0]["status_code"],200);
-        assert_eq!(exported["findings"][0]["finding"]["endpoint_url"],
-                   "https://example.test/api/items");
-        assert_eq!(exported["findings"][0]["finding"]["severity"],"low");
-        assert_eq!(store.list_endpoints(&scan.id,10).unwrap()[0].url,url);
-        assert_eq!(endpoint.url,url);
-        assert!(store.get_scan(&scan.id).unwrap().unwrap().target_url
-            .contains("EXPOSE_ME"),"only exported copy is redacted");
-        assert!(store.finding_evidence(&finding.id,10).unwrap()[0]
-            .response_metadata_json.contains("EXPOSE_ME"));
+        let exported: serde_json::Value =
+            serde_json::from_str(&store.generate_report(&scan.id, "json").unwrap()).unwrap();
+        assert_eq!(exported["scan"]["target_url"], "https://example.test/root");
+        assert_eq!(
+            exported["endpoint_inventory"][0]["url"],
+            "https://example.test/api/items"
+        );
+        assert_eq!(exported["endpoint_inventory"][0]["status_code"], 200);
+        assert_eq!(
+            exported["findings"][0]["finding"]["endpoint_url"],
+            "https://example.test/api/items"
+        );
+        assert_eq!(exported["findings"][0]["finding"]["severity"], "low");
+        assert_eq!(store.list_endpoints(&scan.id, 10).unwrap()[0].url, url);
+        assert_eq!(endpoint.url, url);
+        assert!(
+            store
+                .get_scan(&scan.id)
+                .unwrap()
+                .unwrap()
+                .target_url
+                .contains("EXPOSE_ME"),
+            "only exported copy is redacted"
+        );
+        assert!(store.finding_evidence(&finding.id, 10).unwrap()[0]
+            .response_metadata_json
+            .contains("EXPOSE_ME"));
     }
 
     #[test]
     fn capped_report_details_disclose_true_totals_and_severity_summary() {
-        let database=Database::open_in_memory().unwrap();
-        let store=AuthorizedWebSecurityStore::new(&database);
-        let scan=store.create_scan(&create()).unwrap();
+        let database = Database::open_in_memory().unwrap();
+        let store = AuthorizedWebSecurityStore::new(&database);
+        let scan = store.create_scan(&create()).unwrap();
         for index in 0..205 {
-            let url=format!("http://localhost:8080/resource/{index}?value=EXPOSE_ME");
-            store.record_endpoint(&scan.id,&WebEndpointInput {
-                url,route_template:None,method:"GET".into(),depth:1,
-                source:"observed".into(),parameter_names:vec!["value".into()],
-                parameter_locations:Default::default(),response_header_names:vec![],
-                cookie_names:vec![],content_type:Some("text/html".into()),
-                status_code:Some(200),redirect_to:None,
-            }).unwrap();
+            let url = format!("http://localhost:8080/resource/{index}?value=EXPOSE_ME");
+            store
+                .record_endpoint(
+                    &scan.id,
+                    &WebEndpointInput {
+                        url,
+                        route_template: None,
+                        method: "GET".into(),
+                        depth: 1,
+                        source: "observed".into(),
+                        parameter_names: vec!["value".into()],
+                        parameter_locations: Default::default(),
+                        response_header_names: vec![],
+                        cookie_names: vec![],
+                        content_type: Some("text/html".into()),
+                        status_code: Some(200),
+                        redirect_to: None,
+                    },
+                )
+                .unwrap();
         }
         for index in 0..501 {
-            store.record_finding(&scan.id,&WebFindingInput {
-                fingerprint:format!("fp-{index}"),
-                category:"security_headers".into(),severity:"low".into(),
-                confidence:"Potential".into(),
-                target:"http://localhost:8080".into(),
-                endpoint_url:"http://localhost:8080/".into(),method:"GET".into(),
-                parameter_name:None,title:format!("Header observation {index}"),
-                description:"Observed bounded response".into(),
-                reproduction_summary:"Review response".into(),
-                impact:"Potential defense-in-depth gap".into(),
-                remediation:"Add relevant header".into(),
-                references:vec![],source:None,
-            }).unwrap();
+            store
+                .record_finding(
+                    &scan.id,
+                    &WebFindingInput {
+                        fingerprint: format!("fp-{index}"),
+                        category: "security_headers".into(),
+                        severity: "low".into(),
+                        confidence: "Potential".into(),
+                        target: "http://localhost:8080".into(),
+                        endpoint_url: "http://localhost:8080/".into(),
+                        method: "GET".into(),
+                        parameter_name: None,
+                        title: format!("Header observation {index}"),
+                        description: "Observed bounded response".into(),
+                        reproduction_summary: "Review response".into(),
+                        impact: "Potential defense-in-depth gap".into(),
+                        remediation: "Add relevant header".into(),
+                        references: vec![],
+                        source: None,
+                    },
+                )
+                .unwrap();
         }
-        let report:serde_json::Value=serde_json::from_str(
-            &store.generate_report(&scan.id,"json").unwrap()
-        ).unwrap();
-        assert_eq!(report["endpoint_inventory"].as_array().unwrap().len(),205);
-        assert_eq!(report["export_detail_coverage"]["endpoint_rows_total"],205);
-        assert_eq!(report["export_detail_coverage"]["endpoints_truncated"],false);
-        assert_eq!(report["export_detail_coverage"]["finding_rows_total"],501);
-        assert_eq!(report["export_detail_coverage"]["finding_rows_included"],500);
-        assert_eq!(report["export_detail_coverage"]["findings_truncated"],true);
-        assert_eq!(report["severity_summary"]["low"],501);
-        let markdown=store.generate_report(&scan.id,"markdown").unwrap();
+        let report: serde_json::Value =
+            serde_json::from_str(&store.generate_report(&scan.id, "json").unwrap()).unwrap();
+        assert_eq!(report["endpoint_inventory"].as_array().unwrap().len(), 205);
+        assert_eq!(report["export_detail_coverage"]["endpoint_rows_total"], 205);
+        assert_eq!(
+            report["export_detail_coverage"]["endpoints_truncated"],
+            false
+        );
+        assert_eq!(report["export_detail_coverage"]["finding_rows_total"], 501);
+        assert_eq!(
+            report["export_detail_coverage"]["finding_rows_included"],
+            500
+        );
+        assert_eq!(report["export_detail_coverage"]["findings_truncated"], true);
+        assert_eq!(report["severity_summary"]["low"], 501);
+        let markdown = store.generate_report(&scan.id, "markdown").unwrap();
         assert!(markdown.contains("Stored endpoint rows: **205**"));
         assert!(markdown.contains("listed in this Markdown report: **200**"));
         assert!(markdown.contains("Stored finding rows: **501**"));
         assert!(markdown.contains("listed in this report: **500**"));
         assert!(!markdown.contains("EXPOSE_ME"));
-        assert_eq!(store.list_findings(&scan.id,&Default::default(),500)
-            .unwrap().len(),500);
+        assert_eq!(
+            store
+                .list_findings(&scan.id, &Default::default(), 500)
+                .unwrap()
+                .len(),
+            500
+        );
     }
 
     #[test]
     fn full_jsonl_streams_every_persisted_record_beyond_preview_caps() {
-        let db=Database::open_in_memory().unwrap();
-        let store=AuthorizedWebSecurityStore::new(&db);
-        let scan=store.create_scan(&create()).unwrap();
+        let db = Database::open_in_memory().unwrap();
+        let store = AuthorizedWebSecurityStore::new(&db);
+        let scan = store.create_scan(&create()).unwrap();
         for index in 0..512 {
-            let url=format!("http://localhost:8080/items/{index}?query=PRIVATE_IN_REPORT");
-            store.record_endpoint(&scan.id,&WebEndpointInput {
-                url:url.clone(),route_template:None,method:"GET".into(),
-                depth:1,source:"html".into(),
-                parameter_names:vec!["query".into()],
-                parameter_locations:Default::default(),response_header_names:vec![],
-                cookie_names:vec![],content_type:Some("text/html".into()),
-                status_code:Some(200),redirect_to:None,
-            }).unwrap();
-            let finding=store.record_finding(&scan.id,&WebFindingInput {
-                fingerprint:format!("full-serial-{index}"),
-                category:"security_headers".into(),severity:"low".into(),
-                confidence:"Potential".into(),target:url.clone(),
-                endpoint_url:url,method:"GET".into(),parameter_name:None,
-                title:"Missing header".into(),description:"No CSP".into(),
-                reproduction_summary:"Inspect response headers".into(),
-                impact:"Reduced defense in depth".into(),
-                remediation:"Configure CSP".into(),references:vec![],
-                source:None,
-            }).unwrap();
-            if index==511 {
-                store.record_evidence(&finding.id,&WebEvidenceInput {
-                    summary:"Final page metadata".into(),
-                    request_metadata_json:serde_json::json!({
-                        "url":"http://localhost:8080/items/511?query=PRIVATE_IN_REPORT",
-                        "Authorization":"Bearer PRIVATE_IN_REPORT"
-                    }).to_string(),
-                    response_metadata_json:serde_json::json!({
-                        "status":200,"headers":{"Set-Cookie":"session=PRIVATE_IN_REPORT"}
-                    }).to_string(),
-                }).unwrap();
+            let url = format!("http://localhost:8080/items/{index}?query=PRIVATE_IN_REPORT");
+            store
+                .record_endpoint(
+                    &scan.id,
+                    &WebEndpointInput {
+                        url: url.clone(),
+                        route_template: None,
+                        method: "GET".into(),
+                        depth: 1,
+                        source: "html".into(),
+                        parameter_names: vec!["query".into()],
+                        parameter_locations: Default::default(),
+                        response_header_names: vec![],
+                        cookie_names: vec![],
+                        content_type: Some("text/html".into()),
+                        status_code: Some(200),
+                        redirect_to: None,
+                    },
+                )
+                .unwrap();
+            let finding = store
+                .record_finding(
+                    &scan.id,
+                    &WebFindingInput {
+                        fingerprint: format!("full-serial-{index}"),
+                        category: "security_headers".into(),
+                        severity: "low".into(),
+                        confidence: "Potential".into(),
+                        target: url.clone(),
+                        endpoint_url: url,
+                        method: "GET".into(),
+                        parameter_name: None,
+                        title: "Missing header".into(),
+                        description: "No CSP".into(),
+                        reproduction_summary: "Inspect response headers".into(),
+                        impact: "Reduced defense in depth".into(),
+                        remediation: "Configure CSP".into(),
+                        references: vec![],
+                        source: None,
+                    },
+                )
+                .unwrap();
+            if index == 511 {
+                store
+                    .record_evidence(
+                        &finding.id,
+                        &WebEvidenceInput {
+                            summary: "Final page metadata".into(),
+                            request_metadata_json: serde_json::json!({
+                                "url":"http://localhost:8080/items/511?query=PRIVATE_IN_REPORT",
+                                "Authorization":"Bearer PRIVATE_IN_REPORT"
+                            })
+                            .to_string(),
+                            response_metadata_json: serde_json::json!({
+                                "status":200,"headers":{"Set-Cookie":"session=PRIVATE_IN_REPORT"}
+                            })
+                            .to_string(),
+                        },
+                    )
+                    .unwrap();
             }
         }
-        let mut bytes=Vec::new();
-        let counts=store.write_full_report_jsonl(&scan.id,&mut bytes).unwrap();
-        assert_eq!(counts.endpoints,512);
-        assert_eq!(counts.findings,512);
-        assert_eq!(counts.evidence,1);
-        assert_eq!(counts.source_links,0);
+        let mut bytes = Vec::new();
+        let counts = store.write_full_report_jsonl(&scan.id, &mut bytes).unwrap();
+        assert_eq!(counts.endpoints, 512);
+        assert_eq!(counts.findings, 512);
+        assert_eq!(counts.evidence, 1);
+        assert_eq!(counts.source_links, 0);
         assert!(!String::from_utf8_lossy(&bytes).contains("PRIVATE_IN_REPORT"));
-        let rows:Vec<serde_json::Value>=bytes.split(|byte|*byte==b'\n')
-            .filter(|line|!line.is_empty())
-            .map(|line|serde_json::from_slice(line).unwrap()).collect();
-        assert_eq!(rows.len(),1027); // manifest + 512 endpoints + 512 findings + 1 proof + complete
-        assert_eq!(rows.first().unwrap()["type"],"manifest");
-        assert_eq!(rows.last().unwrap()["type"],"complete");
-        assert_eq!(rows.last().unwrap()["written_rows"]["endpoints"],512);
-        assert_eq!(rows.last().unwrap()["written_rows"]["findings"],512);
-        assert_eq!(rows.last().unwrap()["all_stored_detail_rows_exported"],true);
-        assert_eq!(rows.last().unwrap()["website_coverage_complete"],false);
+        let rows: Vec<serde_json::Value> = bytes
+            .split(|byte| *byte == b'\n')
+            .filter(|line| !line.is_empty())
+            .map(|line| serde_json::from_slice(line).unwrap())
+            .collect();
+        assert_eq!(rows.len(), 1027); // manifest + 512 endpoints + 512 findings + 1 proof + complete
+        assert_eq!(rows.first().unwrap()["type"], "manifest");
+        assert_eq!(rows.last().unwrap()["type"], "complete");
+        assert_eq!(rows.last().unwrap()["written_rows"]["endpoints"], 512);
+        assert_eq!(rows.last().unwrap()["written_rows"]["findings"], 512);
+        assert_eq!(
+            rows.last().unwrap()["all_stored_detail_rows_exported"],
+            true
+        );
+        assert_eq!(rows.last().unwrap()["website_coverage_complete"], false);
         // The internal persisted records still carry the exact scoped URL.
-        assert!(store.list_endpoints(&scan.id,1).unwrap()[0].url
+        assert!(store.list_endpoints(&scan.id, 1).unwrap()[0]
+            .url
             .contains("PRIVATE_IN_REPORT"));
-        let preview:serde_json::Value=serde_json::from_str(
-            &store.generate_report(&scan.id,"json").unwrap()
-        ).unwrap();
-        assert_eq!(preview["export_detail_coverage"]["endpoints_truncated"],true);
+        let preview: serde_json::Value =
+            serde_json::from_str(&store.generate_report(&scan.id, "json").unwrap()).unwrap();
+        assert_eq!(
+            preview["export_detail_coverage"]["endpoints_truncated"],
+            true
+        );
     }
 
     #[test]
     fn jsonl_writer_failure_never_writes_completion_receipt_or_changes_database() {
         struct FailAfter {
-            data:Vec<u8>,
-            allowed:usize,
+            data: Vec<u8>,
+            allowed: usize,
         }
         impl std::io::Write for FailAfter {
-            fn write(&mut self,bytes:&[u8])->std::io::Result<usize> {
-                if self.allowed==0 {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                if self.allowed == 0 {
                     return Err(std::io::Error::other("synthetic disk full"));
                 }
-                let n=self.allowed.min(bytes.len());
+                let n = self.allowed.min(bytes.len());
                 self.data.extend_from_slice(&bytes[..n]);
-                self.allowed-=n;
+                self.allowed -= n;
                 Ok(n)
             }
-            fn flush(&mut self)->std::io::Result<()> { Ok(()) }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
         }
-        let db=Database::open_in_memory().unwrap();
-        let store=AuthorizedWebSecurityStore::new(&db);
-        let scan=store.create_scan(&create()).unwrap();
-        let mut writer=FailAfter {data:Vec::new(),allowed:120};
-        assert!(store.write_full_report_jsonl(&scan.id,&mut writer).is_err());
-        let output=String::from_utf8_lossy(&writer.data);
+        let db = Database::open_in_memory().unwrap();
+        let store = AuthorizedWebSecurityStore::new(&db);
+        let scan = store.create_scan(&create()).unwrap();
+        let mut writer = FailAfter {
+            data: Vec::new(),
+            allowed: 120,
+        };
+        assert!(store
+            .write_full_report_jsonl(&scan.id, &mut writer)
+            .is_err());
+        let output = String::from_utf8_lossy(&writer.data);
         assert!(!output.contains("\"type\":\"complete\""));
-        assert_eq!(store.get_scan(&scan.id).unwrap().unwrap().status,"queued");
-        assert!(store.list_endpoints(&scan.id,1).unwrap().is_empty());
+        assert_eq!(store.get_scan(&scan.id).unwrap().unwrap().status, "queued");
+        assert!(store.list_endpoints(&scan.id, 1).unwrap().is_empty());
     }
 
     #[test]

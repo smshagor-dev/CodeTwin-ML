@@ -790,11 +790,13 @@ pub async fn export_full_web_security_jsonl(
     scan_id: String,
     path: String,
     state: tauri::State<'_, AppState>,
-) -> Result<String,String> {
-    let db_path=state.database_path.clone();
+) -> Result<String, String> {
+    let db_path = state.database_path.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        write_full_security_jsonl_file(&db_path,&scan_id,&path)
-    }).await.map_err(|e|format!("export worker stopped: {e}"))?
+        write_full_security_jsonl_file(&db_path, &scan_id, &path)
+    })
+    .await
+    .map_err(|e| format!("export worker stopped: {e}"))?
 }
 
 /// Write to a new same-directory partial file; rename only after the
@@ -803,47 +805,59 @@ fn write_full_security_jsonl_file(
     db_path: &PathBuf,
     scan_id: &str,
     path: &str,
-) -> Result<String,String> {
-    let destination=PathBuf::from(path);
-    if destination.extension().and_then(|v|v.to_str())
-        .is_none_or(|v|!v.eq_ignore_ascii_case("jsonl"))
+) -> Result<String, String> {
+    let destination = PathBuf::from(path);
+    if destination
+        .extension()
+        .and_then(|v| v.to_str())
+        .is_none_or(|v| !v.eq_ignore_ascii_case("jsonl"))
     {
         return Err("full report path must end in .jsonl".into());
     }
-    let parent=destination.parent()
-        .ok_or_else(||"report destination has no parent directory".to_string())?;
+    let parent = destination
+        .parent()
+        .ok_or_else(|| "report destination has no parent directory".to_string())?;
     if !parent.is_dir() {
         return Err("report destination directory does not exist".into());
     }
     if destination.exists() {
         return Err("full JSONL export destination exists; choose a new path".into());
     }
-    let name=destination.file_name().and_then(|v|v.to_str())
-        .ok_or_else(||"invalid report filename".to_string())?;
-    let temp=parent.join(format!(".{name}.{}.{}.partial",
+    let name = destination
+        .file_name()
+        .and_then(|v| v.to_str())
+        .ok_or_else(|| "invalid report filename".to_string())?;
+    let temp = parent.join(format!(
+        ".{name}.{}.{}.partial",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .map_err(|e|e.to_string())?.as_nanos()
+            .map_err(|e| e.to_string())?
+            .as_nanos()
     ));
-    let operation=(||->Result<(),String>{
-        let file=fs::OpenOptions::new().write(true).create_new(true)
-            .open(&temp).map_err(|e|e.to_string())?;
-        let mut writer=BufWriter::with_capacity(64*1024,file);
-        let db=Database::open(db_path).map_err(|e|e.to_string())?;
+    let operation = (|| -> Result<(), String> {
+        let file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temp)
+            .map_err(|e| e.to_string())?;
+        let mut writer = BufWriter::with_capacity(64 * 1024, file);
+        let db = Database::open(db_path).map_err(|e| e.to_string())?;
         AuthorizedWebSecurityStore::new(&db)
-            .write_full_report_jsonl(scan_id,&mut writer)
-            .map_err(|e|e.to_string())?;
-        writer.flush().map_err(|e|e.to_string())?;
-        let file=writer.into_inner().map_err(|e|e.to_string())?;
-        file.sync_all().map_err(|e|e.to_string())?;
+            .write_full_report_jsonl(scan_id, &mut writer)
+            .map_err(|e| e.to_string())?;
+        writer.flush().map_err(|e| e.to_string())?;
+        let file = writer.into_inner().map_err(|e| e.to_string())?;
+        file.sync_all().map_err(|e| e.to_string())?;
         if destination.exists() {
             return Err("report destination appeared during export".into());
         }
-        fs::rename(&temp,&destination).map_err(|e|e.to_string())?;
+        fs::rename(&temp, &destination).map_err(|e| e.to_string())?;
         Ok(())
     })();
-    if operation.is_err() { let _=fs::remove_file(&temp); }
+    if operation.is_err() {
+        let _ = fs::remove_file(&temp);
+    }
     operation?;
     Ok(destination.to_string_lossy().to_string())
 }
@@ -855,25 +869,28 @@ pub fn export_web_security_report(
     path: String,
     state: tauri::State<'_, AppState>,
 ) -> Result<String, String> {
-    let expected_extension=if format.eq_ignore_ascii_case("json") {
+    let expected_extension = if format.eq_ignore_ascii_case("json") {
         "json"
     } else if format.eq_ignore_ascii_case("markdown") {
         "md"
     } else {
         return Err("report format must be markdown or json".into());
     };
-    let destination=PathBuf::from(path);
-    if destination.extension().and_then(|v|v.to_str())
-        .is_some_and(|v|!v.eq_ignore_ascii_case(expected_extension))
+    let destination = PathBuf::from(path);
+    if destination
+        .extension()
+        .and_then(|v| v.to_str())
+        .is_some_and(|v| !v.eq_ignore_ascii_case(expected_extension))
     {
         return Err(format!("report path must use .{expected_extension}"));
     }
-    let parent=destination.parent()
-        .ok_or_else(||"report destination has no parent directory".to_string())?;
+    let parent = destination
+        .parent()
+        .ok_or_else(|| "report destination has no parent directory".to_string())?;
     if !parent.is_dir() {
         return Err("report destination directory does not exist".into());
     }
-    let report=generate_web_security_report(scan_id,format,state)?;
-    fs::write(&destination,report).map_err(|e|e.to_string())?;
+    let report = generate_web_security_report(scan_id, format, state)?;
+    fs::write(&destination, report).map_err(|e| e.to_string())?;
     Ok(destination.to_string_lossy().to_string())
 }

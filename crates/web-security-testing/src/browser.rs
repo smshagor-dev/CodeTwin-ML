@@ -450,15 +450,14 @@ fn location(value: &str, secrets: &[String]) -> String {
 pub fn safe_anonymous_get_handoff_url(raw: &str) -> Option<String> {
     let mut url = url::Url::parse(raw).ok()?;
     if !matches!(url.scheme(), "http" | "https")
-        || !url.username().is_empty() || url.password().is_some()
+        || !url.username().is_empty()
+        || url.password().is_some()
         || url.query().is_some()
     {
         return None;
     }
     url.set_fragment(None);
-    if potentially_mutating_navigation(&url)
-        || location(url.as_str(), &[]) != url.to_string()
-    {
+    if potentially_mutating_navigation(&url) || location(url.as_str(), &[]) != url.to_string() {
         return None;
     }
     Some(url.to_string())
