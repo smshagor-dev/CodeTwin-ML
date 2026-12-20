@@ -7,7 +7,7 @@ description = "SSRF-resistant, bounded retrieval of operator-approved research s
 
 [dependencies]
 # Text extraction for operator-supplied PDF sources.
-lopdf = { version = "0.47.0", default-features = false }
+lopdf = { version = "0.48.0", default-features = false }
 regex.workspace = true
 reqwest.workspace = true
 serde.workspace = true
