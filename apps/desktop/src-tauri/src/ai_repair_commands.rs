@@ -177,7 +177,12 @@ fn parse_proposal(raw: &str, sources: &[RepairSourceSnapshot]) -> Result<Proposa
     if raw.len() > MAX_RESPONSE_BYTES {
         return Err("Model output exceeds the repair budget.".into());
     }
-    let proposal: Proposal = serde_json::from_str(raw)
+    // Local coding models sometimes wrap the requested object in a markdown
+    // fence or a short explanation. Extract only one balanced JSON object; do
+    // not repair or infer fields, so the strict schema and scope checks below
+    // remain authoritative.
+    let json_text = extract_json_object(raw).unwrap_or(raw.trim());
+    let proposal: Proposal = serde_json::from_str(json_text)
         .map_err(|_| "Model did not return a complete valid repair JSON object.".to_string())?;
     if proposal.root_cause.trim().is_empty()
         || proposal.rationale.trim().is_empty()
@@ -204,6 +209,38 @@ fn parse_proposal(raw: &str, sources: &[RepairSourceSnapshot]) -> Result<Proposa
         }
     }
     Ok(proposal)
+}
+
+fn extract_json_object(raw: &str) -> Option<&str> {
+    let start = raw.find('{')?;
+    let bytes = raw.as_bytes();
+    let mut depth = 0usize;
+    let mut in_string = false;
+    let mut escaped = false;
+    for (offset, byte) in bytes[start..].iter().enumerate() {
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if *byte == b'\\' {
+                escaped = true;
+            } else if *byte == b'"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match *byte {
+            b'"' => in_string = true,
+            b'{' => depth += 1,
+            b'}' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    return Some(&raw[start..=start + offset]);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 fn stage_draft(
