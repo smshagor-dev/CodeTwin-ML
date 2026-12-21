@@ -75,11 +75,16 @@ export function AnnotatedFileViewer({ projectId, relativePath, findings: provide
   }, [findings]);
 
   const lines = content ? content.text.split(/\r?\n/) : [];
+  const openRepair = (finding?: FileFinding) => {
+    const params = new URLSearchParams({ project: projectId, file: relativePath });
+    if (finding?.title) params.set("objective", `Repair: ${finding.title} in ${relativePath}`);
+    window.location.hash = `#/repair?${params.toString()}`;
+  };
 
   return (
     <Panel
       title={`Line-by-line · ${relativePath}`}
-      action={<span className="ws-count">{findings.length} finding{findings.length === 1 ? "" : "s"} on this file</span>}
+      action={<div className="afv-panel-action"><span className="ws-count">{findings.length} finding{findings.length === 1 ? "" : "s"} on this file</span>{findings.length > 0 && <button type="button" className="ws-button ws-button-secondary afv-repair-button" onClick={() => openRepair(findings[0])}>Repair with Agent</button>}</div>}
     >
       <style>{AFV_CSS}</style>
       {loading && <p className="ws-inline-empty">Loading source…</p>}
@@ -122,6 +127,7 @@ export function AnnotatedFileViewer({ projectId, relativePath, findings: provide
 }
 
 const AFV_CSS = `
+.afv-panel-action{display:flex;align-items:center;gap:10px;flex-wrap:wrap}.afv-repair-button{font-size:11px;padding:4px 9px}
 .afv-meta{font-size:12px;opacity:.7;margin:0 0 8px}
 .afv-code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12.5px;line-height:1.5;
   max-height:60vh;overflow:auto;border:1px solid rgba(128,128,128,.25);border-radius:8px;background:rgba(128,128,128,.04)}
