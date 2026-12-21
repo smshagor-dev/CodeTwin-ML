@@ -497,6 +497,10 @@ export function AssessmentWorkspace() {
       // returns. The workspace is a durable working surface, not a fresh page.
       const remembered = window.localStorage.getItem(SELECTED_RUN_KEY + projectId);
       setRunId((current) => {
+        // A menu transition can briefly return an empty page while the desktop
+        // backend is refreshing. Never erase the durable selection on that
+        // transient response; the next refresh will hydrate it again.
+        if (list.length === 0) return current ?? remembered ?? null;
         const next = current && list.some((r) => r.id === current)
           ? current
           : remembered && list.some((r) => r.id === remembered)
