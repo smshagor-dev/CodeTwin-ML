@@ -93,6 +93,15 @@ function rememberWebAuth(id: string) {
 const RENDER_STEP = 600;
 const PANEL_KEY = "codetwin.workspace.contextPanel";
 const SELECTED_RUN_KEY = "codetwin.workspace.selectedRun.";
+const REVIEW_STATE_KEY = "codetwin.workspace.review.";
+
+function readReviewState(projectId: string | null): { stats: ReviewStats | null; findings: Record<string, FileFinding[]>; path: string | null } {
+  if (!projectId) return { stats: null, findings: {}, path: null };
+  try {
+    const raw = window.localStorage.getItem(REVIEW_STATE_KEY + projectId);
+    return raw ? JSON.parse(raw) : { stats: null, findings: {}, path: null };
+  } catch { return { stats: null, findings: {}, path: null }; }
+}
 
 function readPref(key: string, fallback: boolean): boolean {
   try {
@@ -452,10 +461,10 @@ export function AssessmentWorkspace() {
   const [scanItems, setScanItems] = useState<StreamItem[]>([]);
   const [agentItems, setAgentItems] = useState<StreamItem[]>([]);
   const [agentRunning, setAgentRunning] = useState(false);
-  const [reviewStats, setReviewStats] = useState<ReviewStats | null>(null);
+  const [reviewStats, setReviewStats] = useState<ReviewStats | null>(() => readReviewState(activeProjectId).stats);
   // Per-file AI findings, so the Workspace can show each reviewed page line-by-line.
-  const [reviewFindings, setReviewFindings] = useState<Record<string, FileFinding[]>>({});
-  const [selectedReviewPath, setSelectedReviewPath] = useState<string | null>(null);
+  const [reviewFindings, setReviewFindings] = useState<Record<string, FileFinding[]>>(() => readReviewState(activeProjectId).findings);
+  const [selectedReviewPath, setSelectedReviewPath] = useState<string | null>(() => readReviewState(activeProjectId).path);
   const agentSeq = useRef(0);
   const agentCancel = useRef(false);
   const [summary, setSummary] = useState<AssessmentSummary | null>(null);
@@ -480,6 +489,19 @@ export function AssessmentWorkspace() {
   const reviewSectionRef = useRef<HTMLDivElement | null>(null);
   const website = websites.find((w) => w.id === websiteId) ?? websites[0] ?? null;
   const cursor = useRef(0);
+
+  useEffect(() => {
+    if (!projectId) return;
+    try { window.localStorage.setItem(REVIEW_STATE_KEY + projectId, JSON.stringify({ stats: reviewStats, findings: reviewFindings, path: selectedReviewPath })); } catch { /* local cache is optional */ }
+  }, [projectId, reviewStats, reviewFindings, selectedReviewPath]);
+
+  useEffect(() => {
+    if (!projectId) return;
+    const saved = readReviewState(projectId);
+    if (Object.keys(reviewFindings).length === 0 && Object.keys(saved.findings).length) setReviewFindings(saved.findings);
+    if (!reviewStats && saved.stats) setReviewStats(saved.stats);
+    if (!selectedReviewPath && saved.path) setSelectedReviewPath(saved.path);
+  }, [projectId]);
 
   // Open a file's line-by-line annotated review and scroll it into view. Used by
   // both the clickable terminal finding lines and the issue drill-down modal.
@@ -642,9 +664,8 @@ export function AssessmentWorkspace() {
   useEffect(() => {
     agentCancel.current = true;
     setAgentItems([]);
-    setReviewStats(null);
-    setReviewFindings({});
-    setSelectedReviewPath(null);
+    // Review findings are cached per project so changing menus does not erase
+    // the completed line-by-line result. A new scan explicitly replaces them.
     agentSeq.current = 0;
   }, [projectId, source]);
 
