@@ -94,6 +94,7 @@ const RENDER_STEP = 600;
 const PANEL_KEY = "codetwin.workspace.contextPanel";
 const SELECTED_RUN_KEY = "codetwin.workspace.selectedRun.";
 const REVIEW_STATE_KEY = "codetwin.workspace.review.";
+const TERMINAL_STATE_KEY = "codetwin.workspace.terminal.";
 
 function readReviewState(projectId: string | null): { stats: ReviewStats | null; findings: Record<string, FileFinding[]>; path: string | null } {
   if (!projectId) return { stats: null, findings: {}, path: null };
@@ -101,6 +102,14 @@ function readReviewState(projectId: string | null): { stats: ReviewStats | null;
     const raw = window.localStorage.getItem(REVIEW_STATE_KEY + projectId);
     return raw ? JSON.parse(raw) : { stats: null, findings: {}, path: null };
   } catch { return { stats: null, findings: {}, path: null }; }
+}
+
+function readTerminalState(projectId: string | null): StreamItem[] {
+  if (!projectId) return [];
+  try {
+    const raw = window.localStorage.getItem(TERMINAL_STATE_KEY + projectId);
+    return raw ? JSON.parse(raw) as StreamItem[] : [];
+  } catch { return []; }
 }
 
 function readPref(key: string, fallback: boolean): boolean {
@@ -459,7 +468,7 @@ export function AssessmentWorkspace() {
   const [webSession, setWebSession] = useState<GuidedSecuritySessionRecord | null>(null);
   const [items, setItems] = useState<StreamItem[]>([]);
   const [scanItems, setScanItems] = useState<StreamItem[]>([]);
-  const [agentItems, setAgentItems] = useState<StreamItem[]>([]);
+  const [agentItems, setAgentItems] = useState<StreamItem[]>(() => readTerminalState(activeProjectId));
   const [agentRunning, setAgentRunning] = useState(false);
   const [reviewStats, setReviewStats] = useState<ReviewStats | null>(() => readReviewState(activeProjectId).stats);
   // Per-file AI findings, so the Workspace can show each reviewed page line-by-line.
@@ -501,6 +510,21 @@ export function AssessmentWorkspace() {
     if (Object.keys(reviewFindings).length === 0 && Object.keys(saved.findings).length) setReviewFindings(saved.findings);
     if (!reviewStats && saved.stats) setReviewStats(saved.stats);
     if (!selectedReviewPath && saved.path) setSelectedReviewPath(saved.path);
+  }, [projectId]);
+
+  useEffect(() => {
+    if (!projectId || !agentItems.length) return;
+    try {
+      // Keep the terminal useful after navigation without allowing a large scan
+      // log to consume the browser storage quota.
+      window.localStorage.setItem(TERMINAL_STATE_KEY + projectId, JSON.stringify(agentItems.slice(-1500)));
+    } catch { /* terminal cache is optional */ }
+  }, [projectId, agentItems]);
+
+  useEffect(() => {
+    if (!projectId) return;
+    const saved = readTerminalState(projectId);
+    if (!agentItems.length && saved.length) setAgentItems(saved);
   }, [projectId]);
 
   // Open a file's line-by-line annotated review and scroll it into view. Used by
@@ -663,7 +687,7 @@ export function AssessmentWorkspace() {
   // Cancel + clear any running AI-agent review when the project or target changes.
   useEffect(() => {
     agentCancel.current = true;
-    setAgentItems([]);
+    setAgentItems(readTerminalState(projectId));
     // Review findings are cached per project so changing menus does not erase
     // the completed line-by-line result. A new scan explicitly replaces them.
     agentSeq.current = 0;
