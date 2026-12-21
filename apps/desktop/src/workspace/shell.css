@@ -208,6 +208,14 @@ html[data-theme="dark"] .ws-app { --ws-frame: #0a0b0d; }
 .ws-statusbar .ws-status-spacer { flex: 1; }
 .ws-statusbar .ws-status-alert { color: var(--ws-danger); }
 .ws-statusbar .ws-spinner { width: 10px; height: 10px; }
+.ws-app-footer {
+  display: flex; align-items: center; justify-content: center; flex-wrap: wrap;
+  gap: 8px 18px; min-height: 34px; padding: 7px 16px;
+  border-top: 1px solid var(--ws-border); color: var(--ws-muted); font-size: 11px;
+}
+.ws-app-footer a { color: var(--ws-muted); text-decoration: none; }
+.ws-app-footer a:hover { color: var(--ws-primary); text-decoration: underline; }
+.ws-app-footer span[aria-label="love"] { color: #ef476f; }
 @media (max-width: 700px) { .ws-statusbar { display: none; } }
 
 /* Web mode docks the target context on the left, like an explorer; Local keeps it on the right. */
