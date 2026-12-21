@@ -113,6 +113,24 @@ const defaultPreferences: AppPreferences = {
 };
 
 const WorkspaceContext = createContext<WorkspaceContextValue | null>(null);
+const ACTIVE_PROJECT_KEY = "codetwin.workspace.activeProjectId";
+
+function readActiveProjectId(): string | null {
+  try {
+    return window.localStorage.getItem(ACTIVE_PROJECT_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function writeActiveProjectId(id: string | null): void {
+  try {
+    if (id) window.localStorage.setItem(ACTIVE_PROJECT_KEY, id);
+    else window.localStorage.removeItem(ACTIVE_PROJECT_KEY);
+  } catch {
+    // Local storage is a convenience cache; backend state remains authoritative.
+  }
+}
 
 function stageLabel(stage: ImportStage): string {
   switch (stage) {
@@ -131,7 +149,7 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   const [activity, setActivity] = useState<WorkspaceActivity[]>([]);
   const [systemStatus, setSystemStatus] = useState<SystemStatusEntry[]>([]);
   const [preferences, setPreferences] = useState<AppPreferences>(defaultPreferences);
-  const [activeProjectId, setActiveProjectIdState] = useState<string | null>(null);
+  const [activeProjectId, setActiveProjectIdState] = useState<string | null>(readActiveProjectId);
   const [loading, setLoading] = useState(true);
   const [operation, setOperation] = useState<Operation>(null);
   useEffect(() => {
@@ -192,7 +210,9 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
       workspaceApi.systemStatus(),
       workspaceApi.preferences(),
     ]);
-    setProjects(nextProjects);
+    // Keep the last in-memory project list during a transient backend refresh so
+    // switching menus cannot render the workspace empty.
+    setProjects((currentProjects) => nextProjects.length > 0 ? nextProjects : currentProjects);
     setWebsites(nextWebsites);
     setSummary(nextSummary);
     setActivity(nextActivity);
@@ -202,9 +222,14 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
     // A project becomes active only when the operator opens one (from the Projects
     // menu or the workspace's "Previous projects" list) or imports a new folder.
     // An already-active, still-valid project is kept across in-session refreshes.
-    setActiveProjectIdState((current) =>
-      current && nextProjects.some((project) => project.id === current) ? current : null,
-    );
+    setActiveProjectIdState((current) => {
+      const remembered = current ?? readActiveProjectId();
+      if (remembered && (nextProjects.length === 0 || nextProjects.some((project) => project.id === remembered))) {
+        writeActiveProjectId(remembered);
+        return remembered;
+      }
+      return current;
+    });
   }, []);
 
   useEffect(() => {
@@ -234,7 +259,10 @@ export function WorkspaceProvider({ children }: { children: ReactNode }) {
   );
 
   const setActiveProjectId = useCallback((id: string) => {
-    if (projects.some((project) => project.id === id)) setActiveProjectIdState(id);
+    if (projects.some((project) => project.id === id)) {
+      setActiveProjectIdState(id);
+      writeActiveProjectId(id);
+    }
   }, [projects]);
 
   // Import is two steps: pick the folder, then prompt for folders to skip (so a
