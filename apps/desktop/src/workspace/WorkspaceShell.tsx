@@ -500,12 +500,9 @@ export function WorkspaceShell({ route }: { route: WorkspaceRoute }) {
         <span className="ws-status-spacer"/>
         <AgentStatusBadge/>
         {alertCount > 0 && <span className="ws-status-alert"><Icon name="warning" size={13}/>{alertCount}</span>}
+        <span className="ws-status-center">© {currentYear} <a href="https://smshagor.com" target="_blank" rel="noopener noreferrer">Md Shahanur Islam Shagor</a> <span aria-label="love">♥</span> All rights reserved · CodeTwin-ML v{packageJson.version}</span>
         <span>{routeLabel(route)}</span>
-      </footer>
-      <footer className="ws-app-footer" aria-label="Application information">
-        <span>CodeTwin-ML v{packageJson.version}</span>
-        <span>© {currentYear} <a href="https://smshagor.com" target="_blank" rel="noopener noreferrer">Md Shahanur Islam Shagor</a> <span aria-label="love">♥</span> All rights reserved</span>
-        <a href="https://github.com/smshagor-dev/CodeTwin-ML" target="_blank" rel="noopener noreferrer">Get code ↗</a>
+        <a className="ws-status-git" href="https://github.com/smshagor-dev/CodeTwin-ML" target="_blank" rel="noopener noreferrer" aria-label="Get source code on GitHub" title="Get source code on GitHub">⌘ Git</a>
       </footer>
 
       <WebsiteComposer/>
