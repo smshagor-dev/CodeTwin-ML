@@ -497,7 +497,30 @@ fn generate_draft(
         .map_err(|e| e.to_string())?
         .content
         .ok_or("Model returned no content.")?;
-    let mut proposal = parse_proposal(&raw, &model_sources)?;
+    let mut proposal = match parse_proposal(&raw, &model_sources) {
+        Ok(proposal) => proposal,
+        Err(first_error) => {
+            // Some local models still emit a nearly-correct object despite the
+            // strict instruction. Give the same model one bounded conversion
+            // attempt; the corrected output is fully revalidated below.
+            let correction = ChatRequest {
+                model: provider.model.clone(),
+                messages: vec![
+                    ChatMessage::system("Convert the supplied repair response into one syntactically valid JSON object matching exactly the requested repair schema. Return JSON only. Preserve every file_id, base_hash, and complete content value; do not invent or omit anything.".to_string()),
+                    ChatMessage::user(raw.clone()),
+                ],
+                tools: Vec::new(),
+                max_tokens: Some(8192),
+                temperature: Some(0.0),
+            };
+            let (retry, _) = provider.client.chat(&correction, None, &cancel);
+            let corrected = retry
+                .map_err(|_| first_error.clone())?
+                .content
+                .ok_or(first_error.clone())?;
+            parse_proposal(&corrected, &model_sources).map_err(|_| first_error)?
+        }
+    };
     for change in &mut proposal.changes {
         if let Some(window) = context.edit_windows.get(&change.file_id) {
             let original = sources
