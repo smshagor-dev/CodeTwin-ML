@@ -92,6 +92,7 @@ function rememberWebAuth(id: string) {
 
 const RENDER_STEP = 600;
 const PANEL_KEY = "codetwin.workspace.contextPanel";
+const SELECTED_RUN_KEY = "codetwin.workspace.selectedRun.";
 
 function readPref(key: string, fallback: boolean): boolean {
   try {
@@ -492,12 +493,24 @@ export function AssessmentWorkspace() {
     try {
       const list = await workflowApi.listRuns(projectId);
       setRuns(list);
-      // Do NOT auto-select the latest run: opening a project must not surface an
-      // old assessment. A run shows only when the operator picks one, or starts
-      // an AI review. Keep a still-valid current selection across refreshes.
-      setRunId((current) => (current && list.some((r) => r.id === current) ? current : null));
+      // Keep the selected assessment when the operator visits another menu and
+      // returns. The workspace is a durable working surface, not a fresh page.
+      const remembered = window.localStorage.getItem(SELECTED_RUN_KEY + projectId);
+      setRunId((current) => {
+        const next = current && list.some((r) => r.id === current)
+          ? current
+          : remembered && list.some((r) => r.id === remembered)
+            ? remembered
+            : list[0]?.id ?? null;
+        if (next) window.localStorage.setItem(SELECTED_RUN_KEY + projectId, next);
+        return next;
+      });
     } catch (e) { onError(e); }
   }, [projectId, onError]);
+
+  useEffect(() => {
+    if (projectId && runId) window.localStorage.setItem(SELECTED_RUN_KEY + projectId, runId);
+  }, [projectId, runId]);
 
   const loadWebSessions = useCallback(async () => {
     try {
