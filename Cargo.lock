@@ -776,7 +776,7 @@ dependencies = [
 
 [[package]]
 name = "codetwin-core"
-version = "2.0.0"
+version = "3.0.0"
 dependencies = [
  "candle-core",
  "candle-nn",
@@ -813,7 +813,7 @@ dependencies = [
 
 [[package]]
 name = "codetwin-desktop"
-version = "2.0.0"
+version = "3.0.0"
 dependencies = [
  "codetwin-core",
  "dataset-benchmark",
@@ -842,7 +842,7 @@ dependencies = [
 
 [[package]]
 name = "codetwin-lang"
-version = "2.0.0"
+version = "3.0.0"
 dependencies = [
  "serde",
 ]
@@ -1195,7 +1195,7 @@ checksum = "4583a4551df46e2792f82ceeac45e850d2e2d5debba0b91f102385cda5b11f06"
 
 [[package]]
 name = "database-analyzer"
-version = "2.0.0"
+version = "3.0.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -1203,7 +1203,7 @@ dependencies = [
 
 [[package]]
 name = "dataset-benchmark"
-version = "2.0.0"
+version = "3.0.0"
 dependencies = [
  "parquet",
  "secret-scanner",
@@ -1277,7 +1277,7 @@ dependencies = [
 
 [[package]]
 name = "dependency-audit"
-version = "2.0.0"
+version = "3.0.0"
 dependencies = [
  "reqwest 0.12.28",
  "roxmltree",
@@ -1590,7 +1590,7 @@ checksum = "66b7e2430c6dff6a955451e2cfc438f09cea1965a9d6f87f7e3b90decc014099"
 
 [[package]]
 name = "endpoint-agent"
-version = "2.0.0"
+version = "3.0.0"
 dependencies = [
  "codetwin-core",
  "endpoint-security",
@@ -1601,7 +1601,7 @@ dependencies = [
 
 [[package]]
 name = "endpoint-security"
-version = "2.0.0"
+version = "3.0.0"
 dependencies = [
  "chrono",
  "codetwin-core",
@@ -3189,7 +3189,7 @@ checksum = "4050469837a6ff301cd14c1f8f24f88549e6d548f24f64e2148eb0f72cebc51f"
 
 [[package]]
 name = "lsp-enrichment"
-version = "2.0.0"
+version = "3.0.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -3230,7 +3230,7 @@ checksum = "fc04a4c58212d57930a24bf47d3fa87485264a3a054e9c10e042eb373573ad3c"
 
 [[package]]
 name = "malware-analysis"
-version = "2.0.0"
+version = "3.0.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -3330,7 +3330,7 @@ dependencies = [
 
 [[package]]
 name = "model-gateway"
-version = "2.0.0"
+version = "3.0.0"
 dependencies = [
  "keyring",
  "regex",
@@ -4219,7 +4219,7 @@ dependencies = [
 
 [[package]]
 name = "project-discovery"
-version = "2.0.0"
+version = "3.0.0"
 dependencies = [
  "codetwin-lang",
  "serde",
@@ -4253,7 +4253,7 @@ checksum = "1d8f70e07b9c3962945a74e59ca1c511bba65b6419468acc217c457d93f3c740"
 
 [[package]]
 name = "qa-analyzer"
-version = "2.0.0"
+version = "3.0.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -4261,7 +4261,7 @@ dependencies = [
 
 [[package]]
 name = "qa-execution"
-version = "2.0.0"
+version = "3.0.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -4570,7 +4570,7 @@ dependencies = [
 
 [[package]]
 name = "reference-indexer"
-version = "2.0.0"
+version = "3.0.0"
 dependencies = [
  "serde",
  "thiserror 2.0.21",
@@ -4688,7 +4688,7 @@ dependencies = [
 
 [[package]]
 name = "research-retrieval"
-version = "2.0.0"
+version = "3.0.0"
 dependencies = [
  "lopdf",
  "regex",
@@ -4760,7 +4760,7 @@ dependencies = [
 
 [[package]]
 name = "runtime-analyzer"
-version = "2.0.0"
+version = "3.0.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -4968,7 +4968,7 @@ checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
 
 [[package]]
 name = "secret-scanner"
-version = "2.0.0"
+version = "3.0.0"
 dependencies = [
  "regex",
  "serde",
@@ -4996,7 +4996,7 @@ dependencies = [
 
 [[package]]
 name = "security-analyzer"
-version = "2.0.0"
+version = "3.0.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -5411,7 +5411,7 @@ dependencies = [
 
 [[package]]
 name = "source-indexer"
-version = "2.0.0"
+version = "3.0.0"
 dependencies = [
  "serde",
  "sha2 0.10.9",
@@ -5680,7 +5680,7 @@ checksum = "61c41af27dd6d1e27b1b16b489db798443478cef1f06a660c96db617ba5de3b1"
 
 [[package]]
 name = "task-orchestrator"
-version = "2.0.0"
+version = "3.0.0"
 dependencies = [
  "rusqlite",
  "serde",
@@ -6796,7 +6796,7 @@ dependencies = [
 
 [[package]]
 name = "web-security-testing"
-version = "2.0.0"
+version = "3.0.0"
 dependencies = [
  "codetwin-core",
  "reqwest 0.12.28",

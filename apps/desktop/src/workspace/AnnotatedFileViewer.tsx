@@ -96,9 +96,18 @@ export function AnnotatedFileViewer({ projectId, relativePath, findings: provide
       const file = files.find((item) => item.relative_path === relativePath);
       if (!file) throw new Error("The scanned source file is no longer indexed. Re-scan before repairing.");
       const snapshot = await workspaceApi.readRepairSource(file.id);
+      // Keep the local model response bounded: inline repair only needs the
+      // finding's nearby lines, not a complete replacement for a large file.
+      const finding = findings[0];
+      const startLine = Math.max(1, (finding.line_start ?? 1) - 1);
+      // Rust's `str::lines()` does not count a trailing empty line, so use the
+      // same effective line count here to keep the edit window in bounds.
+      const sourceLineCount = Math.max(1, snapshot.content.split(/\r?\n/).filter((line, index, all) => index < all.length - 1 || line.length > 0).length);
+      const endLine = Math.min(sourceLineCount, (finding.line_end ?? finding.line_start ?? 1) + 1);
       const plan = await invoke<{ id: string; status: string }>("generate_ai_repair_draft", {
         projectId, findingId: null, fileIds: [file.id], referenceFileIds: [],
-        reviewedHashes: { [file.id]: snapshot.content_hash }, editWindows: {},
+        reviewedHashes: { [file.id]: snapshot.content_hash },
+        editWindows: { [file.id]: { start_line: startLine, end_line: endLine } },
         objective: `Repair: ${findings[0].title} in ${relativePath}`, consent: true,
       });
       const changes = await invoke<Array<{ id: string; file_id: string; relative_path: string; base_content_hash: string; proposed_content_hash: string; proposed_content: string }>>("list_repair_changes", { repairId: plan.id, limit: 500 });
@@ -169,9 +178,9 @@ export function AnnotatedFileViewer({ projectId, relativePath, findings: provide
             <div className="afv-repair-head"><strong>Repair with Agent</strong><button type="button" className="ws-button ws-button-secondary" onClick={() => setRepairOpen(false)}>Close</button></div>
             <p className="ws-inline-empty">Selected finding: {findings[0]?.title}. The repair stays in this panel; no navigation occurs.</p>
             {!repairPlan && <label className="afv-consent"><input type="checkbox" checked={repairConsent} onChange={(e) => setRepairConsent(e.target.checked)} /> I consent to send this reviewed source file to the configured local model for a repair draft.</label>}
-            {!repairPlan && <button type="button" className="ws-button" disabled={!repairConsent || repairBusy} onClick={generateInlineDraft}>{repairBusy ? "Generating…" : "Generate local repair draft"}</button>}
+            {!repairPlan && <button type="button" className="ws-button afv-repair-action" disabled={!repairConsent || repairBusy} onClick={generateInlineDraft}>{repairBusy ? "Repairing…" : "Repair with your agent"}</button>}
             {repairChange && <pre className="afv-diff" aria-label="Proposed repair">{repairChange.proposed_content}</pre>}
-            {repairChange && repairPlan?.status === "draft" && <><label className="afv-consent"><input type="checkbox" checked={repairReviewed} onChange={(e) => setRepairReviewed(e.target.checked)} /> I reviewed the complete proposed replacement and approve this plan.</label><button type="button" className="ws-button" disabled={!repairReviewed || repairBusy} onClick={approveInlineDraft}>Approve repair plan</button></>}
+            {repairChange && repairPlan?.status === "draft" && <><label className="afv-consent"><input type="checkbox" checked={repairReviewed} onChange={(e) => setRepairReviewed(e.target.checked)} /> I reviewed the complete proposed replacement and approve this plan.</label><button type="button" className="ws-button afv-repair-action" disabled={!repairReviewed || repairBusy} onClick={approveInlineDraft}>{repairBusy ? "Approving…" : "Approve repair plan"}</button></>}
             {repairPlan?.status === "approved" && <button type="button" className="ws-button" disabled={repairBusy} onClick={applyInlineDraft}>Apply approved repair</button>}
             {repairNotice && <p className="ws-success">{repairNotice}</p>}{repairError && <p className="ws-error">{repairError}</p>}
           </div>}
@@ -182,8 +191,8 @@ export function AnnotatedFileViewer({ projectId, relativePath, findings: provide
 }
 
 const AFV_CSS = `
-.afv-panel-action{display:flex;align-items:center;gap:10px;flex-wrap:wrap}.afv-repair-button{font-size:11px;padding:4px 9px}
-.afv-repair-box{margin:12px 0;padding:12px;border:1px solid rgba(45,190,210,.35);border-radius:8px;background:rgba(45,190,210,.06)}
+.afv-panel-action{display:flex;align-items:center;gap:10px;flex-wrap:wrap}.afv-repair-button{font-size:11px;padding:4px 9px}.afv-repair-action{background:#18b8d1!important;color:#07141a!important;border:1px solid #43d5e8!important;font-weight:700;box-shadow:0 4px 14px rgba(24,184,209,.25)}.afv-repair-action:hover:not(:disabled){background:#35c9df!important}.afv-repair-action:disabled{background:#3a4248!important;color:#929ba1!important;border-color:#4b555c!important;box-shadow:none}
+.afv-repair-box{margin:12px 0;padding:12px;max-height:min(72vh,760px);overflow-y:auto;overscroll-behavior:contain;border:1px solid rgba(45,190,210,.35);border-radius:8px;background:rgba(45,190,210,.06)}
 .afv-repair-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:8px}.afv-consent{display:flex;gap:8px;align-items:flex-start;margin:10px 0;font-size:12px}.afv-diff{max-height:260px;overflow:auto;padding:10px;margin:10px 0;border-radius:6px;background:rgba(0,0,0,.25);white-space:pre-wrap;font:12px/1.45 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
 .afv-meta{font-size:12px;opacity:.7;margin:0 0 8px}
 .afv-code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12.5px;line-height:1.5;

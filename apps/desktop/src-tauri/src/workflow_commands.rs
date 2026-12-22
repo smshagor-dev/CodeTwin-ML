@@ -623,6 +623,7 @@ fn ask_request(model: String, prompt: &str) -> ChatRequest {
         tools: vec![],
         max_tokens: Some(2_048),
         temperature: Some(0.2),
+        response_format: None,
     }
 }
 

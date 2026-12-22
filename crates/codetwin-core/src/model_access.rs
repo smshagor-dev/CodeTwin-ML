@@ -166,6 +166,7 @@ impl ModelAccess {
             tools: call.tools.clone(),
             max_tokens: Some(call.max_tokens),
             temperature: Some(call.temperature),
+            response_format: None,
         };
         match self.call(db, scope, route, request(route), call.stream, cancel) {
             Ok(reply) => Ok(reply),

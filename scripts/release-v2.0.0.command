@@ -1,5 +1,9 @@
 #!/bin/bash
 set -euo pipefail
+if [ -z "${CODETWIN_RELEASE_BG:-}" ]; then
+  CODETWIN_RELEASE_BG=1 nohup "$0" >/dev/null 2>&1 </dev/null &
+  exit 0
+fi
 
 cd "$(dirname "$0")/.."
 

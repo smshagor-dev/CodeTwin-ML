@@ -14,6 +14,7 @@ import {
   copyFileSync,
   existsSync,
   mkdirSync,
+  rmSync,
   readdirSync,
   readFileSync,
   statSync,
@@ -39,6 +40,7 @@ if (args.includes("--build")) {
 const bundleDir = join(root, "target", "release", "bundle");
 const outDir = join(root, "release", `v${version}`, "windows", "x64");
 const metaDir = join(root, "release", `v${version}`, "metadata");
+const portableDir = join(root, "release", `v${version}`, "windows", "portable");
 
 /** Newest file with one of the extensions in dir, or null. */
 function newest(dir, exts) {
@@ -75,6 +77,22 @@ for (const src of sources) {
   const mb = (bytes.length / 1048576).toFixed(1);
   lines.push(`${sha}  windows/x64/${src.name}`);
   console.log(`collected ${src.name} (${mb} MB)`);
+}
+
+// Portable build: the Tauri executable and its sidecars can run from any
+// extracted folder, without registry entries or an installer step.
+const portableFiles = ["codetwin-desktop.exe", "codetwin-security.exe", "codetwin-browser.exe"];
+const availablePortableFiles = portableFiles.filter((name) => existsSync(join(root, "target", "release", name)));
+if (availablePortableFiles.includes("codetwin-desktop.exe")) {
+  rmSync(portableDir, { recursive: true, force: true });
+  mkdirSync(portableDir, { recursive: true });
+  for (const name of availablePortableFiles) copyFileSync(join(root, "target", "release", name), join(portableDir, name));
+  const zipPath = join(outDir, `CodeTwin-ML-v${version}-portable.zip`);
+  if (existsSync(zipPath)) rmSync(zipPath, { force: true });
+  execFileSync("powershell", ["-NoProfile", "-Command", `Compress-Archive -Path '${portableDir}\\*' -DestinationPath '${zipPath}'`], { cwd: root });
+  const bytes = readFileSync(zipPath);
+  lines.push(`${createHash("sha256").update(bytes).digest("hex")}  windows/x64/${portableDir.split("\\").pop()}/../${zipPath.split("\\").pop()}`);
+  console.log(`collected portable ZIP (${(bytes.length / 1048576).toFixed(1)} MB)`);
 }
 
 writeFileSync(join(metaDir, "SHA256SUMS.txt"), lines.join("\n") + "\n");

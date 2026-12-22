@@ -148,7 +148,7 @@ html[data-theme="dark"] .ws-app {
 }
 .ws-avatar-small { width: 32px; height: 32px; font-size: 12px; }
 
-.ws-main { min-width: 0; min-height: 100vh; }
+.ws-main { min-width: 0; min-height: 100vh; min-height: 0; }
 .ws-topbar {
   height: 64px;
   position: sticky;

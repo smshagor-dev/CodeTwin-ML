@@ -1,6 +1,8 @@
 @echo off
 setlocal
-cd /d %~dp0..
+start "" /b powershell.exe -NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -Command "Set-Location '%~dp0..'; npm run release:build; if ($LASTEXITCODE -eq 0) { npm run release:collect; $setup = Get-ChildItem 'release\v2.0.0\windows\x64\*-setup.exe' | Sort-Object LastWriteTime -Descending | Select-Object -First 1; if ($setup) { Start-Process $setup.FullName } }"
+exit /b 0
+REM The commands below are retained for console/manual invocation.
 git status --short --branch
 if not "%ERRORLEVEL%"=="0" exit /b %ERRORLEVEL%
 npm run release:build

@@ -15,7 +15,7 @@
 use std::path::PathBuf;
 #[cfg(windows)]
 use std::process::Command;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 #[cfg(windows)]
 use std::time::Instant;
@@ -48,6 +48,7 @@ const AGENT_CONTEXT_TOKENS: u32 = 8192;
 /// still reviewed window-by-window up to this many passes — never rejected for
 /// size — which bounds a single pathological file without a hard line cap.
 const MAX_REVIEW_WINDOWS: usize = 24;
+static AUTO_RECONNECTING: AtomicBool = AtomicBool::new(false);
 
 fn data_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     app.path().codetwin_data_dir().map_err(|e| e.to_string())
@@ -219,6 +220,19 @@ pub fn agent_runtime_status(app: tauri::AppHandle) -> Result<AgentStatus, String
         false
     };
     let connected = healthy();
+    // Keep the downloaded agent available across workspace navigation. The
+    // frontend may be on any page when the child runtime exits or is still
+    // loading; reconnect once in the background instead of waiting for Setup
+    // Agent to be opened again.
+    if !connected && !AUTO_RECONNECTING.swap(true, Ordering::AcqRel) {
+        let reconnect_app = app.clone();
+        std::thread::spawn(move || {
+            if let Some(file) = preferred_model_file(&reconnect_app) {
+                let _ = connect_blocking(file, reconnect_app.clone());
+            }
+            AUTO_RECONNECTING.store(false, Ordering::Release);
+        });
+    }
     Ok(AgentStatus {
         runtime_present,
         connected,
@@ -509,6 +523,7 @@ pub async fn agent_probe(prompt: String, app: tauri::AppHandle) -> Result<String
             tools: Vec::new(),
             max_tokens: Some(256),
             temperature: Some(0.2),
+            response_format: None,
         };
         let cancel = AtomicBool::new(false);
         let (result, _audit) = provider.client.chat(&request, None, &cancel);
@@ -554,8 +569,18 @@ pub async fn agent_review_file(
     // connection) cannot cross the thread boundary.
     let database_path = state.database_path.clone();
     tauri::async_runtime::spawn_blocking(move || {
-    let provider =
-        crate::workflow_commands::local_provider(&app)?.ok_or("agent is not connected")?;
+    // The llama server can survive a page/navigation or app restart while the
+    // persisted local-provider row is missing/stale. In that case the Setup
+    // Agent page reports a healthy endpoint, but reviews see no provider. Heal
+    // the settings from the live server before giving up.
+    let provider = match crate::workflow_commands::local_provider(&app)? {
+        Some(provider) => provider,
+        None => {
+            let model = loaded_model().ok_or("agent is not connected")?;
+            save_local_provider(&app, std::path::Path::new(&model))?;
+            crate::workflow_commands::local_provider(&app)?.ok_or("agent is not connected")?
+        }
+    };
 
     // Read the source within the project root (path-escape guarded).
     let database = codetwin_core::Database::open(&database_path).map_err(|e| e.to_string())?;
@@ -651,6 +676,7 @@ pub async fn agent_review_file(
             tools: Vec::new(),
             max_tokens: Some(700),
             temperature: Some(0.1),
+            response_format: None,
         };
         let cancel = AtomicBool::new(false);
         let (result, _audit) = provider.client.chat(&request, None, &cancel);
@@ -922,6 +948,7 @@ pub async fn agent_chat(
         tools: Vec::new(),
         max_tokens: Some(800),
         temperature: Some(0.3),
+        response_format: None,
     };
     let cancel = AtomicBool::new(false);
     let (result, _audit) = provider.client.chat(&request, None, &cancel);

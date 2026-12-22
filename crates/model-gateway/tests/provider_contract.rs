@@ -175,6 +175,7 @@ fn chat_sends_documented_body_and_returns_validated_tool_calls() {
         tools: tools(),
         max_tokens: Some(512),
         temperature: None,
+        response_format: None,
     };
     let (request, egress) = approved(request);
     let (result, audit) = client(&base).chat(&request, Some(&egress), &AtomicBool::new(false));
@@ -208,6 +209,7 @@ fn cloud_chat_refuses_unapproved_or_altered_payloads_without_network() {
         tools: vec![],
         max_tokens: None,
         temperature: None,
+        response_format: None,
     };
     let (result, _) = c.chat(&request, None, &AtomicBool::new(false));
     assert!(matches!(result, Err(ProviderError::ConsentRequired(_))));
@@ -234,6 +236,7 @@ fn retries_429_and_503_but_not_auth_or_validation_errors() {
         tools: tools(),
         max_tokens: None,
         temperature: None,
+        response_format: None,
     });
     let (result, audit) = client(&base).chat(&request, Some(&egress), &AtomicBool::new(false));
     assert!(result.is_ok());
@@ -264,6 +267,7 @@ fn retry_after_is_honoured_and_rate_limit_spaces_requests() {
         tools: tools(),
         max_tokens: None,
         temperature: None,
+        response_format: None,
     });
     // Server asks for 1 s: the retry waits at least that long.
     let (base, seen) = serve(vec![
@@ -323,6 +327,7 @@ fn laravel_debug_traces_are_never_surfaced() {
         tools: vec![],
         max_tokens: None,
         temperature: None,
+        response_format: None,
     });
     let (result, audit) = client(&base).chat(&request, Some(&egress), &AtomicBool::new(false));
     let err = result.unwrap_err();
@@ -377,6 +382,7 @@ fn streams_reconstruct_content_and_tool_calls_and_detect_truncation() {
         tools: vec![],
         max_tokens: Some(512),
         temperature: None,
+        response_format: None,
     });
     let mut deltas = Vec::new();
     let (result, audit) =

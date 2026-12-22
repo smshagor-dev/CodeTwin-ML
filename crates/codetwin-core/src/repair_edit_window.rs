@@ -53,22 +53,32 @@ impl EditWindow {
         if replacement.is_empty()
             || replacement.len() > MAX_REPLACEMENT_BYTES
             || replacement.contains('\0')
-            || replacement == &source[range.clone()]
+            || replacement.trim_end_matches(['\r', '\n']) == source[range.clone()].trim_end_matches(['\r', '\n'])
+            || (replacement.trim_end_matches(['\r', '\n']).is_empty() && !source[range.clone()].trim().is_empty())
         {
             return Err("Empty, unchanged or oversized window replacement.".into());
         }
-        if range.end < source.len() && !replacement.ends_with('\n') {
-            return Err(
-                "A non-final line window must preserve the following line boundary.".into(),
-            );
+        // The byte range includes the selected lines' EOL, but the model is
+        // asked for source content only. Reattach the exact boundary from the
+        // original window when a following line exists.
+        let boundary = if range.end < source.len() {
+            let original = &source[range.clone()];
+            if original.ends_with("\r\n") { "\r\n" } else { "\n" }
+        } else {
+            ""
+        };
+        let replacement = replacement.trim_end_matches(['\r', '\n']);
+        if replacement.is_empty() {
+            return Err("Replacement has no source content.".into());
         }
-        let size = source.len() - range.len() + replacement.len();
+        let size = source.len() - range.len() + replacement.len() + boundary.len();
         if size > MAX_SOURCE_BYTES {
             return Err("Reconstructed source exceeds 1 MiB.".into());
         }
         let mut result = String::with_capacity(size);
         result.push_str(&source[..range.start]);
         result.push_str(replacement);
+        result.push_str(boundary);
         result.push_str(&source[range.end..]);
         Ok(result)
     }
@@ -143,9 +153,10 @@ mod tests {
             start_line: 2,
             end_line: 2,
         };
-        for replacement in ["", "b\n", "merge", "\0\n"] {
+        for replacement in ["", "b", "\0\n"] {
             assert!(window.replace(source, replacement).is_err());
         }
+        assert_eq!(window.replace(source, "fixed").unwrap(), "a\nfixed\nc");
         assert!(EditWindow {
             start_line: 1,
             end_line: 1
