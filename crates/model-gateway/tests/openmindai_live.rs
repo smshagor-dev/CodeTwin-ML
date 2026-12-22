@@ -75,6 +75,7 @@ fn live_model_discovery_chat_tools_and_stream() {
         tools: vec![],
         max_tokens: Some(1024),
         temperature: None,
+        response_format: None,
     };
     let preview = prepare_egress(Some(&consent()), "openmindai", chat, false).unwrap();
     let egress = approve_preview(&preview, &consent(), &preview.sha256).unwrap();
@@ -100,6 +101,7 @@ fn live_model_discovery_chat_tools_and_stream() {
         tools,
         max_tokens: Some(1024),
         temperature: None,
+        response_format: None,
     };
     let preview = prepare_egress(Some(&consent()), "openmindai", tool_req, false).unwrap();
     let egress = approve_preview(&preview, &consent(), &preview.sha256).unwrap();
@@ -116,6 +118,7 @@ fn live_model_discovery_chat_tools_and_stream() {
         tools: vec![],
         max_tokens: Some(1024),
         temperature: None,
+        response_format: None,
     };
     let preview = prepare_egress(Some(&consent()), "openmindai", stream_req, false).unwrap();
     let egress = approve_preview(&preview, &consent(), &preview.sha256).unwrap();

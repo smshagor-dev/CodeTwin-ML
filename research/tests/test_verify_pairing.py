@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+from contextlib import closing
 import hashlib
 import json
 from pathlib import Path
@@ -38,7 +39,7 @@ class BytePairingTests(unittest.TestCase):
         (self.before / "src/fix.py").write_bytes(self.old)
         (self.after / "src/fix.py").write_bytes(self.new)
         self.db = self.root / "offline.sqlite"
-        with sqlite3.connect(self.db) as conn:
+        with closing(sqlite3.connect(self.db)) as conn:
             conn.executescript("""
                 CREATE TABLE repair_plans (
                     id TEXT, project_id TEXT, finding_id TEXT, status TEXT);
@@ -66,6 +67,7 @@ class BytePairingTests(unittest.TestCase):
             conn.execute("INSERT INTO repair_verification_items VALUES (?,?,?,?,?)",
                          ("run-1", "change-1", "matched", digest(self.new),
                           digest(self.new)))
+            conn.commit()
         self.baseline = export_receipt(self.db, "approved-repair", KEY, COMMIT)
         patch_set = [{"path": "src/fix.py", "base": digest(self.old),
                       "proposed": digest(self.new)}]
@@ -138,9 +140,10 @@ class BytePairingTests(unittest.TestCase):
             self.check()
 
     def test_stored_patch_text_tampering_rejected(self) -> None:
-        with sqlite3.connect(self.db) as conn:
+        with closing(sqlite3.connect(self.db)) as conn:
             conn.execute("UPDATE repair_changes SET proposed_content=?",
                          ("other\n",))
+            conn.commit()
         with self.assertRaisesRegex(PairingError, "proposed bytes"):
             self.check()
 

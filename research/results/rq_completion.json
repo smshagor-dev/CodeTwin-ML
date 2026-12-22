@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "generated_at": "2026-12-19T00:00:00+03:00",
+  "status_definition": "BLOCKED means prerequisites for defensible measurement were unavailable; no result was fabricated.",
+  "RQ1": {"status":"BLOCKED","eligible_cases":0,"independent_projects":0,"policies":[],"repetitions":0,"raw_evidence_paths":[],"quantitative_results":null,"statistical_uncertainty":null,"limitations":["No matched real benchmark patches, held-out adjudication, or baseline receipts."],"answer":null,"remaining_blockers":["licensed benchmark and independent oracles","P0 baseline export","paired P0-P4 execution"]},
+  "RQ2": {"status":"BLOCKED","eligible_cases":0,"independent_projects":0,"policies":[],"repetitions":0,"raw_evidence_paths":[],"quantitative_results":null,"statistical_uncertainty":null,"limitations":["Only synthetic tests exist; no physical mutation study."],"answer":null,"remaining_blockers":["authorized isolated cases","persistent replay experiment","raw before/after mutation evidence"]},
+  "RQ3": {"status":"BLOCKED","eligible_cases":0,"independent_projects":0,"policies":[],"repetitions":0,"raw_evidence_paths":[],"quantitative_results":null,"statistical_uncertainty":null,"limitations":["No independently audited matched cases for ablations."],"answer":null,"remaining_blockers":["P4 matched study","registered ablation execution"]},
+  "RQ4": {"status":"BLOCKED","eligible_cases":0,"independent_projects":0,"policies":[],"repetitions":0,"raw_evidence_paths":[],"quantitative_results":null,"statistical_uncertainty":null,"limitations":["No independent projects, CWE-stratified cases, or resource measurements."],"answer":null,"remaining_blockers":["precision/power analysis inputs","multi-project benchmark","latency and resource instrumentation"]}
+}

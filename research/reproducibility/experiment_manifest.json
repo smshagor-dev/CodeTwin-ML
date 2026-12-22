@@ -1,0 +1,41 @@
+{
+  "schema_version": 1,
+  "study_id": "codetwin-ml-rq1-rq4-2026-12-19",
+  "protocol_status": "engineering_infrastructure_ready_external_validation_blocked",
+  "policies": ["P0", "P1", "P2", "P3", "P3+", "P4"],
+  "repetitions": null,
+  "dataset": {
+    "name": "Vul4Py",
+    "upstream_commit": "f80f861012cb7b7cfeca7323be51d33e72eaf8f3",
+    "catalog_cases": 100,
+    "prepared_cases": 98,
+    "documented_exclusions": ["CVE-2024-47164", "CVE-2024-4941"]
+  },
+  "engineering_validation": {
+    "migration_tooling": "completed",
+    "runner_image": "codetwin/vul4py-runner@sha256:992af5efd865103b70e272c44b96385fe77442680e20a712c304485f770ef31c",
+    "benign_smoke_test": "passed",
+    "research_tests": {
+      "targeted_passed": 46,
+      "complete_suite": {"tests": 267, "passed": 267, "failures": 0, "errors": 0, "expected_skips": 7},
+      "notes": "All Python tests pass. Seven skips are platform/dependency justified, including Windows symlink privilege and Docker-dependent cases."
+    },
+    "rust": {"cargo_fmt_check": "passed", "cargo_check_workspace": "passed", "cargo_clippy": "passed", "targeted_core_test": "passed", "cargo_test_workspace": "passed_sequential_windows", "cargo_test_workspace_command": "cargo test --workspace --locked -j 1 -- --test-threads=1", "cargo_test_workspace_notes": "All executed tests passed; prerequisite-gated browser/framework tests remained ignored."},
+    "frontend": {"typecheck": "passed", "production_build": "passed"},
+    "go_security_engine": {"go_test": "passed"},
+    "github_actions": {"jobs": 14, "executed_steps": 0, "result": "runner_allocation_failure", "evidence": "all inspected jobs have empty step lists and no failure logs"},
+    "optional_validation": {"security_readiness_benchmark": {"status": "passed", "platform": "windows", "cases": 7, "repetitions": 3, "mismatches": 0, "positive_controls": 3, "negative_controls": 6, "inconclusive_controls": 12, "latency_ms": {"min": 1000.6197, "p50": 1508.7475, "p95": 1761.6585, "max": 1771.932}, "limitations": "Synthetic loopback fixtures only; not a population accuracy estimate."}, "autonomous_browser": {"status": "passed", "tests": 6}, "p25_laravel": {"status": "passed", "tests": 5, "route_coverage": "14/20", "workflow_coverage": "10/10"}, "p25_framework_browser": {"status": "passed", "tests": 1}, "p26_ownership": {"status": "passed", "tests": 3, "precision": 1.0, "recall": 1.0, "false_positives": 0, "false_negatives": 0}, "p26_concurrency": {"status": "passed", "tests": 1, "verified_client_max_in_flight": 4}, "local_llm": {"status": "installed_and_live_smoke_passed", "runtime": "Ollama Portable 0.40.24", "model": "qwen2.5-coder:7b", "model_size": "4.7 GB", "endpoint": "http://127.0.0.1:11434/v1/chat/completions", "application_repair_workflow": "not_yet_executed"}, "build_cache_cleanup": {"status": "blocked_by_execution_policy", "preserved": true}}
+  },
+  "eligible_cases": 0,
+  "executed_confirmatory_experiments": false,
+  "raw_evidence": [],
+  "blockers": [
+    "independent oracle approval and held-out oracle custody",
+    "authorized isolated benchmark execution boundary",
+    "per-case license eligibility review",
+    "genuine P0 baseline repair database and exact-byte pairing receipts",
+    "held-out independent adjudication",
+    "protocol-required sample-size/precision justification"
+  ],
+  "rq_status": {"RQ1":"BLOCKED","RQ2":"BLOCKED","RQ3":"BLOCKED","RQ4":"BLOCKED"}
+}

@@ -1,4 +1,5 @@
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
+import packageJson from "../../package.json";
 
 import { validateWebsiteUrl, workspaceApi } from "./api";
 import { Icon, type IconName } from "./Icon";
@@ -374,6 +375,7 @@ export function WorkspaceShell({ route }: { route: WorkspaceRoute }) {
   const modeItems = modeNav[targetMode];
   const moreItems = moreNav.filter((item) => !modeItems.some((m) => m.route === item.route));
   const activeMore = moreItems.find((item) => isActive(item, route));
+  const currentYear = new Date().getFullYear();
 
   function switchMode(next: TargetMode) {
     if (next === targetMode) return;
@@ -411,6 +413,11 @@ export function WorkspaceShell({ route }: { route: WorkspaceRoute }) {
           <NavLinks items={primaryNav} route={route}/>
           <p className="ws-nav-label ws-nav-mode">{targetMode === "local" ? "Local codebase" : "Web target"}</p>
           <NavLinks items={modeItems} route={route}/>
+          <div className="ws-nav-item">
+            <a href={routeHref("repair")} aria-label="Repair" title="Repair" className={window.location.hash.startsWith("#/repair") ? "active" : ""}>
+              <Icon name="code"/><span>Repair</span>
+            </a>
+          </div>
           <p className="ws-nav-label">Account</p>
           <NavLinks items={secondaryNav} route={route}/>
           <details className="ws-sidebar-more">
@@ -493,7 +500,9 @@ export function WorkspaceShell({ route }: { route: WorkspaceRoute }) {
         <span className="ws-status-spacer"/>
         <AgentStatusBadge/>
         {alertCount > 0 && <span className="ws-status-alert"><Icon name="warning" size={13}/>{alertCount}</span>}
+        <span className="ws-status-center">© {currentYear} <a href="https://smshagor.com" target="_blank" rel="noopener noreferrer">Md Shahanur Islam Shagor</a> <span aria-label="love">♥</span> All rights reserved · CodeTwin-ML v{packageJson.version}</span>
         <span>{routeLabel(route)}</span>
+        <a className="ws-status-git" href="https://github.com/smshagor-dev/CodeTwin-ML" target="_blank" rel="noopener noreferrer" aria-label="Get source code on GitHub" title="Get source code on GitHub">⌘ Git</a>
       </footer>
 
       <WebsiteComposer/>

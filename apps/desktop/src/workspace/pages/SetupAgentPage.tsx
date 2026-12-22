@@ -101,6 +101,7 @@ export function SetupAgentPage() {
   const [datasets, setDatasets] = useState<DatasetFile[]>([]);
   const [speed, setSpeed] = useState<Record<string, { mbps: number; etaSec: number }>>({});
   const sampleRef = useRef<Record<string, { bytes: number; t: number }[]>>({});
+  const modelsRef = useRef<ModelFile[]>([]);
 
   const detect = useCallback(async () => {
     setLoading(true);
@@ -118,10 +119,16 @@ export function SetupAgentPage() {
   const refreshModels = useCallback(async () => {
     try {
       const next = JSON.parse(await workspaceApi.agentModelsStatus()) as ModelFile[];
-      setModels(next);
+      // The native downloader renames `.part` to the final file in the
+      // background. During navigation Windows can briefly return an empty
+      // directory snapshot; do not make a known downloaded model disappear
+      // from the UI on that transient read.
+      const stable = next.length === 0 && modelsRef.current.length > 0 ? modelsRef.current : next;
+      modelsRef.current = stable;
+      setModels(stable);
       const now = Date.now();
       const nextSpeed: Record<string, { mbps: number; etaSec: number }> = {};
-      for (const f of next) {
+      for (const f of stable) {
         if (!f.downloading) continue;
         const hist = (sampleRef.current[f.file] ?? []).concat({ bytes: f.bytes, t: now }).slice(-8);
         sampleRef.current[f.file] = hist;

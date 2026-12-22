@@ -540,6 +540,9 @@ impl ChatClient {
         if let Some(t) = request.temperature {
             body["temperature"] = json!(t);
         }
+        if let Some(format) = &request.response_format {
+            body["response_format"] = format.clone();
+        }
         body
     }
 

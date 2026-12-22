@@ -1274,9 +1274,13 @@ fn analyze_brace_language(files: &[SourceFile], spec: &BraceLangSpec) -> Vec<Sec
         .iter()
         .filter(|f| spec.languages.contains(&f.language))
     {
-        let cb = blank_js_comments(file.content);
+        let normalized = file.content.replace("\r\n", "\n").replace('\r', "\n");
+        let cb = blank_js_comments(&normalized);
         let struct_code = blank_str_interiors(&cb);
-        let lines: Vec<&str> = cb.lines().collect();
+        let lines: Vec<&str> = cb
+            .lines()
+            .map(|line| line.strip_suffix('\r').unwrap_or(line))
+            .collect();
         let line_start = line_start_offsets(&lines);
         let ranges = brace_scopes(&struct_code, &spec.header);
         let scope_of = |li: usize| -> Option<usize> {
@@ -1544,9 +1548,13 @@ fn summarize_brace_language(files: &[SourceFile], spec: &BraceLangSpec) -> Vec<F
         .iter()
         .filter(|f| spec.languages.contains(&f.language))
     {
-        let cb = blank_js_comments(file.content);
+        let normalized = file.content.replace("\r\n", "\n").replace('\r', "\n");
+        let cb = blank_js_comments(&normalized);
         let struct_code = blank_str_interiors(&cb);
-        let lines: Vec<&str> = cb.lines().collect();
+        let lines: Vec<&str> = cb
+            .lines()
+            .map(|line| line.strip_suffix('\r').unwrap_or(line))
+            .collect();
         let line_start = line_start_offsets(&lines);
         for func in extract_brace_functions(&struct_code, &line_start, spec) {
             let indices: Vec<usize> = (0..lines.len())
@@ -1828,9 +1836,13 @@ fn run_all_functions(
             .iter()
             .filter(|f| spec.languages.contains(&f.language))
         {
-            let cb = blank_js_comments(file.content);
+            let normalized = file.content.replace("\r\n", "\n").replace('\r', "\n");
+            let cb = blank_js_comments(&normalized);
             let struct_code = blank_str_interiors(&cb);
-            let lines: Vec<&str> = cb.lines().collect();
+            let lines: Vec<&str> = cb
+                .lines()
+                .map(|line| line.strip_suffix('\r').unwrap_or(line))
+                .collect();
             let line_start = line_start_offsets(&lines);
             for func in extract_brace_functions(&struct_code, &line_start, &spec) {
                 let indices: Vec<usize> = (0..lines.len())

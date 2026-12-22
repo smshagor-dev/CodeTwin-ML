@@ -164,6 +164,7 @@ mod tests {
             tools: vec![],
             max_tokens: Some(256),
             temperature: None,
+            response_format: None,
         }
     }
 

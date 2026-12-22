@@ -16,6 +16,8 @@ class StageTests(unittest.TestCase):
             git('init', '-q')
             git('config', 'user.email', 'test@example.invalid')
             git('config', 'user.name', 'test')
+            git('config', 'core.autocrlf', 'false')
+            git('config', 'core.eol', 'lf')
             (repo / 'file.py').write_bytes(b'old\r\n')
             git('add', '.')
             git('commit', '-qm', 'before')
@@ -33,7 +35,12 @@ class StageTests(unittest.TestCase):
                 prepare(repo, before, after, out)
             with self.assertRaises(ValueError):
                 prepare(repo, after, after, root / 'bad')
-            (repo / 'link').symlink_to('file.py')
+            try:
+                (repo / 'link').symlink_to('file.py')
+            except OSError as exc:
+                if getattr(exc, 'winerror', None) == 1314:
+                    self.skipTest('Windows symlink creation requires SeCreateSymbolicLinkPrivilege')
+                raise
             git('add', '.')
             git('commit', '-qm', 'symlink')
             with self.assertRaises(ValueError):

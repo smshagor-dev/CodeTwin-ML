@@ -92,6 +92,25 @@ function rememberWebAuth(id: string) {
 
 const RENDER_STEP = 600;
 const PANEL_KEY = "codetwin.workspace.contextPanel";
+const SELECTED_RUN_KEY = "codetwin.workspace.selectedRun.";
+const REVIEW_STATE_KEY = "codetwin.workspace.review.";
+const TERMINAL_STATE_KEY = "codetwin.workspace.terminal.";
+
+function readReviewState(projectId: string | null): { stats: ReviewStats | null; findings: Record<string, FileFinding[]>; path: string | null } {
+  if (!projectId) return { stats: null, findings: {}, path: null };
+  try {
+    const raw = window.localStorage.getItem(REVIEW_STATE_KEY + projectId);
+    return raw ? JSON.parse(raw) : { stats: null, findings: {}, path: null };
+  } catch { return { stats: null, findings: {}, path: null }; }
+}
+
+function readTerminalState(projectId: string | null): StreamItem[] {
+  if (!projectId) return [];
+  try {
+    const raw = window.localStorage.getItem(TERMINAL_STATE_KEY + projectId);
+    return raw ? JSON.parse(raw) as StreamItem[] : [];
+  } catch { return []; }
+}
 
 function readPref(key: string, fallback: boolean): boolean {
   try {
@@ -449,18 +468,19 @@ export function AssessmentWorkspace() {
   const [webSession, setWebSession] = useState<GuidedSecuritySessionRecord | null>(null);
   const [items, setItems] = useState<StreamItem[]>([]);
   const [scanItems, setScanItems] = useState<StreamItem[]>([]);
-  const [agentItems, setAgentItems] = useState<StreamItem[]>([]);
+  const [agentItems, setAgentItems] = useState<StreamItem[]>(() => readTerminalState(activeProjectId));
   const [agentRunning, setAgentRunning] = useState(false);
-  const [reviewStats, setReviewStats] = useState<ReviewStats | null>(null);
+  const [reviewStats, setReviewStats] = useState<ReviewStats | null>(() => readReviewState(activeProjectId).stats);
   // Per-file AI findings, so the Workspace can show each reviewed page line-by-line.
-  const [reviewFindings, setReviewFindings] = useState<Record<string, FileFinding[]>>({});
-  const [selectedReviewPath, setSelectedReviewPath] = useState<string | null>(null);
+  const [reviewFindings, setReviewFindings] = useState<Record<string, FileFinding[]>>(() => readReviewState(activeProjectId).findings);
+  const [selectedReviewPath, setSelectedReviewPath] = useState<string | null>(() => readReviewState(activeProjectId).path);
   const agentSeq = useRef(0);
   const agentCancel = useRef(false);
   const [summary, setSummary] = useState<AssessmentSummary | null>(null);
   const [filter, setFilter] = useState<StreamFilter>(EMPTY_FILTER);
   const [composing, setComposing] = useState(false);
   const [scanning, setScanning] = useState(false);
+  const [agentConnected, setAgentConnected] = useState(false);
   const [model, setModel] = useState<string>("Local analyzers");
   const [panelOpen, setPanelOpen] = useState(() => readPref(PANEL_KEY, true));
   const [now, setNow] = useState(() => Date.now());
@@ -472,6 +492,19 @@ export function AssessmentWorkspace() {
   const [authConfirmed, setAuthConfirmed] = useState(false);
   const [webAuthChallenge, setWebAuthChallenge] = useState<ScanAuthChallenge | null>(null);
   const [webAuthStatus, setWebAuthStatus] = useState<ScanAuthStatus | "idle">("idle");
+
+  // The scan control reflects the native llama.cpp health check, not a stale
+  // workflow result. This also lets the startup auto-connect finish before a
+  // local scan can be started.
+  useEffect(() => {
+    let cancelled = false;
+    const pollAgent = () => void workspaceApi.agentRuntimeStatus()
+      .then((status) => { if (!cancelled) setAgentConnected(status.connected); })
+      .catch(() => { if (!cancelled) setAgentConnected(false); });
+    pollAgent();
+    const timer = window.setInterval(pollAgent, 2000);
+    return () => { cancelled = true; window.clearInterval(timer); };
+  }, []);
   const [webAuthBusy, setWebAuthBusy] = useState(false);
   const [webAuthMsg, setWebAuthMsg] = useState<string | null>(null);
   // Severity/issue drill-down modal opened from the review stats cards.
@@ -479,6 +512,34 @@ export function AssessmentWorkspace() {
   const reviewSectionRef = useRef<HTMLDivElement | null>(null);
   const website = websites.find((w) => w.id === websiteId) ?? websites[0] ?? null;
   const cursor = useRef(0);
+
+  useEffect(() => {
+    if (!projectId) return;
+    try { window.localStorage.setItem(REVIEW_STATE_KEY + projectId, JSON.stringify({ stats: reviewStats, findings: reviewFindings, path: selectedReviewPath })); } catch { /* local cache is optional */ }
+  }, [projectId, reviewStats, reviewFindings, selectedReviewPath]);
+
+  useEffect(() => {
+    if (!projectId) return;
+    const saved = readReviewState(projectId);
+    if (Object.keys(reviewFindings).length === 0 && Object.keys(saved.findings).length) setReviewFindings(saved.findings);
+    if (!reviewStats && saved.stats) setReviewStats(saved.stats);
+    if (!selectedReviewPath && saved.path) setSelectedReviewPath(saved.path);
+  }, [projectId]);
+
+  useEffect(() => {
+    if (!projectId || !agentItems.length) return;
+    try {
+      // Keep the terminal useful after navigation without allowing a large scan
+      // log to consume the browser storage quota.
+      window.localStorage.setItem(TERMINAL_STATE_KEY + projectId, JSON.stringify(agentItems.slice(-1500)));
+    } catch { /* terminal cache is optional */ }
+  }, [projectId, agentItems]);
+
+  useEffect(() => {
+    if (!projectId) return;
+    const saved = readTerminalState(projectId);
+    if (!agentItems.length && saved.length) setAgentItems(saved);
+  }, [projectId]);
 
   // Open a file's line-by-line annotated review and scroll it into view. Used by
   // both the clickable terminal finding lines and the issue drill-down modal.
@@ -492,12 +553,28 @@ export function AssessmentWorkspace() {
     try {
       const list = await workflowApi.listRuns(projectId);
       setRuns(list);
-      // Do NOT auto-select the latest run: opening a project must not surface an
-      // old assessment. A run shows only when the operator picks one, or starts
-      // an AI review. Keep a still-valid current selection across refreshes.
-      setRunId((current) => (current && list.some((r) => r.id === current) ? current : null));
+      // Keep the selected assessment when the operator visits another menu and
+      // returns. The workspace is a durable working surface, not a fresh page.
+      const remembered = window.localStorage.getItem(SELECTED_RUN_KEY + projectId);
+      setRunId((current) => {
+        // A menu transition can briefly return an empty page while the desktop
+        // backend is refreshing. Never erase the durable selection on that
+        // transient response; the next refresh will hydrate it again.
+        if (list.length === 0) return current ?? remembered ?? null;
+        const next = current && list.some((r) => r.id === current)
+          ? current
+          : remembered && list.some((r) => r.id === remembered)
+            ? remembered
+            : list[0]?.id ?? null;
+        if (next) window.localStorage.setItem(SELECTED_RUN_KEY + projectId, next);
+        return next;
+      });
     } catch (e) { onError(e); }
   }, [projectId, onError]);
+
+  useEffect(() => {
+    if (projectId && runId) window.localStorage.setItem(SELECTED_RUN_KEY + projectId, runId);
+  }, [projectId, runId]);
 
   const loadWebSessions = useCallback(async () => {
     try {
@@ -624,10 +701,9 @@ export function AssessmentWorkspace() {
   // Cancel + clear any running AI-agent review when the project or target changes.
   useEffect(() => {
     agentCancel.current = true;
-    setAgentItems([]);
-    setReviewStats(null);
-    setReviewFindings({});
-    setSelectedReviewPath(null);
+    setAgentItems(readTerminalState(projectId));
+    // Review findings are cached per project so changing menus does not erase
+    // the completed line-by-line result. A new scan explicitly replaces them.
     agentSeq.current = 0;
   }, [projectId, source]);
 
@@ -728,12 +804,18 @@ export function AssessmentWorkspace() {
         // Announce the file BEFORE the (slow) model inference so the terminal
         // shows steady progress instead of appearing frozen on the first file.
         pushAgent(`▸ [${i + 1}/${targets.length}] ${path} — reviewing with the model…`, "running", path);
+        let thinkingTicks = 0;
+        const thinkingTimer = window.setInterval(() => {
+          thinkingTicks++;
+          pushAgent(`   ${path} — model thinking… ${thinkingTicks * 5}s`, "running", path);
+        }, 5000);
         try {
           // Read the source and the agent's findings together.
           const [src, review] = await Promise.all([
             workspaceApi.readSourceFile(id, path).catch(() => null),
             workspaceApi.agentReviewFile(id, path),
           ]);
+          window.clearInterval(thinkingTimer);
           stats.reviewed++;
           stats.lines += review.line_count;
           // Map each line number to its finding for inline marking while scanning.
@@ -786,7 +868,10 @@ export function AssessmentWorkspace() {
             setSelectedReviewPath((cur) => cur ?? path);
           }
           pushAgent(`  ${review.findings.length ? "⚠" : "✓"} ${path}: ${review.findings.length} issue(s) across ${review.line_count.toLocaleString()} line(s)`, review.findings.length ? "running" : "ok", path);
-        } catch (e) { pushAgent(`  review failed for ${path}: ${String(e)}`, "error", path); }
+        } catch (e) {
+          window.clearInterval(thinkingTimer);
+          pushAgent(`  review failed for ${path}: ${String(e)}`, "error", path);
+        }
         setReviewStats({ ...stats });
       }
       pushAgent(`AI agent done — surfaced ${stats.issues} issue(s) across ${stats.reviewed} reviewed file(s) · ${stats.lines.toLocaleString()} lines.`, "ok");
@@ -797,6 +882,10 @@ export function AssessmentWorkspace() {
 
   async function runScanNow() {
     if (!projectId) return;
+    if (!agentConnected) {
+      setToast({ tone: "error", message: "AI agent is still connecting. Scan will be enabled when the model is active." });
+      return;
+    }
     setScanning(true);
     try {
       // Scanning requires an ACTIVE on-device agent. If none is connected, send the
@@ -886,7 +975,10 @@ export function AssessmentWorkspace() {
     ? { id: "agent-review", state: agentRunning ? "running" : "completed", goal: "On-device AI agent review", outcome: agentRunning ? null : "completed", live: agentRunning }
     : null;
   const meta: StreamMeta | null = source === "local"
-    ? (run ? { id: run.id, state: run.state, goal: run.goal, outcome: run.outcome, live: localLive } : agentMeta)
+    // A previous workflow run may still be present in `detail` while the
+    // on-device Agent review is running. The live Agent state must take
+    // precedence, otherwise the terminal incorrectly shows `completed`.
+    ? (agentMeta ?? (run ? { id: run.id, state: run.state, goal: run.goal, outcome: run.outcome, live: localLive } : null))
     : (webSession ? { id: webSession.id, state: webSession.status, goal: "Authorized web assessment · " + webSession.target_url, outcome: ["completed", "failed", "cancelled"].includes(webSession.status) ? webSession.status : null, live: webLive } : null);
   const target = source === "local" ? (project?.display_name ?? "project") : (webSession ? webSession.target_url.replace(/^https?:\/\//, "") : "web target");
 
@@ -964,7 +1056,7 @@ export function AssessmentWorkspace() {
         </div>
         <div className="aw-run-controls">
           {source === "local" && <>
-            <button type="button" className="aw-btn aw-btn-primary" disabled={scanning || !projectId} onClick={() => void runScanNow()}>{scanning ? "Starting…" : "Scan now"}</button>
+            <button type="button" className="aw-btn aw-btn-primary" disabled={scanning || !projectId || !agentConnected} title={agentConnected ? "Start on-device AI review" : "Waiting for the local AI model to connect"} onClick={() => void runScanNow()}>{scanning ? "Starting…" : agentConnected ? "Scan now" : "Connecting agent…"}</button>
             {run?.state === "queued" && <button type="button" className="aw-btn" onClick={() => void control(() => workflowApi.start(run.id))}>Start</button>}
             {(run?.state === "running" || run?.state === "queued") && <button type="button" className="aw-btn" onClick={() => void control(() => workflowApi.pause(run.id))}>Pause</button>}
             {(run?.state === "paused" || run?.state === "blocked") && <button type="button" className="aw-btn" onClick={() => void control(() => workflowApi.resume(run.id))}>Resume</button>}

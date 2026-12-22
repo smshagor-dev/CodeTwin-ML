@@ -170,11 +170,10 @@ use supply_chain_commands::{
 use tauri::{Emitter, Manager};
 use web_security_commands::{
     cancel_web_security_scan, export_full_web_security_jsonl, export_web_security_report,
-    generate_web_security_report,
-    get_web_security_coverage, get_web_security_scan, list_source_routes,
-    list_web_security_endpoints, list_web_security_evidence, list_web_security_findings,
-    list_web_security_scans, list_web_source_endpoint_links, start_web_security_scan,
-    update_web_security_finding_status,
+    generate_web_security_report, get_web_security_coverage, get_web_security_scan,
+    list_source_routes, list_web_security_endpoints, list_web_security_evidence,
+    list_web_security_findings, list_web_security_scans, list_web_source_endpoint_links,
+    start_web_security_scan, update_web_security_finding_status,
 };
 use workflow_commands::{
     assessment_stream_page, assessment_summary, cancel_workflow_run, clear_cloud_provider_token,
