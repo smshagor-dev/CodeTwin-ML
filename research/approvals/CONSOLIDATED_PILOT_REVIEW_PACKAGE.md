@@ -2,6 +2,8 @@
 
 Status: **DRAFT — NOT APPROVED**
 
+Windows-only amendment under review: `research/protocol/windows-only-container-amendment-2026-12-22.md`.
+
 This package combines the Option B exploratory amendment with the registered Option A requirements. It does not contain a reviewer identity, signature, approval, or experimental result.
 
 ## Research questions
