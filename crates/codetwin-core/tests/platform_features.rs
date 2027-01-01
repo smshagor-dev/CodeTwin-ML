@@ -28,14 +28,25 @@ use task_orchestrator::{CancelToken, GlobalLimits, Outcome, RunState};
 
 const SECRET_VALUE: &str = "sk_live_super_secret_value";
 
+// Windows CI runs several real index/database/provider fixtures in one test
+// process. Keep their setup and execution isolated to reduce resource contention.
+#[cfg(windows)]
+static PLATFORM_FIXTURES: Mutex<()> = Mutex::new(());
+
 struct Fixture {
     _root: tempfile::TempDir,
     _data: tempfile::TempDir,
     db_path: std::path::PathBuf,
     project_id: String,
+    #[cfg(windows)]
+    _fixture_guard: std::sync::MutexGuard<'static, ()>,
 }
 
 fn fixture() -> Fixture {
+    #[cfg(windows)]
+    let fixture_guard = PLATFORM_FIXTURES
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let root = tempfile::tempdir().unwrap();
     fs::write(
         root.path().join("app.ts"),
@@ -68,6 +79,8 @@ fn fixture() -> Fixture {
         _root: root,
         _data: data,
         db_path,
+        #[cfg(windows)]
+        _fixture_guard: fixture_guard,
     }
 }
 
@@ -599,8 +612,13 @@ fn model_review_uses_rag_and_compaction_and_falls_back_to_local_with_consent() {
     assert_eq!(
         review.state.to_string(),
         "completed",
-        "{:?}",
-        review.reason_code
+        "review reason: {:?}; task states: {:?}",
+        review.reason_code,
+        detail
+            .tasks
+            .iter()
+            .map(|task| (&task.key, task.state.to_string(), &task.reason_code))
+            .collect::<Vec<_>>()
     );
     let data = &review.output.as_ref().unwrap()["data"];
     assert_eq!(data["route"], "local");
