@@ -141,7 +141,8 @@ fn autonomous_chromium_discovers_spa_routes_and_persists_redacted_events() {
     )
     .unwrap();
     assert_eq!(
-        report.status, "completed",
+        report.status,
+        "completed",
         "reason: {:?}\ncontexts: {:#?}\nfirst observations: {:#?}",
         report.status_reason,
         report.contexts,
