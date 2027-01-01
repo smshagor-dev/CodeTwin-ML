@@ -34,6 +34,14 @@ pub struct WorkbenchRequest {
     profile: String,
     #[serde(default)]
     bearer_token: Option<String>,
+    #[serde(default)]
+    jwt_fixture: Option<JwtFixture>,
+}
+
+#[derive(Deserialize)]
+pub struct JwtFixture {
+    negative_token: String,
+    fixture_marker: String,
 }
 
 struct PendingRequest {
@@ -44,6 +52,7 @@ struct PendingRequest {
     digest: String,
     expires_ms: i64,
     bearer_digest: Option<String>,
+    jwt_digest: Option<String>,
     exact_tls: Option<reqwest::tls::Version>,
 }
 
@@ -73,10 +82,44 @@ pub struct WorkbenchResponse {
     oidc_metadata: Option<web_security_testing::oidc_metadata::OidcMetadataReview>,
     graphql_metadata: Option<web_security_testing::graphql_metadata::GraphqlMetadataReview>,
     tls_version_observed: Option<&'static str>,
+    jwt_runtime: Option<web_security_testing::jwt_runtime::JwtRuntimeReview>,
 }
 
 fn pending() -> &'static Mutex<HashMap<String, PendingRequest>> {
     PENDING.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn compact_jwt(token: &str) -> bool {
+    token.len() <= 8_192
+        && token.split('.').count() == 3
+        && token.split('.').all(|segment| {
+            !segment.is_empty()
+                && segment.bytes().all(|byte| {
+                    byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_')
+                })
+        })
+}
+
+fn jwt_fixture_digest(fixture: &JwtFixture, valid_token: Option<&str>) -> Result<String, String> {
+    let valid = valid_token.ok_or("Supply a valid synthetic JWT.")?;
+    if !compact_jwt(valid)
+        || !compact_jwt(&fixture.negative_token)
+        || valid == fixture.negative_token.as_str()
+        || !fixture.fixture_marker.starts_with("codetwin-fixture-")
+        || fixture.fixture_marker.len() < 18
+        || fixture.fixture_marker.len() > 80
+        || !fixture
+            .fixture_marker
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+    {
+        return Err(
+            "Supply distinct compact synthetic JWTs and a bounded codetwin-fixture marker.".into(),
+        );
+    }
+    let bytes = serde_json::to_vec(&(&fixture.negative_token, &fixture.fixture_marker))
+        .map_err(|_| "Invalid fixture input.")?;
+    Ok(sha256_hex(&bytes))
 }
 
 fn validate_request(request: WorkbenchRequest, now: i64) -> Result<PendingRequest, String> {
@@ -101,7 +144,7 @@ fn validate_request(request: WorkbenchRequest, now: i64) -> Result<PendingReques
     }
     if !matches!(
         request.profile.as_str(),
-        "http" | "oidc_metadata" | "graphql_metadata" | "tls_1_2" | "tls_1_3"
+        "http" | "oidc_metadata" | "graphql_metadata" | "tls_1_2" | "tls_1_3" | "jwt_runtime"
     ) {
         return Err("Unsupported inspection profile.".into());
     }
@@ -115,8 +158,10 @@ fn validate_request(request: WorkbenchRequest, now: i64) -> Result<PendingReques
     {
         return Err("TLS profiles require a query-free HEAD request without credentials.".into());
     }
-    if matches!(request.profile.as_str(), "oidc_metadata" | "graphql_metadata")
-        && (method != Method::GET || request.accept != "application/json" || url.query().is_some())
+    if matches!(
+        request.profile.as_str(),
+        "oidc_metadata" | "graphql_metadata" | "jwt_runtime"
+    ) && (method != Method::GET || request.accept != "application/json" || url.query().is_some())
     {
         return Err("Metadata profiles require a query-free GET URL and JSON Accept.".into());
     }
@@ -131,7 +176,7 @@ fn validate_request(request: WorkbenchRequest, now: i64) -> Result<PendingReques
     // no plaintext bearer token is kept in the plan registry or receipt.
     let bearer_token = request.bearer_token.filter(|token| !token.is_empty());
     if let Some(token) = &bearer_token {
-        if request.profile != "http"
+        if !matches!(request.profile.as_str(), "http" | "jwt_runtime")
             || (method != Method::GET && method != Method::HEAD)
             || url.query().is_some()
             || token.len() > 8_192
@@ -149,6 +194,15 @@ fn validate_request(request: WorkbenchRequest, now: i64) -> Result<PendingReques
     let bearer_digest = bearer_token
         .as_ref()
         .map(|token| sha256_hex(token.as_bytes()));
+    let jwt_digest = match (request.profile.as_str(), request.jwt_fixture.as_ref()) {
+        ("jwt_runtime", Some(fixture)) => {
+            Some(jwt_fixture_digest(fixture, bearer_token.as_deref())?)
+        }
+        ("jwt_runtime", None) => return Err("Supply the synthetic JWT fixture controls.".into()),
+        (_, Some(_)) => return Err("JWT fixture controls require the JWT profile.".into()),
+        (_, None) => None,
+    };
+    let request_limit = if jwt_digest.is_some() { 3 } else { 1 };
     // This workbench accepts ordinary scalar query values, not
     // raw payloads, embedded URLs, credential or arbitrary-header replay.
     for (name, value) in url.query_pairs() {
@@ -184,6 +238,7 @@ fn validate_request(request: WorkbenchRequest, now: i64) -> Result<PendingReques
             &request.accept,
             &request.profile,
             bearer_digest.is_some(),
+            request_limit,
             expires_ms,
         ))
         .map_err(|error| error.to_string())?
@@ -196,7 +251,7 @@ fn validate_request(request: WorkbenchRequest, now: i64) -> Result<PendingReques
         allowed_paths: vec!["/".into()],
         excluded_paths: Vec::new(),
         max_crawl_depth: 0,
-        max_requests: 1,
+        max_requests: request_limit,
         concurrency: 1,
         timeout_ms: 10_000,
         response_limit_bytes: MAX_RESPONSE,
@@ -216,6 +271,7 @@ fn validate_request(request: WorkbenchRequest, now: i64) -> Result<PendingReques
         digest,
         expires_ms,
         bearer_digest,
+        jwt_digest,
         exact_tls,
     })
 }
@@ -255,7 +311,7 @@ pub fn prepare_web_workbench_request(
         accept: entry.accept.clone(),
         profile: entry.profile.clone(),
         expires_ms: entry.expires_ms,
-        request_limit: 1,
+        request_limit: entry.scope.max_requests,
         response_limit_bytes: MAX_RESPONSE,
         credential_mode: if entry.bearer_digest.is_some() {
             "test_bearer"
@@ -296,6 +352,7 @@ pub async fn execute_web_workbench_request(
     digest: String,
     approved: bool,
     bearer_token: Option<String>,
+    jwt_fixture: Option<JwtFixture>,
     state: tauri::State<'_, AppState>,
 ) -> Result<WorkbenchResponse, String> {
     if !approved {
@@ -322,6 +379,13 @@ pub async fn execute_web_workbench_request(
     {
         return Err("Credential does not match the reviewed request.".into());
     }
+    let submitted_jwt_digest = jwt_fixture
+        .as_ref()
+        .map(|fixture| jwt_fixture_digest(fixture, bearer_token.as_deref()))
+        .transpose()?;
+    if submitted_jwt_digest != entry.jwt_digest {
+        return Err("JWT fixture does not match the reviewed request.".into());
+    }
     let database_path = state.database_path.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let _guard = guard;
@@ -334,11 +398,13 @@ pub async fn execute_web_workbench_request(
             bearer_token,
             ..AuthContext::default()
         };
+        let budget = RequestBudget::new(policy.config().max_requests);
+        let cancelled = Arc::new(AtomicBool::new(false));
         let mut requester = ScopedRequester::new(
-            policy,
+            policy.clone(),
             auth,
-            RequestBudget::new(1),
-            Arc::new(AtomicBool::new(false)),
+            budget.clone(),
+            cancelled.clone(),
         );
         if let Some(version) = entry.exact_tls {
             requester = requester.with_exact_tls_version(version);
@@ -352,6 +418,46 @@ pub async fn execute_web_workbench_request(
                     "Scoped request could not be completed."
                 }
             })?;
+        let jwt_runtime = jwt_fixture.map(|fixture| {
+            use web_security_testing::jwt_runtime::{baseline_usable, inspect, review};
+            let valid = inspect(&response, &fixture.fixture_marker);
+            let send_control = |auth: AuthContext| {
+                if now_ms() >= entry.expires_ms
+                    || require_fresh_active_scope(&database, policy.config()).is_err()
+                {
+                    return None;
+                }
+                let sender = ScopedRequester::new(
+                    policy.clone(),
+                    auth,
+                    budget.clone(),
+                    cancelled.clone(),
+                );
+                sender
+                    .send(Method::GET, &url, None, &[("accept", "application/json")])
+                    .ok()
+                    .map(|observed| inspect(&observed, &fixture.fixture_marker))
+            };
+            let anonymous = baseline_usable(&valid)
+                .then(|| send_control(AuthContext::default()))
+                .flatten();
+            // The negative control is supplied by the owner; never manufacture
+            // variants of a credential or attempt to infer cryptographic keys.
+            let negative = anonymous
+                .as_ref()
+                .filter(|control| {
+                    control.complete
+                        && matches!(control.http_status, 401 | 403)
+                        && !control.fixture_observed
+                })
+                .and_then(|_| {
+                    send_control(AuthContext {
+                        bearer_token: Some(fixture.negative_token.clone()),
+                        ..AuthContext::default()
+                    })
+                });
+            review(valid, anonymous, negative)
+        });
         let mut header_names: Vec<_> = response
             .headers
             .iter()
@@ -391,6 +497,7 @@ pub async fn execute_web_workbench_request(
                 "tls_1_3" => Some("TLS 1.3"),
                 _ => None,
             },
+            jwt_runtime,
         })
     })
     .await
@@ -409,6 +516,7 @@ mod tests {
             authorization_confirmed: true,
             profile: "http".into(),
             bearer_token: None,
+            jwt_fixture: None,
         }
     }
 
@@ -463,6 +571,30 @@ mod tests {
         let mut input = request("https://example.com/graphql", "GET");
         input.profile = "graphql_metadata".into();
         input.bearer_token = Some("fixture-test-token".into());
+        assert!(validate_request(input, 10).is_err());
+    }
+
+    #[test]
+    fn jwt_controls_require_query_free_get_and_distinct_fixture_tokens() {
+        let mut input = request("https://example.com/api/fixture", "GET");
+        input.profile = "jwt_runtime".into();
+        input.bearer_token = Some("fixture.valid.signature".into());
+        input.jwt_fixture = Some(JwtFixture {
+            negative_token: "fixture.negative.signature".into(),
+            fixture_marker: "codetwin-fixture-demo".into(),
+        });
+        let entry = validate_request(input, 10).unwrap();
+        assert_eq!(entry.scope.max_requests, 3);
+        assert!(entry.jwt_digest.is_some());
+        assert!(!entry.digest.contains("fixture.valid.signature"));
+
+        let mut input = request("https://example.com/api/fixture", "GET");
+        input.profile = "jwt_runtime".into();
+        input.bearer_token = Some("fixture.valid.signature".into());
+        input.jwt_fixture = Some(JwtFixture {
+            negative_token: "fixture.valid.signature".into(),
+            fixture_marker: "codetwin-fixture-demo".into(),
+        });
         assert!(validate_request(input, 10).is_err());
     }
 

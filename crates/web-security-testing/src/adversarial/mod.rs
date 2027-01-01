@@ -347,9 +347,9 @@ fn validate(a: &Assessment) -> Result<ScopePolicy, String> {
     if matches!(a.environment, SandboxEnvironment::Staging)
         && (target.scheme() != "https"
             || !matches!(target.host(), Some(url::Host::Domain(_)))
-            || target.host_str().is_some_and(|host| {
-                host == "localhost" || host.ends_with(".localhost")
-            })
+            || target
+                .host_str()
+                .is_some_and(|host| host == "localhost" || host.ends_with(".localhost"))
             || a.scope.allow_private_networks
             || a.scope.enable_timing_probes
             || a.scope.timeout_ms > 30_000)

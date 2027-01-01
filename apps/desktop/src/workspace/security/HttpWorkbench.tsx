@@ -3,13 +3,14 @@ import { invoke } from "@tauri-apps/api/core";
 
 type Method = "GET" | "HEAD" | "OPTIONS";
 type Accept = "*/*" | "application/json" | "text/html";
-type Profile = "http" | "oidc_metadata" | "graphql_metadata" | "tls_1_2" | "tls_1_3";
+type Profile = "http" | "oidc_metadata" | "graphql_metadata" | "tls_1_2" | "tls_1_3" | "jwt_runtime";
 const profileLabels: Record<Profile, string> = {
   http: "HTTP metadata",
   oidc_metadata: "OIDC discovery review",
   graphql_metadata: "GraphQL root schema review",
   tls_1_2: "TLS 1.2 negotiation",
   tls_1_3: "TLS 1.3 negotiation",
+  jwt_runtime: "Synthetic JWT runtime controls",
 };
 type Plan = {
   id: string;
@@ -23,6 +24,7 @@ type Plan = {
   response_limit_bytes: number;
   credential_mode: "anonymous" | "test_bearer";
 };
+type JwtControl = { http_status: number; fixture_observed: boolean; complete: boolean };
 type Response = {
   status: number;
   elapsed_ms: number;
@@ -32,6 +34,7 @@ type Response = {
   header_names: string[];
   redirects_followed: boolean;
   tls_version_observed: string | null;
+  jwt_runtime: { status: string; valid: JwtControl; anonymous: JwtControl | null; negative: JwtControl | null } | null;
   oidc_metadata: { status: string; observations: { check: string; status: string; detail: string }[] } | null;
   graphql_metadata: { status: string; query_root_declared: boolean | null; mutation_root_declared: boolean | null; subscription_root_declared: boolean | null } | null;
 };
@@ -44,6 +47,8 @@ export function HttpWorkbench() {
   const [profile, setProfile] = useState<Profile>("http");
   const [authorized, setAuthorized] = useState(false);
   const [bearer, setBearer] = useState("");
+  const [negativeToken, setNegativeToken] = useState("");
+  const [fixtureMarker, setFixtureMarker] = useState("");
   const [plan, setPlan] = useState<Plan | null>(null);
   const [current, setCurrent] = useState<Result | null>(null);
   const [previous, setPrevious] = useState<Result | null>(null);
@@ -64,6 +69,7 @@ export function HttpWorkbench() {
         request: {
           url: url.trim(), method, accept, authorization_confirmed: authorized, profile,
           ...(bearer ? { bearer_token: bearer } : {}),
+          ...(profile === "jwt_runtime" ? { jwt_fixture: { negative_token: negativeToken, fixture_marker: fixtureMarker } } : {}),
         },
       }));
     } catch (reason) {
@@ -78,12 +84,15 @@ export function HttpWorkbench() {
     const reviewed = plan;
     setPlan(null); // Single-use approval, even when execution fails.
     setBearer("");
+    setNegativeToken("");
+    setFixtureMarker("");
     setError(null);
     setBusy(true);
     try {
       const response = await invoke<Response>("execute_web_workbench_request", {
         id: reviewed.id, digest: reviewed.digest, approved: true,
         ...(reviewed.credential_mode === "test_bearer" ? { bearerToken: bearer } : {}),
+        ...(reviewed.profile === "jwt_runtime" ? { jwtFixture: { negative_token: negativeToken, fixture_marker: fixtureMarker } } : {}),
       });
       setPrevious(current);
       setCurrent({ plan: reviewed, response });
@@ -113,8 +122,10 @@ export function HttpWorkbench() {
               const tls = next === "tls_1_2" || next === "tls_1_3";
               setMethod(tls ? "HEAD" : "GET");
               setAccept(tls ? "*/*" : "application/json");
-              setBearer("");
             }
+            setBearer("");
+            setNegativeToken("");
+            setFixtureMarker("");
             invalidate();
           }}>
             <option value="http">General HTTP metadata</option>
@@ -122,11 +133,13 @@ export function HttpWorkbench() {
             <option value="graphql_metadata">GraphQL root schema visibility</option>
             <option value="tls_1_2">TLS 1.2 negotiation</option>
             <option value="tls_1_3">TLS 1.3 negotiation</option>
+            <option value="jwt_runtime">Synthetic JWT runtime controls</option>
           </select>
         </div>
         {profile === "oidc_metadata" && <p className="soc-muted">Supply your issuer's discovery URL ending in /.well-known/openid-configuration. No login, token or key endpoint will be contacted.</p>}
         {profile === "graphql_metadata" && <p className="soc-muted">Supply your exact query-free GraphQL API URL. One fixed shallow schema query will be sent; no mutation, subscription or arbitrary operation is supported.</p>}
         {(profile === "tls_1_2" || profile === "tls_1_3") && <p className="soc-muted">One HTTPS HEAD request, restricted to the selected TLS version. Certificate and hostname verification remain enabled. Transport failure is inconclusive; this does not enumerate cipher suites.</p>}
+        {profile === "jwt_runtime" && <p className="soc-muted">Use a disposable protected fixture endpoint whose successful JSON response contains the exact test marker in the codetwin_fixture field. At most three read-only requests: valid test JWT, anonymous control, and your known-invalid test JWT. No tokens are generated or modified.</p>}
         <div className="ws-field">
           <label htmlFor="workbench-url">Request URL</label>
           <input id="workbench-url" value={url} placeholder="https://your-authorized-site.example/api/items" disabled={busy} onChange={(event) => { setUrl(event.target.value); invalidate(); }}/>
@@ -145,19 +158,29 @@ export function HttpWorkbench() {
             </select>
           </div>
         </div>
-        {profile === "http" && method !== "OPTIONS" && (
+        {(profile === "http" || profile === "jwt_runtime") && method !== "OPTIONS" && (
           <div className="ws-field">
-            <label htmlFor="workbench-bearer">Optional test bearer credential</label>
+            <label htmlFor="workbench-bearer">{profile === "jwt_runtime" ? "Valid synthetic JWT" : "Optional test bearer credential"}</label>
             <input id="workbench-bearer" type="password" autoComplete="off" maxLength={8192} value={bearer} disabled={busy} onChange={(event) => { setBearer(event.target.value); invalidate(); }}/>
             <p className="soc-muted">Use a disposable test-account token with a query-free GET or HEAD. The credential is not shown in the approval or response and is cleared from this form when sent.</p>
           </div>
         )}
+        {profile === "jwt_runtime" && <>
+          <div className="ws-field">
+            <label htmlFor="workbench-negative">Known-invalid synthetic JWT</label>
+            <input id="workbench-negative" type="password" autoComplete="off" maxLength={8192} value={negativeToken} disabled={busy} onChange={(event) => { setNegativeToken(event.target.value); invalidate(); }}/>
+          </div>
+          <div className="ws-field">
+            <label htmlFor="workbench-marker">Synthetic response marker</label>
+            <input id="workbench-marker" placeholder="codetwin-fixture-demo" maxLength={80} value={fixtureMarker} disabled={busy} onChange={(event) => { setFixtureMarker(event.target.value); invalidate(); }}/>
+          </div>
+        </>}
         <label className="ws-check-field">
           <input type="checkbox" checked={authorized} disabled={busy} onChange={(event) => { setAuthorized(event.target.checked); invalidate(); }}/>
           <span>I control this target and authorize this read-only request.</span>
         </label>
         <div className="soc-actions">
-          <button className="ws-button ws-button-primary" disabled={busy || !authorized || !url.trim()} onClick={() => void prepare()}>Review request</button>
+          <button className="ws-button ws-button-primary" disabled={busy || !authorized || !url.trim() || (profile === "jwt_runtime" && (!bearer || !negativeToken || !fixtureMarker))} onClick={() => void prepare()}>Review request</button>
         </div>
         {error && <p className="soc-error" role="alert">{error}</p>}
       </div>
@@ -166,10 +189,10 @@ export function HttpWorkbench() {
           <header><h2>Review exact request</h2></header>
           <p className="mal-mono">{plan.method} {plan.url}</p>
           <p>Accept: {plan.accept} · {profileLabels[plan.profile]}</p>
-          <p className="soc-muted">{plan.request_limit} request, up to {plan.response_limit_bytes.toLocaleString()} response bytes. No redirects or retries. {plan.credential_mode === "test_bearer" ? "Uses the supplied test bearer credential." : "Anonymous."} Approval expires at {new Date(plan.expires_ms).toLocaleTimeString()}.</p>
+          <p className="soc-muted">{plan.request_limit} request{plan.request_limit === 1 ? "" : "s"}, up to {plan.response_limit_bytes.toLocaleString()} response bytes. No redirects or retries. {plan.credential_mode === "test_bearer" ? "Uses the supplied test bearer credential." : "Anonymous."} Approval expires at {new Date(plan.expires_ms).toLocaleTimeString()}.</p>
           <div className="soc-actions">
             <button className="ws-button ws-button-primary" disabled={busy || !authorized} onClick={() => void execute()}>Approve and send</button>
-            <button className="ws-button ws-button-secondary" disabled={busy} onClick={() => { invalidate(); setBearer(""); }}>Cancel review</button>
+            <button className="ws-button ws-button-secondary" disabled={busy} onClick={() => { invalidate(); setBearer(""); setNegativeToken(""); setFixtureMarker(""); }}>Cancel review</button>
           </div>
         </div>
       )}
@@ -205,6 +228,19 @@ export function HttpWorkbench() {
             <p>Query root declared: yes. Mutation root declared: {current.response.graphql_metadata.mutation_root_declared ? "yes" : "no"}. Subscription root declared: {current.response.graphql_metadata.subscription_root_declared ? "yes" : "no"}.</p>
           ) : <p className="soc-muted">No complete schema observation. Disabled introspection, authorization denial or transport failure is inconclusive.</p>}
           <p className="soc-muted">Visibility alone is not a vulnerability. No object access, authorization, mutation or subscription behavior was verified.</p>
+        </div>
+      )}
+      {current?.response.jwt_runtime && (
+        <div className="soc-section" aria-label="Synthetic JWT runtime evidence">
+          <header><h2>JWT fixture controls</h2></header>
+          <p>Result: {current.response.jwt_runtime.status.replaceAll("_", " ")}</p>
+          <ul>
+            {(["valid", "anonymous", "negative"] as const).map((label) => {
+              const control = current.response.jwt_runtime?.[label];
+              return <li key={label}>{label}: {control ? `HTTP ${control.http_status}; fixture marker ${control.fixture_observed ? "observed" : "not observed"}; ${control.complete ? "complete" : "partial"} response` : "not observed"}</li>;
+            })}
+          </ul>
+          <p className="soc-muted">Only this declared test fixture was checked. The invalid token's reason for rejection, token signature policy, issuer and audience enforcement are not independently established.</p>
         </div>
       )}
       {current && previous && (

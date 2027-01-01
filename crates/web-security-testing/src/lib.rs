@@ -9,6 +9,7 @@ mod discover;
 pub use discover::extract_links_for_queue;
 mod evidence;
 pub mod graphql_metadata;
+pub mod jwt_runtime;
 mod javascript;
 pub mod oidc_metadata;
 mod operator;
