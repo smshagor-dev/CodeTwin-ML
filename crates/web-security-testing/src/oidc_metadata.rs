@@ -77,7 +77,11 @@ pub fn review_oidc_metadata(
     else {
         return unknown();
     };
-    let expected_issuer = format!("{}{}", discovery.origin().ascii_serialization(), issuer_path);
+    let expected_issuer = format!(
+        "{}{}",
+        discovery.origin().ascii_serialization(),
+        issuer_path
+    );
     let mut observations = Vec::new();
     let issuer_matches = document["issuer"].as_str() == Some(expected_issuer.as_str())
         && https_endpoint(document.get("issuer"));
@@ -92,7 +96,11 @@ pub fn review_oidc_metadata(
     });
     for field in ["authorization_endpoint", "token_endpoint", "jwks_uri"] {
         observations.push(if https_endpoint(document.get(field)) {
-            observation(field, "observed", "An HTTPS URL was declared; it was not contacted.")
+            observation(
+                field,
+                "observed",
+                "An HTTPS URL was declared; it was not contacted.",
+            )
         } else {
             // Fixed messages only, never reflect supplied metadata values.
             observation(
@@ -102,15 +110,17 @@ pub fn review_oidc_metadata(
             )
         });
     }
-    observations.push(if has_array_value(&document, "code_challenge_methods_supported", "S256") {
-        observation("pkce_s256", "observed", "Metadata advertises S256 PKCE.")
-    } else {
-        observation(
+    observations.push(
+        if has_array_value(&document, "code_challenge_methods_supported", "S256") {
+            observation("pkce_s256", "observed", "Metadata advertises S256 PKCE.")
+        } else {
+            observation(
             "pkce_s256",
             "review",
             "S256 PKCE is not advertised; absence alone does not establish missing enforcement.",
         )
-    });
+        },
+    );
     if has_array_value(&document, "id_token_signing_alg_values_supported", "none") {
         observations.push(observation(
             "id_token_signing",
@@ -151,18 +161,36 @@ mod tests {
             false,
         );
         assert_eq!(result.status, "metadata_observed");
-        assert!(result.observations.iter().all(|item| item.status == "observed"));
+        assert!(result
+            .observations
+            .iter()
+            .all(|item| item.status == "observed"));
     }
 
     #[test]
     fn partial_wrong_or_non_json_metadata_is_not_verified() {
         let target = "https://identity.example.test/.well-known/openid-configuration";
-        assert_eq!(review_oidc_metadata(target, 200, b"{}", true).status, "unverified");
-        assert_eq!(review_oidc_metadata(target, 403, b"{}", false).status, "unverified");
-        assert_eq!(review_oidc_metadata(target, 200, b"not-json", false).status, "unverified");
+        assert_eq!(
+            review_oidc_metadata(target, 200, b"{}", true).status,
+            "unverified"
+        );
+        assert_eq!(
+            review_oidc_metadata(target, 403, b"{}", false).status,
+            "unverified"
+        );
+        assert_eq!(
+            review_oidc_metadata(target, 200, b"not-json", false).status,
+            "unverified"
+        );
         let risk = br#"{"issuer":"http://identity.example.test","id_token_signing_alg_values_supported":["none"]}"#;
         let review = review_oidc_metadata(target, 200, risk, false);
-        assert!(review.observations.iter().any(|item| item.check == "issuer" && item.status == "review"));
-        assert!(review.observations.iter().any(|item| item.check == "id_token_signing"));
+        assert!(review
+            .observations
+            .iter()
+            .any(|item| item.check == "issuer" && item.status == "review"));
+        assert!(review
+            .observations
+            .iter()
+            .any(|item| item.check == "id_token_signing"));
     }
 }

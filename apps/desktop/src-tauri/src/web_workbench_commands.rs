@@ -66,6 +66,7 @@ pub struct WorkbenchResponse {
     header_names: Vec<String>,
     redirects_followed: bool,
     oidc_metadata: Option<web_security_testing::oidc_metadata::OidcMetadataReview>,
+    graphql_metadata: Option<web_security_testing::graphql_metadata::GraphqlMetadataReview>,
 }
 
 fn pending() -> &'static Mutex<HashMap<String, PendingRequest>> {
@@ -88,18 +89,25 @@ fn validate_request(request: WorkbenchRequest, now: i64) -> Result<PendingReques
     ) {
         return Err("Unsupported Accept header.".into());
     }
-    let url = normalize_url(&request.url).map_err(|error| error.to_string())?;
+    let mut url = normalize_url(&request.url).map_err(|error| error.to_string())?;
     if url.scheme() != "https" || potentially_mutating_navigation(&url) {
         return Err("Only non-mutating HTTPS navigation is supported.".into());
     }
-    if !matches!(request.profile.as_str(), "http" | "oidc_metadata")
-        || (request.profile == "oidc_metadata"
-            && (method != Method::GET
-                || request.accept != "application/json"
-                || url.query().is_some()
-                || !url.path().ends_with("/.well-known/openid-configuration")))
+    if !matches!(
+        request.profile.as_str(),
+        "http" | "oidc_metadata" | "graphql_metadata"
+    ) {
+        return Err("Unsupported inspection profile.".into());
+    }
+    if request.profile != "http"
+        && (method != Method::GET || request.accept != "application/json" || url.query().is_some())
     {
-        return Err("OIDC metadata review requires a query-free GET discovery URL and JSON Accept.".into());
+        return Err("Metadata profiles require a query-free GET URL and JSON Accept.".into());
+    }
+    if request.profile == "oidc_metadata"
+        && !url.path().ends_with("/.well-known/openid-configuration")
+    {
+        return Err("OIDC review requires the exact issuer discovery URL.".into());
     }
     // This first workbench version accepts ordinary scalar query values, not
     // raw payloads, embedded URLs, credential or arbitrary-header replay.
@@ -120,6 +128,14 @@ fn validate_request(request: WorkbenchRequest, now: i64) -> Result<PendingReques
     if redact_url(&url).contains("redacted") {
         return Err("Credentials and sensitive query parameters are not supported.".into());
     }
+    if request.profile == "graphql_metadata" {
+        // This fixed shallow GraphQL query contains no user-generated operation,
+        // arguments, mutation, subscription or depth/alias expansion.
+        url.query_pairs_mut().append_pair(
+            "query",
+            web_security_testing::graphql_metadata::ROOT_SCHEMA_QUERY,
+        );
+    }
     let expires_ms = now.saturating_add(TTL_MS);
     let digest = sha256_hex(
         serde_json::to_vec(&(
@@ -129,8 +145,8 @@ fn validate_request(request: WorkbenchRequest, now: i64) -> Result<PendingReques
             &request.profile,
             expires_ms,
         ))
-            .map_err(|error| error.to_string())?
-            .as_slice(),
+        .map_err(|error| error.to_string())?
+        .as_slice(),
     );
     let scope = ScopeConfig {
         target_url: url.to_string(),
@@ -270,6 +286,13 @@ pub async fn execute_web_workbench_request(
                 response.truncated,
             )
         });
+        let graphql_metadata = (entry.profile == "graphql_metadata").then(|| {
+            web_security_testing::graphql_metadata::review_graphql_metadata(
+                response.status,
+                &response.body,
+                response.truncated,
+            )
+        });
         Ok(WorkbenchResponse {
             status: response.status,
             elapsed_ms: response.elapsed_ms,
@@ -279,6 +302,7 @@ pub async fn execute_web_workbench_request(
             header_names,
             redirects_followed: false,
             oidc_metadata,
+            graphql_metadata,
         })
     })
     .await
@@ -310,6 +334,24 @@ mod tests {
         let mut unapproved = request("https://example.com/", "GET");
         unapproved.authorization_confirmed = false;
         assert!(validate_request(unapproved, 10).is_err());
+    }
+
+    #[test]
+    fn graphql_profile_constructs_only_the_fixed_query() {
+        let mut input = request("https://example.com/graphql", "GET");
+        input.profile = "graphql_metadata".into();
+        let entry = validate_request(input, 10).expect("fixed query");
+        let url = normalize_url(&entry.scope.target_url).unwrap();
+        let pairs: Vec<_> = url.query_pairs().collect();
+        assert_eq!(pairs.len(), 1);
+        assert_eq!(pairs[0].0, "query");
+        assert_eq!(
+            pairs[0].1,
+            web_security_testing::graphql_metadata::ROOT_SCHEMA_QUERY
+        );
+        let mut input = request("https://example.com/graphql?query=custom", "GET");
+        input.profile = "graphql_metadata".into();
+        assert!(validate_request(input, 10).is_err());
     }
 
     #[test]

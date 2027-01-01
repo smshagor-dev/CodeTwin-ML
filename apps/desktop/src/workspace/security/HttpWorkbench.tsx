@@ -3,7 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 
 type Method = "GET" | "HEAD" | "OPTIONS";
 type Accept = "*/*" | "application/json" | "text/html";
-type Profile = "http" | "oidc_metadata";
+type Profile = "http" | "oidc_metadata" | "graphql_metadata";
 type Plan = {
   id: string;
   digest: string;
@@ -24,6 +24,7 @@ type Response = {
   header_names: string[];
   redirects_followed: boolean;
   oidc_metadata: { status: string; observations: { check: string; status: string; detail: string }[] } | null;
+  graphql_metadata: { status: string; query_root_declared: boolean | null; mutation_root_declared: boolean | null; subscription_root_declared: boolean | null } | null;
 };
 type Result = { plan: Plan; response: Response };
 
@@ -91,14 +92,16 @@ export function HttpWorkbench() {
           <select id="workbench-profile" value={profile} disabled={busy} onChange={(event) => {
             const next = event.target.value as Profile;
             setProfile(next);
-            if (next === "oidc_metadata") { setMethod("GET"); setAccept("application/json"); }
+            if (next !== "http") { setMethod("GET"); setAccept("application/json"); }
             invalidate();
           }}>
             <option value="http">General HTTP metadata</option>
             <option value="oidc_metadata">OIDC discovery configuration</option>
+            <option value="graphql_metadata">GraphQL root schema visibility</option>
           </select>
         </div>
         {profile === "oidc_metadata" && <p className="soc-muted">Supply your issuer's discovery URL ending in /.well-known/openid-configuration. No login, token or key endpoint will be contacted.</p>}
+        {profile === "graphql_metadata" && <p className="soc-muted">Supply your exact query-free GraphQL API URL. One fixed shallow schema query will be sent; no mutation, subscription or arbitrary operation is supported.</p>}
         <div className="ws-field">
           <label htmlFor="workbench-url">Request URL</label>
           <input id="workbench-url" value={url} placeholder="https://your-authorized-site.example/api/items" disabled={busy} onChange={(event) => { setUrl(event.target.value); invalidate(); }}/>
@@ -106,7 +109,7 @@ export function HttpWorkbench() {
         <div className="ws-grid">
           <div className="ws-field">
             <label htmlFor="workbench-method">Method</label>
-            <select id="workbench-method" value={method} disabled={busy || profile === "oidc_metadata"} onChange={(event) => { setMethod(event.target.value as Method); invalidate(); }}>
+            <select id="workbench-method" value={method} disabled={busy || profile !== "http"} onChange={(event) => { setMethod(event.target.value as Method); invalidate(); }}>
               {(["GET", "HEAD", "OPTIONS"] as const).map((value) => <option key={value}>{value}</option>)}
             </select>
           </div>
@@ -130,7 +133,7 @@ export function HttpWorkbench() {
         <div className="soc-section" aria-label="Reviewed HTTP request">
           <header><h2>Review exact request</h2></header>
           <p className="mal-mono">{plan.method} {plan.url}</p>
-          <p>Accept: {plan.accept} · {plan.profile === "oidc_metadata" ? "OIDC discovery review" : "HTTP metadata"}</p>
+          <p>Accept: {plan.accept} · {plan.profile === "oidc_metadata" ? "OIDC discovery review" : plan.profile === "graphql_metadata" ? "GraphQL root schema review" : "HTTP metadata"}</p>
           <p className="soc-muted">{plan.request_limit} request, up to {plan.response_limit_bytes.toLocaleString()} response bytes. No redirects, retries or credentials. Approval expires at {new Date(plan.expires_ms).toLocaleTimeString()}.</p>
           <div className="soc-actions">
             <button className="ws-button ws-button-primary" disabled={busy || !authorized} onClick={() => void execute()}>Approve and send</button>
@@ -158,6 +161,15 @@ export function HttpWorkbench() {
           <ul>{current.response.oidc_metadata.observations.map((observation) => (
             <li key={observation.check}><strong>{observation.check.replaceAll("_", " ")} — {observation.status}</strong>: {observation.detail}</li>
           ))}</ul>
+        </div>
+      )}
+      {current?.response.graphql_metadata && (
+        <div className="soc-section" aria-label="GraphQL schema observations">
+          <header><h2>GraphQL root schema visibility</h2></header>
+          {current.response.graphql_metadata.status === "metadata_observed" ? (
+            <p>Query root declared: yes. Mutation root declared: {current.response.graphql_metadata.mutation_root_declared ? "yes" : "no"}. Subscription root declared: {current.response.graphql_metadata.subscription_root_declared ? "yes" : "no"}.</p>
+          ) : <p className="soc-muted">No complete schema observation. Disabled introspection, authorization denial or transport failure is inconclusive.</p>}
+          <p className="soc-muted">Visibility alone is not a vulnerability. No object access, authorization, mutation or subscription behavior was verified.</p>
         </div>
       )}
       {current && previous && (

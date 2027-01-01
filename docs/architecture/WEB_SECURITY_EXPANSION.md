@@ -1,0 +1,50 @@
+# Approval-gated web security expansion
+
+## Release boundary
+
+This is an incremental engineering effort, not a claim of exhaustive vulnerability detection, OWASP WSTG compliance, or production-ready general-purpose penetration testing. The live desktop scanner and manual workbench require fresh HTTPS proof for one exact public origin; the proof expires after 24 hours. Generic live active checks use read-only methods. The separate owner-defined synthetic local/staging contract engine remains the location for explicitly approved mutations. Scope, DNS pinning, redirect handling and request limits remain enforced in the native transport. Proof is checked at scan/retest start; continuous revocation of a running scan is not yet implemented.
+
+The HTTP workbench takes an explicit authorization confirmation, prepares an immutable request and returns a five-minute, single-use plan. The native executor consumes the approved digest, rechecks proof, sends one HTTPS request without automatic retries/redirects, and retains only response metadata in memory. It does not expose raw body, cookies or arbitrary headers. A body hash is for comparison, not a security verdict; truncated bodies are explicitly inconclusive.
+
+OIDC discovery review and GraphQL root visibility are limited profiles on this same approved workbench. OIDC reads only the operator-supplied discovery document. GraphQL sends one fixed shallow read-only root-schema query. Neither claims successful authentication, authorization, arbitrary operation coverage, token validation or confirmed exploitability.
+
+## Implementation and remaining acceptance criteria
+
+| Requested work | Current branch scope | Remaining work before calling it complete |
+|---|---|---|
+| Manual HTTP workbench | Read-only anonymous GET/HEAD/OPTIONS, typed Accept, approval receipt, bounded metadata comparison | Authenticated request contexts, synthetic body replay, persistent redacted request history, robust native UI validation and cancellation |
+| Intercepting proxy | Existing supervised Chromium transport; no general-purpose listener added | Explicit opt-in local listener, restricted origins/methods, sensitive header handling, no unapproved forwarding, resource limits and isolation tests |
+| GraphQL | Shallow fixed root-schema GET; conservative metadata classification | Owner-provided operation contracts, identity/object policy checks, depth/complexity limits and isolated negative controls |
+| OAuth/OIDC | Approved discovery document inspection, issuer, HTTPS URLs and advertised capabilities | Owner-controlled authorization flow, redirect URI validation, PKCE/state/nonce, token lifecycle and synthetic identity lab coverage |
+| JWT runtime | Existing static and authorization foundations only | Synthetic token fixtures, valid/invalid signature and claim checks, issuer/audience/expiry validation and no token persistence |
+| WebSocket | Browser exploration records/blocks unsupported live flows | Bounded same-origin handshake, owner-supplied synthetic messages and per-message authorization tests |
+| File upload | Existing source and business logic review | Explicit synthetic staging fixture, size/type controls, content handling, authorization, cleanup and evidence; never upload executable payloads to live production |
+| API fuzzing | Existing bounded parameter and malformed-input detectors | Schema-derived safe input classes, reproducible seeds, per-operation budgets, response oracles, negative controls and coverage receipts |
+| TLS | Existing HTTPS trust and bounded network checks | Protocol/cipher/certificate/hostname/time/chain evidence against owner-controlled lab endpoints; keep validation distinct from exhaustive configuration claims |
+| Unified orchestration | Existing browser to anonymous durable GET handoff; explicit guided/identity workflows | Shared approval and budgets across browser, HTTP and authenticated phases; deduplicated evidence, recovery and cancellation at each transition |
+| WSTG | Family-level matrix below | Versioned per-test identifiers, applicability, evidence, reproducible positive/negative controls and independently measured coverage |
+| Vulnerability detection | Bounded active/passive detection, policy/state-oracle labs, improved access-probe accounting | Calibrated precision/recall, false positive/negative evaluations, per-family evidence quality, adversarial regression suite and fresh native CI |
+
+## OWASP WSTG v4.2 coverage map (family-level only)
+
+Reference: https://wstg.owasp.org/v4.2/4-Web_Application_Security_Testing/
+
+This matrix tracks supported mechanisms, not compliance or per-test execution. No failure to find evidence proves absence of vulnerabilities.
+
+| Family | Available evidence mechanisms | Unvalidated or missing |
+|---|---|---|
+| Information gathering | HTTP/HTML/JS/OpenAPI/source route inventory, Chromium observation | Comprehensive application inventory and authenticated discovery |
+| Deployment/configuration | Passive HTTP headers, bounded service/DNS/TLS observations, source review | Comprehensive infrastructure and deployment configurations |
+| Identity management | Owner-supplied synthetic roles/tenants and explicit policies | Account lifecycle, recovery and identity provider workflows |
+| Authentication | Provided test sessions and OIDC metadata observation | End-to-end login, MFA, OAuth/OIDC flow and token validation |
+| Authorization | Explicit object and relationship policies, synthetic owner contracts | General API/object coverage and full user-defined authorization matrices |
+| Sessions | Cookie/header observations and distinct identity comparisons | Full lifecycle, logout and rotation tests |
+| Input validation | Bounded SQL, XSS reflection, redirect, traversal/SSRF/template and malformed-input indicators | Stored/DOM XSS, exhaustive contextual input testing, schema-derived fuzzing |
+| Error handling | Passive disclosure and repeatable error comparisons | Framework/application-specific error oracles |
+| Cryptography | HTTPS transport checks, bounded certificate observation | Comprehensive TLS and application crypto evaluation |
+| Business logic | Owner-defined synthetic state oracles and concurrency labs | Full bespoke workflow coverage, file upload lab, payment-specific contracts |
+| Client-side | Chromium observation, scoped navigation, reflection classification | Full DOM/client messaging, WebSocket and browser-specific behavior |
+
+## Merge gate
+
+A feature is not complete merely because it compiles or appears in the desktop. Require exact-candidate CI, a native loopback or synthetic staging acceptance test with positive and negative controls for each family, approval and scope negative tests, response extraction/redaction tests, partial coverage outcomes, rollback or clean-up for mutations, and documented residual limitations. Do not waive failed checks or report a universal 10/10 score.

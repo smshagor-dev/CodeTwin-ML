@@ -33,7 +33,7 @@ const origin = 'http://127.0.0.1:4174';
         }
         if (command === 'execute_web_workbench_request') {
           f.lastWorkbenchApproval = args;
-          return { status: 200, elapsed_ms: 12, body_bytes: 42, body_sha256: 'fixture-body-digest', truncated: false, header_names: ['content-type'], redirects_followed: false, oidc_metadata: null };
+          return { status: 200, elapsed_ms: 12, body_bytes: 42, body_sha256: 'fixture-body-digest', truncated: false, header_names: ['content-type'], redirects_followed: false, oidc_metadata: null, graphql_metadata: null };
         }
         // No persisted scan/coverage exists for these focused UI fixtures.
         if (command === 'latest_scan_run' || command === 'assessment_coverage_snapshot') return null;

@@ -8,6 +8,7 @@ mod active;
 mod discover;
 pub use discover::extract_links_for_queue;
 mod evidence;
+pub mod graphql_metadata;
 mod javascript;
 pub mod oidc_metadata;
 mod operator;
