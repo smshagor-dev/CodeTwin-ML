@@ -528,11 +528,14 @@ mod tests {
     fn revocation_rotates_token_and_rejects_stale_verification_completion() {
         let database = Database::open_in_memory().expect("database");
         let now = now_ms();
-        database.connection().execute(
-            "INSERT INTO scan_authorizations(id,host,token,status,created_ms,verified_ms)
+        database
+            .connection()
+            .execute(
+                "INSERT INTO scan_authorizations(id,host,token,status,created_ms,verified_ms)
              VALUES('test','example.com','old-token','verified',?1,?1)",
-            params![now],
-        ).expect("fixture proof");
+                params![now],
+            )
+            .expect("fixture proof");
         assert!(host_is_fresh(&database, "example.com", now).unwrap());
         revoke_authorization(&database, "test").unwrap();
         assert!(!host_is_fresh(&database, "example.com", now).unwrap());
