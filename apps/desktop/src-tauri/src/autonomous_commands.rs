@@ -46,6 +46,55 @@ pub struct Request {
     #[serde(default)]
     pub durable_http_handoff: bool,
 }
+/// Browser and later HTTP phases must share an exact authorized origin.
+/// Owner-provided synthetic contracts retain their separate mutation approval.
+fn require_browser_scope(db: &Database, request: &Request) -> Result<(), String> {
+    let scope = &request.browser.scope;
+    let target = web_security_testing::normalize_url(&scope.target_url)
+        .map_err(|error| error.to_string())?;
+    if !scope.authorization_confirmed
+        || !scope.allowed_subdomains.is_empty()
+        || scope.allowed_hostnames.iter().any(|host| {
+            !host
+                .trim()
+                .trim_matches('.')
+                .eq_ignore_ascii_case(target.host_str().unwrap_or_default())
+        })
+    {
+        return Err("Browser exploration requires one exact confirmed origin.".into());
+    }
+    if let Some(contract) = &request.contract {
+        let environment_matches = matches!(
+            (request.environment.as_str(), contract.environment),
+            ("local", adversarial::SandboxEnvironment::Local)
+                | ("staging", adversarial::SandboxEnvironment::Staging)
+        );
+        if !environment_matches || &contract.scope != scope || !contract.synthetic_data_confirmed {
+            return Err("Browser and synthetic contract must share the exact confirmed environment and scope.".into());
+        }
+        crate::adversarial_commands::require_synthetic_target(db, contract)?;
+    }
+    match request.environment.as_str() {
+        "local" => {
+            if !target
+                .host_str()
+                .unwrap_or_default()
+                .trim_matches(['[', ']'])
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(|ip| ip.is_loopback())
+            {
+                return Err("Local browser assessments require a literal loopback origin.".into());
+            }
+        }
+        "staging" if request.contract.is_some() => {}
+        "staging" | "production_read_only" => {
+            crate::scan_authorization_commands::require_fresh_active_scope(db, scope)?;
+        }
+        _ => return Err("Unsupported browser assessment environment.".into()),
+    }
+    Ok(())
+}
+
 fn runtime(_app: &tauri::AppHandle) -> Result<BrowserRuntime, String> {
     #[cfg(not(debug_assertions))]
     let (directory, node) = {
@@ -170,7 +219,6 @@ pub fn p22_start(
     app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
 ) -> Result<String, String> {
-    let policy = ScopePolicy::new(request.browser.scope.clone()).map_err(|e| e.to_string())?;
     if !request.browser.scope.authorization_confirmed
         || !["local", "staging", "production_read_only"].contains(&request.environment.as_str())
         || serde_json::to_vec(&request.browser)
@@ -180,16 +228,10 @@ pub fn p22_start(
     {
         return Err("explicit authorized browser scope required".into());
     }
-    if request.environment == "local"
-        && !policy
-            .target()
-            .host_str()
-            .unwrap_or_default()
-            .trim_matches(['[', ']'])
-            .parse::<std::net::IpAddr>()
-            .is_ok_and(|ip| ip.is_loopback())
-    {
-        return Err("Local assessments require a literal loopback origin; use an explicit staging scope for named isolated targets".into());
+    with_database(&state, |db| require_browser_scope(db, &request))?;
+    let policy = ScopePolicy::new(request.browser.scope.clone()).map_err(|e| e.to_string())?;
+    if let Some(contract) = request.contract.as_ref() {
+        adversarial::assessment_digest(contract)?;
     }
     if request.durable_http_handoff {
         if request.contract.is_some()
@@ -287,6 +329,7 @@ pub fn p22_start(
     let spawned=std::thread::Builder::new().name("codetwin-browser-supervisor".into()).spawn(move ||{
         let id=worker_id;
         let outcome=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||->Result<(),String>{
+            require_browser_scope(&db, &request)?;
             event(&db,&app,&id,"started",&json!({"request_budget":phase_budget*3,"environment":request.environment,"identity_id":request.browser.identity_id,"remaining_budget":phase_budget*3}))?;
             let _=auth;
             let contexts=request.contract.as_ref().map(|a|a.identities.clone()).unwrap_or_default();
@@ -295,6 +338,7 @@ pub fn p22_start(
             if !["completed","partial"].contains(&report.status.as_str()) {
                 AutonomousStore(&db).transition(&id,"running",&report.status,None,Some(&json!({"browser":report})),None,adversarial::now_ms())?;forget(&id);return Ok(())
             }
+            require_browser_scope(&db, &request)?;
             if let Some(mut assessment)=request.contract {
                 assessment.browser_seeds.extend(report.seeds.iter().take(500).cloned());
                 let source=crate::web_security_commands::source_endpoint_seeds_for_project(&db,assessment.project_id.as_deref(),&assessment.scope.target_url)?;
@@ -424,8 +468,8 @@ pub fn p22_approve(
     {
         return Err("stale or mismatched approval".into());
     }
-    let _ = assessment;
     let db = Database::open(&state.database_path).map_err(|e| e.to_string())?;
+    crate::adversarial_commands::require_synthetic_target(&db, assessment)?;
     AutonomousStore(&db).transition(
         &id,
         "awaiting_approval",
@@ -440,6 +484,7 @@ pub fn p22_approve(
     let worker_id = id.clone();
     let spawned=std::thread::Builder::new().name("codetwin-browser-test-worker".into()).spawn(move ||{
         let id=worker_id;let outcome=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||->Result<(),String>{
+            crate::adversarial_commands::require_synthetic_target(&db, &assessment)?;
             let mut results=Vec::new();let mut findings_emitted=0;
             let report=adversarial::execute_with_progress(&assessment,&plan,&approval,&id,job.cancel.clone(),&mut |result,findings,requests_used|{
                 results.push(result.clone());
@@ -526,4 +571,65 @@ pub async fn p22_save_report(
         let envelope=json!({"sha256":format!("{:x}",Sha256::digest(&bytes)),"assessment":evidence});
         std::fs::write(path,serde_json::to_vec_pretty(&envelope).map_err(|e|e.to_string())?).map_err(|_|"assessment report could not be saved".to_string())
     }).await.map_err(|_|"report export worker failed".to_string())?
+}
+
+#[cfg(test)]
+mod browser_scope_tests {
+    use super::*;
+    use endpoint_security::util::now_ms;
+
+    fn request() -> Request {
+        let assessment: Assessment = serde_json::from_str(include_str!(
+            "../../../../fixtures/p25-laravel-lab/contract-ownership.json"
+        ))
+        .unwrap();
+        Request {
+            browser: BrowserConfig {
+                scope: assessment.scope,
+                identity_id: "anonymous".into(),
+                max_pages: 2,
+                max_states: 2,
+                duration_ms: 1000,
+                headless: true,
+            },
+            contract: None,
+            environment: "local".into(),
+            project_id: None,
+            durable_http_handoff: false,
+        }
+    }
+
+    #[test]
+    fn browser_requires_exact_origin_and_current_proof_for_public_phases() {
+        let db = Database::open_in_memory().unwrap();
+        let mut request = request();
+        assert!(require_browser_scope(&db, &request).is_ok());
+        request
+            .browser
+            .scope
+            .allowed_hostnames
+            .push("other.example.com".into());
+        assert!(require_browser_scope(&db, &request).is_err());
+        request.browser.scope.allowed_hostnames.clear();
+        request.environment = "production_read_only".into();
+        request.browser.scope.target_url = "https://example.com/api/".into();
+        request.browser.scope.allow_private_networks = false;
+        request.browser.scope.allow_non_idempotent_methods = false;
+        assert!(require_browser_scope(&db, &request).is_err());
+        let now = now_ms();
+        db.connection()
+            .execute(
+                "INSERT INTO scan_authorizations(id,host,token,status,created_ms,verified_ms) VALUES('test','example.com','fixture','verified',?1,?1)",
+                rusqlite::params![now],
+            )
+            .unwrap();
+        assert!(require_browser_scope(&db, &request).is_ok());
+        db.connection()
+            .execute(
+                "UPDATE scan_authorizations SET verified_ms=0 WHERE id='test'",
+                [],
+            )
+            .unwrap();
+        assert!(require_browser_scope(&db, &request).is_err());
+    }
 }

@@ -324,30 +324,24 @@ fn discovers_hidden_route_and_verifies_cashback_exploit_then_fix() {
 fn approval_tampering_missing_sandbox_and_scope_fail_closed() {
     let lab = Lab::new();
     let mut a = lab.assessment();
-    let mut plan = prepare(&a, cancellation()).unwrap();
+    let plan = prepare(&a, cancellation()).unwrap();
     let approval = Approval {
         digest: plan.digest.clone(),
         expires_ms: now_ms() + 120_000,
         state_changes_approved: true,
     };
-    plan.tests[0].path = "/pay".into();
-    assert!(execute(&a, &plan, &approval, "tampered", cancellation()).is_err());
+    let mut tampered = plan.clone();
+    tampered.tests[0].path = "/pay".into();
+    assert!(execute(&a, &tampered, &approval, "tampered", cancellation()).is_err());
     a.scope.authorization_confirmed = false;
     assert!(prepare(&a, cancellation()).is_err());
+    assert!(execute(&a, &plan, &approval, "no-authorization", cancellation()).is_err());
     a.scope.authorization_confirmed = true;
     a.synthetic_data_confirmed = false;
-    let plan = prepare(&a, cancellation()).unwrap();
-    let approval = Approval {
-        digest: plan.digest.clone(),
-        ..approval
-    };
-    let r = execute(&a, &plan, &approval, "no-sandbox", cancellation()).unwrap();
-    assert!(r
-        .results
-        .iter()
-        .filter(|r| r.method == "POST")
-        .all(|r| r.status == "skipped"));
-    assert!(r.findings.is_empty());
+    // Missing synthetic-data confirmation must block discovery as well as execution.
+    assert!(prepare(&a, cancellation()).is_err());
+    assert!(execute(&a, &plan, &approval, "no-sandbox", cancellation()).is_err());
+    a.synthetic_data_confirmed = true;
     let expired = Approval {
         expires_ms: 1,
         ..approval

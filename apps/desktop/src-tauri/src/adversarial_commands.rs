@@ -31,7 +31,10 @@ static SERIAL: AtomicU64 = AtomicU64::new(1);
 /// Staging network operations require both synthetic contract confirmation and
 /// a current verified origin. The generic read-only gate is used only to
 /// validate proof and scope here; state changes retain their separate approval.
-fn require_synthetic_target(db: &Database, assessment: &Assessment) -> Result<(), String> {
+pub(crate) fn require_synthetic_target(
+    db: &Database,
+    assessment: &Assessment,
+) -> Result<(), String> {
     if !assessment.synthetic_data_confirmed || !assessment.scope.authorization_confirmed {
         return Err("Confirm isolated synthetic data and authorization.".into());
     }
