@@ -426,7 +426,6 @@ pub async fn is_host_authorized(app: tauri::AppHandle, host: String) -> Out<bool
     tauri::async_runtime::spawn_blocking(move || {
         let host = parse_host(&host).ok_or_else(|| "invalid host".to_string())?;
         let database = open_db(&app)?;
-        let conn = database.connection();
         host_is_fresh(&database, &host, now_ms())
     })
     .await
