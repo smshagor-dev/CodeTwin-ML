@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -55,8 +56,58 @@ FIXED_CASES = {
 }
 
 
+# Restrict receipt claims to the harness-specific status/verdict combinations.
+# These checks validate internal consistency only, never authenticity.
+API_CASE = re.compile(r"[A-Za-z0-9_]{1,40}:(required|type|enum|minLength|maxLength|minimum|maximum)")
+
+
+def _status_valid(status: Any) -> bool:
+    return status is None or type(status) is int and 100 <= status <= 599
+
+
+def _case_valid(kind: str, index: int, case: dict[str, Any]) -> bool:
+    if "status" not in case or not _status_valid(case["status"]):
+        return False
+    status, verdict = case["status"], case["verdict"]
+    successful = status is not None and 200 <= status < 300
+    server_error = status is not None and 500 <= status <= 599
+    if kind in ("api", "upload"):
+        if verdict == "inconclusive":
+            return True
+        if index == 0:
+            return verdict == "baseline_accepted" and successful
+        if verdict == "rejected":
+            return status in ((400, 422) if kind == "api" else (400, 413, 415, 422))
+        if verdict == "review_server_error":
+            return server_error
+        expected = "review_input_accepted" if kind == "api" else "review_policy_not_enforced"
+        return verdict == expected and successful
+    if kind == "websocket":
+        verified = case.get("handshake_verified")
+        if type(verified) is not bool or verified and status != 101:
+            return False
+        if verdict == "inconclusive":
+            return not verified
+        if index == 0:
+            return verdict == "baseline_handshake_verified" and verified
+        return (verdict == "review_untrusted_origin_accepted" and verified
+                or verdict == "negative_origin_denied" and not verified and status in (400, 401, 403))
+    if kind == "oauth":
+        if index == 0:
+            return (verdict == "baseline_token_observed" and status == 200
+                    or verdict in ("inconclusive_authorization", "inconclusive_token"))
+        if index == 1:
+            return (verdict == "redirect_denied" and status in (400, 403)
+                    or verdict == "review_unregistered_redirect" and status in (301, 302, 303, 307, 308)
+                    or verdict == "inconclusive")
+        return (verdict == "incorrect_verifier_denied" and status == 400
+                or verdict == "review_incorrect_verifier_accepted" and status == 200
+                or verdict in ("inconclusive", "inconclusive_authorization"))
+    return False
+
+
 def summarize(kind: str, report: Any) -> str:
-    """Receipt shape checking, not authenticity or independent test verification."""
+    """Receipt shape and consistency checking, not independent test verification."""
     if kind not in FIXTURE_MAP or not isinstance(report, dict):
         return "fixture_receipt_invalid"
     _, baseline, expected_negatives = FIXTURE_MAP[kind]
@@ -76,21 +127,40 @@ def summarize(kind: str, report: Any) -> str:
             or len(set(ids)) != len(ids)):
         return "fixture_receipt_invalid"
     if kind in FIXED_CASES:
-        if ids != FIXED_CASES[kind][:len(ids)]:
+        if ids != FIXED_CASES[kind][:len(ids)] or planned != (5 if kind == "oauth" else len(FIXED_CASES[kind])):
             return "fixture_receipt_invalid"
-    elif ids[0] != "baseline":
+    elif (ids[0] != "baseline"
+          or any(case_id != "additionalProperties" and not API_CASE.fullmatch(case_id) for case_id in ids[1:])
+          or type(report.get("omitted_cases")) is not int or report["omitted_cases"] < 0):
+        return "fixture_receipt_invalid"
+    if not all(_case_valid(kind, i, case) for i, case in enumerate(results)):
+        return "fixture_receipt_invalid"
+    if kind == "oauth":
+        # Authorization may stop before exchange; every other completed
+        # report has exactly one GET/POST pair at the baseline and final control.
+        if len(results) == 1:
+            expected_attempts = 1 if verdicts[0] == "inconclusive_authorization" else 2
+        elif len(results) == 3:
+            expected_attempts = 4 if verdicts[2] == "inconclusive_authorization" else 5
+        else:
+            return "fixture_receipt_invalid"
+        if attempted != expected_attempts:
+            return "fixture_receipt_invalid"
+    elif len(results) != attempted:
+        return "fixture_receipt_invalid"
+    if verdicts[0] != baseline and len(results) > 1:
         return "fixture_receipt_invalid"
     if any(verdict.startswith("review_") for verdict in verdicts):
         return "fixture_review_needed"
-    if (verdicts[0] != baseline or kind == "api" and report.get("omitted_cases") != 0
+    if (verdicts[0] != baseline or kind == "api" and report["omitted_cases"] != 0
             or attempted != planned or len(results) < 2):
         return "fixture_inconclusive"
     if kind in FIXED_CASES and ids != FIXED_CASES[kind]:
         return "fixture_inconclusive"
     if kind == "oauth":
-        if planned != 5 or verdicts[1:] != ["redirect_denied", "incorrect_verifier_denied"]:
+        if verdicts[1:] != ["redirect_denied", "incorrect_verifier_denied"]:
             return "fixture_inconclusive"
-    elif len(results) != attempted or any(verdict not in expected_negatives for verdict in verdicts[1:]):
+    elif any(verdict not in expected_negatives for verdict in verdicts[1:]):
         return "fixture_inconclusive"
     return "fixture_controls_reported"
 

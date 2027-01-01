@@ -10,6 +10,7 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "security"))
 try:
     fixture = importlib.import_module("oauth_pkce_fixtures")
+    coverage = importlib.import_module("wstg_coverage")
 finally:
     sys.path.pop(0)
 
@@ -80,6 +81,7 @@ class OAuthFixtureTests(unittest.TestCase):
                                  ["baseline_token_observed", "redirect_denied", "incorrect_verifier_denied"])
                 self.assertNotIn("fixture-secret", json.dumps(result))
                 self.assertNotIn("/__codetwin_fixture__/callback", observed)
+                self.assertEqual(coverage.summarize("oauth", result), "fixture_controls_reported")
             finally:
                 server.shutdown()
                 thread.join()

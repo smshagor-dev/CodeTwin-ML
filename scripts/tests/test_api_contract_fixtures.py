@@ -1,5 +1,6 @@
 import importlib.util
 import json
+import sys
 from pathlib import Path
 import threading
 import unittest
@@ -12,6 +13,12 @@ SPEC = importlib.util.spec_from_file_location(
 assert SPEC and SPEC.loader
 fixture = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(fixture)
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "security"))
+try:
+    import wstg_coverage as coverage
+finally:
+    sys.path.pop(0)
 
 
 def contract(port=8000):
@@ -115,6 +122,7 @@ class FixtureTests(unittest.TestCase):
                 self.assertEqual(result["results"][0]["verdict"], "baseline_accepted")
                 self.assertTrue(all(item["verdict"] == "rejected" for item in result["results"][1:]))
                 self.assertTrue(all(path == plan["path"] for path, _ in observed))
+                self.assertEqual(coverage.summarize("api", result), "fixture_controls_reported")
             finally:
                 server.shutdown()
                 thread.join()

@@ -10,6 +10,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "security"))
 try:
     fixture = importlib.import_module("file_upload_fixtures")
+    coverage = importlib.import_module("wstg_coverage")
 finally:
     sys.path.pop(0)
 
@@ -68,6 +69,7 @@ class UploadFixtureTests(unittest.TestCase):
                 self.assertTrue(all(item["verdict"] == "rejected" for item in result["results"][1:]))
                 self.assertTrue(all(path == plan["path"] for path, *_ in observed))
                 self.assertEqual(observed[-1][-1], 65)
+                self.assertEqual(coverage.summarize("upload", result), "fixture_controls_reported")
             finally:
                 server.shutdown()
                 thread.join()

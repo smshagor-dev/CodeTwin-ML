@@ -221,12 +221,8 @@ pub async fn create_scan_authorization(
         let database = open_db(&app)?;
         let conn = database.connection();
 
-        // A host's verification token is STABLE: once minted it never changes,
-        // so a verification file the operator already published stays valid
-        // forever (and each host keeps its own distinct token). Reuse the
-        // existing id/token/status if this host was seen before; only mint a new
-        // token the first time. Regenerating per dialog-open was the bug that
-        // invalidated already-published files.
+        // Reuse a host's token on dialog-open. Explicit revocation rotates it,
+        // so published files carrying the old token can no longer renew proof.
         let existing: Option<(String, String, String)> = conn
             .query_row(
                 "SELECT id, token, status FROM scan_authorizations WHERE host=?1",
@@ -282,6 +278,67 @@ pub async fn create_scan_authorization(
     .map_err(|e| e.to_string())?
 }
 
+/// Invalidate an existing proof and rotate its challenge without changing the
+/// host record. A network verification started before rotation cannot restore it.
+fn revoke_authorization(database: &Database, id: &str) -> Out<()> {
+    let conn = database.connection();
+    let row: Option<(String, String)> = conn
+        .query_row(
+            "SELECT host, token FROM scan_authorizations WHERE id=?1",
+            params![id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?;
+    let (host, old_token) = row.ok_or("Authorization not found.")?;
+    let seed = format!("{host}|{old_token}|{}|{}", now_ms(), new_id("n", &host));
+    let token = sha256_hex(seed.as_bytes());
+    let updated = conn
+        .execute(
+            "UPDATE scan_authorizations SET token=?1, status='pending', verified_ms=NULL,
+             detail='Authorization revoked; publish the new challenge before verifying.'
+             WHERE id=?2 AND token=?3",
+            params![token, id, old_token],
+        )
+        .map_err(|e| e.to_string())?;
+    if updated != 1 {
+        return Err("Authorization changed; refresh the list and retry.".into());
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn revoke_scan_authorization(app: tauri::AppHandle, id: String) -> Out<()> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let database = open_db(&app)?;
+        revoke_authorization(&database, &id)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+fn persist_verification_result(
+    database: &Database,
+    id: &str,
+    token: &str,
+    status: &str,
+    verified_ms: Option<i64>,
+    detail: &str,
+) -> Out<()> {
+    let updated = database
+        .connection()
+        .execute(
+            "UPDATE scan_authorizations SET status=?1, verified_ms=?2, detail=?3
+             WHERE id=?4 AND token=?5",
+            params![status, verified_ms, detail, id, token],
+        )
+        .map_err(|e| e.to_string())?;
+    if updated != 1 {
+        return Err("Authorization changed during verification; create a fresh challenge.".into());
+    }
+    Ok(())
+}
+
 /// Result of a verification attempt.
 #[derive(Serialize)]
 pub struct ScanAuthResult {
@@ -327,11 +384,7 @@ pub async fn verify_scan_authorization(app: tauri::AppHandle, id: String) -> Out
         } else {
             None
         };
-        conn.execute(
-            "UPDATE scan_authorizations SET status=?1, verified_ms=?2, detail=?3 WHERE id=?4",
-            params![status, verified_ms, detail, id],
-        )
-        .map_err(|e| e.to_string())?;
+        persist_verification_result(&database, &id, &token, status, verified_ms, &detail)?;
 
         Ok(ScanAuthResult {
             id,
@@ -469,6 +522,40 @@ mod tests {
         assert!(!proof_is_fresh(Some(now + 1), now));
         assert!(!proof_is_fresh(None, now));
         assert!(!proof_is_fresh(Some(0), now));
+    }
+
+    #[test]
+    fn revocation_rotates_token_and_rejects_stale_verification_completion() {
+        let database = Database::open_in_memory().expect("database");
+        let now = now_ms();
+        database.connection().execute(
+            "INSERT INTO scan_authorizations(id,host,token,status,created_ms,verified_ms)
+             VALUES('test','example.com','old-token','verified',?1,?1)",
+            params![now],
+        ).expect("fixture proof");
+        assert!(host_is_fresh(&database, "example.com", now).unwrap());
+        revoke_authorization(&database, "test").unwrap();
+        assert!(!host_is_fresh(&database, "example.com", now).unwrap());
+        let token: String = database
+            .connection()
+            .query_row(
+                "SELECT token FROM scan_authorizations WHERE id='test'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_ne!(token, "old-token");
+        assert!(persist_verification_result(
+            &database,
+            "test",
+            "old-token",
+            "verified",
+            Some(now),
+            "stale proof",
+        )
+        .is_err());
+        assert!(!host_is_fresh(&database, "example.com", now).unwrap());
+        assert!(revoke_authorization(&database, "missing").is_err());
     }
 
     #[test]

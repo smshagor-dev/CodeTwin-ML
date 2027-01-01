@@ -10,6 +10,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "security"))
 try:
     fixture = importlib.import_module("websocket_origin_fixtures")
+    coverage = importlib.import_module("wstg_coverage")
 finally:
     sys.path.pop(0)
 
@@ -68,6 +69,7 @@ class WebSocketFixtureTests(unittest.TestCase):
                 self.assertEqual(result["results"][0]["verdict"], "baseline_handshake_verified")
                 self.assertEqual(result["results"][1]["verdict"], "negative_origin_denied")
                 self.assertEqual(observed, [candidate["allowed_origin"], fixture.NEGATIVE_ORIGIN])
+                self.assertEqual(coverage.summarize("websocket", result), "fixture_controls_reported")
             finally:
                 server.shutdown()
                 thread.join()
