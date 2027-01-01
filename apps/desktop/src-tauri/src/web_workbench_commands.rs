@@ -94,9 +94,9 @@ fn compact_jwt(token: &str) -> bool {
         && token.split('.').count() == 3
         && token.split('.').all(|segment| {
             !segment.is_empty()
-                && segment.bytes().all(|byte| {
-                    byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_')
-                })
+                && segment
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
         })
 }
 

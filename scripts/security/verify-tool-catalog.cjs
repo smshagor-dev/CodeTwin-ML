@@ -143,14 +143,14 @@ const origin = 'http://127.0.0.1:4174';
     await page.getByText('Verified HTTPS negotiation: TLS 1.3.', { exact: false }).waitFor();
     await page.getByLabel('Inspection profile').selectOption('jwt_runtime');
     assert.equal(await review.isDisabled(), true);
-    await page.getByLabel('Valid synthetic JWT').fill('fixture.valid.signature');
+    await page.getByLabel('Valid synthetic JWT', { exact: true }).fill('fixture.valid.signature');
     await page.getByLabel('Known-invalid synthetic JWT').fill('fixture.invalid.signature');
     await page.getByLabel('Synthetic response marker').fill('codetwin-fixture-demo');
     await review.click();
     await page.getByRole('button', { name: 'Approve and send' }).click();
     await page.getByRole('heading', { name: 'JWT fixture controls' }).waitFor();
     assert.equal(await page.getByLabel('Known-invalid synthetic JWT').inputValue(), '');
-    assert.equal(await page.getByLabel('Valid synthetic JWT').inputValue(), '');
+    assert.equal(await page.getByLabel('Valid synthetic JWT', { exact: true }).inputValue(), '');
     assert.deepEqual(errors, []);
     console.log('Tool catalog: inventory/filtering, blocked/planned guards, setup/navigation, separate errors, stale project response, no execution and responsive layout passed.');
   } finally { await browser?.close(); server.kill('SIGTERM'); }

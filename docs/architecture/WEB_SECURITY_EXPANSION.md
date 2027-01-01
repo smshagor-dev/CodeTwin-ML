@@ -20,8 +20,8 @@ OIDC discovery review and GraphQL root visibility are limited profiles on this s
 | OAuth/OIDC | Approved discovery document inspection, issuer, HTTPS URLs and advertised capabilities | Owner-controlled authorization flow, redirect URI validation, PKCE/state/nonce, token lifecycle and synthetic identity lab coverage |
 | JWT runtime | Approved synthetic positive/anonymous/owner-provided negative fixture check; no token persistence or body fingerprint | Independent signature, issuer, audience and expiry enforcement fixtures, cryptographic validation, repeated runtime acceptance tests |
 | WebSocket | Browser exploration records/blocks unsupported live flows | Bounded same-origin handshake, owner-supplied synthetic messages and per-message authorization tests |
-| File upload | Existing source and business logic review | Explicit synthetic staging fixture, size/type controls, content handling, authorization, cleanup and evidence; never upload executable payloads to live production |
-| API fuzzing | Existing bounded parameter and malformed-input detectors | Schema-derived safe input classes, reproducible seeds, per-operation budgets, response oracles, negative controls and coverage receipts |
+| File upload | Existing source and business logic review; local-only multipart validation fixture for declared media type, extension and size policy | Desktop integration, content decoding, authorization, safe storage/retrieval, cleanup and independent evidence; never upload executable payloads to live production |
+| API fuzzing | Existing bounded parameter/malformed-input detectors; deterministic local-only schema fixture runner with positive control, boundary/type/required/enum checks, approved digest and capped request count | Comprehensive OpenAPI operation coverage, richer schema constraints and nesting, live desktop integration, independent response and state oracles |
 | TLS | Existing HTTPS trust and bounded network checks; approved exact TLS 1.2 or 1.3 negotiation with standard trust and hostname validation | Cipher/certificate/time/chain evidence and independent protocol controls against owner-controlled lab endpoints; keep validation distinct from exhaustive configuration claims |
 | Unified orchestration | Existing browser to anonymous durable GET handoff; explicit guided/identity workflows | Shared approval and budgets across browser, HTTP and authenticated phases; deduplicated evidence, recovery and cancellation at each transition |
 | WSTG | Family-level matrix below | Versioned per-test identifiers, applicability, evidence, reproducible positive/negative controls and independently measured coverage |
@@ -46,6 +46,14 @@ This matrix tracks supported mechanisms, not compliance or per-test execution. N
 | Cryptography | HTTPS transport checks, bounded certificate observation | Comprehensive TLS and application crypto evaluation |
 | Business logic | Owner-defined synthetic state oracles and concurrency labs | Full bespoke workflow coverage, file upload lab, payment-specific contracts |
 | Client-side | Chromium observation, scoped navigation, reflection classification | Full DOM/client messaging, WebSocket and browser-specific behavior |
+
+## Local API input validation fixture runner
+
+`scripts/security/api_contract_fixtures.py` is a standard-library developer harness, not a desktop or live-target scanner. Define a literal loopback URL under `/__codetwin_fixture__/` served by an isolated validation-only test endpoint, an explicit flat object schema and a disposable valid baseline. Supported scalar types are string, integer and boolean, with bounded length, numeric, enum and required constraints. Unsupported schemas fail closed. The runner reports omitted cases rather than implying full coverage.
+
+Prepare and review the plan with `python3 scripts/security/api_contract_fixtures.py contract.json`. To authorize that exact local run, use `python3 scripts/security/api_contract_fixtures.py contract.json --approve-digest REVIEWED_DIGEST`. The digest is recomputed before any network I/O; no redirects, retries, credentials, discovered URLs, executable payloads or remote hosts are supported. A failed or partial baseline stops the sequence. A 2xx negative response or 5xx merits review and does not prove a vulnerability.
+
+The related `scripts/security/file_upload_fixtures.py` takes a literal-loopback dedicated validation-only fixture route, a declared maximum file size (16–8192 bytes) and `validation_only_confirmed: true`. It plans four benign multipart cases: valid text, non-allowed declared type, non-allowed extension and one-byte-over-limit text. It uses generated in-memory ASCII rather than reading or storing files. Review the plan before passing `--approve-digest`. This intentionally does not test executable content, storage/retrieval, or arbitrary production uploads.
 
 ## Merge gate
 
