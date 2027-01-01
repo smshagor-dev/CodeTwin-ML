@@ -267,14 +267,14 @@ export function WebScanDialog({
           <label className="ws-check-field ws-webscan-active">
             <input type="checkbox" checked={config.scope.active_testing} onChange={(event) => patchScope({
               active_testing: event.target.checked,
-              allow_non_idempotent_methods: event.target.checked ? config.scope.allow_non_idempotent_methods : false,
+              allow_non_idempotent_methods: false,
               enable_timing_probes: false,
             })}/>
             <span><strong>Enable bounded active testing</strong><small>Uses conservative non-destructive probes. The exact policy mode checks only the two supplied endpoints; other scans include passive crawling.</small></span>
           </label>
           {config.scope.active_testing && (
             <div className="ws-webscan-risk-options">
-              <label className="ws-check-field"><input type="checkbox" checked={config.scope.allow_non_idempotent_methods} onChange={(event) => patchScope({ allow_non_idempotent_methods: event.target.checked })}/><span>Allow probes against discovered POST/PUT/PATCH inputs <small>Off by default because these methods may change application state.</small></span></label>
+              <p className="soc-muted">Live checks require fresh ownership proof, a single public HTTPS origin and read-only methods. State-changing tests are available only in the isolated synthetic lab.</p>
             </div>
           )}
           <div className="ws-webscan-check-grid">

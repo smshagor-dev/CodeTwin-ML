@@ -53,8 +53,10 @@ impl EditWindow {
         if replacement.is_empty()
             || replacement.len() > MAX_REPLACEMENT_BYTES
             || replacement.contains('\0')
-            || replacement.trim_end_matches(['\r', '\n']) == source[range.clone()].trim_end_matches(['\r', '\n'])
-            || (replacement.trim_end_matches(['\r', '\n']).is_empty() && !source[range.clone()].trim().is_empty())
+            || replacement.trim_end_matches(['\r', '\n'])
+                == source[range.clone()].trim_end_matches(['\r', '\n'])
+            || (replacement.trim_end_matches(['\r', '\n']).is_empty()
+                && !source[range.clone()].trim().is_empty())
         {
             return Err("Empty, unchanged or oversized window replacement.".into());
         }
@@ -63,7 +65,11 @@ impl EditWindow {
         // original window when a following line exists.
         let boundary = if range.end < source.len() {
             let original = &source[range.clone()];
-            if original.ends_with("\r\n") { "\r\n" } else { "\n" }
+            if original.ends_with("\r\n") {
+                "\r\n"
+            } else {
+                "\n"
+            }
         } else {
             ""
         };

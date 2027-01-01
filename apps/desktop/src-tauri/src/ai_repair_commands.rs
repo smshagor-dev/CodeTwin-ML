@@ -187,8 +187,18 @@ fn parse_proposal(raw: &str, sources: &[RepairSourceSnapshot]) -> Result<Proposa
     let proposal: Proposal = serde_json::from_str(json_text)
         .or_else(|_| serde_json::from_str(&escape_literal_json_newlines(json_text)))
         .or_else(|_| serde_json::from_str(&sanitize_model_json(json_text)))
-        .or_else(|_| serde_json::from_str(&sanitize_model_json(&escape_literal_json_newlines(json_text))))
-        .map_err(|e| format!("Repair JSON validation failed: {}. Response length: {} chars; source omitted.", json_error_kind(&e), json_text.chars().count()))?;
+        .or_else(|_| {
+            serde_json::from_str(&sanitize_model_json(&escape_literal_json_newlines(
+                json_text,
+            )))
+        })
+        .map_err(|e| {
+            format!(
+                "Repair JSON validation failed: {}. Response length: {} chars; source omitted.",
+                json_error_kind(&e),
+                json_text.chars().count()
+            )
+        })?;
     if proposal.root_cause.trim().is_empty()
         || proposal.rationale.trim().is_empty()
         || proposal.root_cause.len() + proposal.rationale.len() > 8_000
@@ -215,8 +225,12 @@ fn parse_proposal(raw: &str, sources: &[RepairSourceSnapshot]) -> Result<Proposa
         let before = source.content.to_ascii_lowercase();
         let after = change.content.to_ascii_lowercase();
         if (before.contains("os.system") || before.contains("command injection"))
-            && (after.contains("os.system") || after.contains("shell=true") || after.contains("shell: true"))
-            && (after.contains("replace(' ', '')") || after.contains("replace(\" \", \"\")") || after.contains("split()"))
+            && (after.contains("os.system")
+                || after.contains("shell=true")
+                || after.contains("shell: true"))
+            && (after.contains("replace(' ', '')")
+                || after.contains("replace(\" \", \"\")")
+                || after.contains("split()"))
         {
             return Err("Repair appears to remove input spaces while keeping shell execution. Preserve input and replace the unsafe command execution with an argument-safe process API.".into());
         }
@@ -257,14 +271,22 @@ fn escape_literal_json_newlines(raw: &str) -> String {
                 continue;
             }
             match ch {
-                '\\' => { escaped = true; out.push(ch); }
-                '"' => { in_string = false; out.push(ch); }
+                '\\' => {
+                    escaped = true;
+                    out.push(ch);
+                }
+                '"' => {
+                    in_string = false;
+                    out.push(ch);
+                }
                 '\n' => out.push_str("\\n"),
                 '\r' => {}
                 _ => out.push(ch),
             }
         } else {
-            if ch == '"' { in_string = true; }
+            if ch == '"' {
+                in_string = true;
+            }
             out.push(ch);
         }
     }
@@ -798,11 +820,21 @@ mod tests {
             content: "import os\nfrom flask import request\n\ndef handler():\n name = request.args.get('name', '')\n return os.system('echo ' + name)\n".into(),
         };
         let raw = r#"{ "root_cause": "command injection", "rationale": "Replace the shell string with an argument-safe process API while preserving user input.", "changes": [ { "file_id": "file:a93fb3b668a99000579b1f73e07414b936a77490eff8be060397768c0a7b0163", "base_hash": "00643656fc069be8780d68a56def3c95a8a00ee7b35b3524d30e211c378f8bed", "content": "import os\r\nfrom flask import request\r\n\ndef handler():\r\n name = request.args.get('name', '')\r\n return subprocess.run(['echo', name], check=True)\r\n" } ] }"#;
-        assert!(raw.len() <= 800, "fixture should reflect reported ~707-char response");
+        assert!(
+            raw.len() <= 800,
+            "fixture should reflect reported ~707-char response"
+        );
         let parsed = parse_proposal(raw, &[src.clone()]).expect("valid escaped model output");
-        assert!(parsed.changes[0].content.contains("subprocess.run(['echo', name]"));
+        assert!(parsed.changes[0]
+            .content
+            .contains("subprocess.run(['echo', name]"));
 
-        let unsafe_fix = raw.replace("subprocess.run(['echo', name]", "os.system('echo ' + name.replace(' ', ''))");
-        assert!(parse_proposal(&unsafe_fix, &[src]).unwrap_err().contains("spaces"));
+        let unsafe_fix = raw.replace(
+            "subprocess.run(['echo', name]",
+            "os.system('echo ' + name.replace(' ', ''))",
+        );
+        assert!(parse_proposal(&unsafe_fix, &[src])
+            .unwrap_err()
+            .contains("spaces"));
     }
 }

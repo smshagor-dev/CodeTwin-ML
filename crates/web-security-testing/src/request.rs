@@ -385,6 +385,7 @@ fn client_for(policy: &ScopePolicy, url: &Url, pinned: SocketAddr) -> Result<Cli
         .host_str()
         .ok_or_else(|| RequestError::Http("URL host is missing".to_string()))?;
     Client::builder()
+        .no_proxy()
         .timeout(Duration::from_millis(policy.config().timeout_ms))
         .redirect(reqwest::redirect::Policy::none())
         .user_agent("CodeTwin-Authorized-Security-Test/1.0")

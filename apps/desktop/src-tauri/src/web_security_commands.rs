@@ -14,7 +14,6 @@ use codetwin_core::{
     WebFindingRecord, WebScanCoverageRecord, WebScanCreate, WebScanRecord,
     WebSourceEndpointLinkRecord,
 };
-use rusqlite::OptionalExtension;
 use serde::Deserialize;
 use web_security_testing::{
     apply_approved_execution_policy, run_authorized_scan_with_seeds, source_endpoint_seed,
@@ -22,7 +21,7 @@ use web_security_testing::{
     ScopePolicy, SourceEndpointSeed,
 };
 
-use crate::{with_database, AppState};
+use crate::{scan_authorization_commands::require_fresh_active_scope, with_database, AppState};
 
 #[derive(Clone, Deserialize)]
 pub struct WebScanStartRequest {
@@ -47,7 +46,7 @@ pub(crate) fn source_endpoint_seeds_for_project(
         return Ok(Vec::new());
     };
     let routes = AuthorizedWebSecurityStore::new(database)
-        .list_source_routes(project_id, 1_000)
+        .list_source_routes(project_id, 2_000)
         .map_err(|error| error.to_string())?;
     let seeds = routes
         .into_iter()
@@ -69,56 +68,17 @@ pub(crate) fn source_endpoint_seeds_for_project(
     Ok(seeds)
 }
 
-/// Bare lowercase `host[:port]` for the `.well-known` authorization check.
-fn authorization_host(target_url: &str) -> Option<String> {
-    let s = target_url.trim();
-    let s = s
-        .strip_prefix("https://")
-        .or_else(|| s.strip_prefix("http://"))
-        .unwrap_or(s);
-    let authority = s.split('/').next().unwrap_or("").trim();
-    if authority.is_empty()
-        || !authority
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == ':')
-    {
-        return None;
-    }
-    Some(authority.to_lowercase())
-}
-
 #[tauri::command]
 pub fn start_web_security_scan(
     request: WebScanStartRequest,
     state: tauri::State<'_, AppState>,
 ) -> Result<WebScanRecord, String> {
-    ScopePolicy::new(request.config.scope.clone()).map_err(|error| error.to_string())?;
-
-    // Authorization gate: active testing (attack payloads) is only permitted
-    // against a host whose ownership was proven via the .well-known flow
-    // (scan_authorizations.status = 'verified'). Passive-only scans are exempt.
     if request.config.scope.active_testing {
-        let host = authorization_host(&request.config.scope.target_url)
-            .ok_or_else(|| "Invalid target URL for the authorization check.".to_string())?;
-        let authorized = with_database(&state, |database| {
-            let found: Option<i64> = database
-                .connection()
-                .query_row(
-                    "SELECT 1 FROM scan_authorizations WHERE host=?1 AND status='verified'",
-                    rusqlite::params![host],
-                    |r| r.get(0),
-                )
-                .optional()
-                .map_err(|error| error.to_string())?;
-            Ok(found.is_some())
+        with_database(&state, |database| {
+            require_fresh_active_scope(database, &request.config.scope)
         })?;
-        if !authorized {
-            return Err(format!(
-                "Active scanning of '{host}' is not authorized. Prove ownership first in \
-                 Scan Authorization: publish codetwin-verification.html at your site root and verify."
-            ));
-        }
     }
+    ScopePolicy::new(request.config.scope.clone()).map_err(|error| error.to_string())?;
     if request.object_access_policy.is_some()
         && (request.secondary_auth.is_none()
             || !request.config.scope.active_testing
@@ -228,29 +188,6 @@ pub fn start_web_security_scan(
     Ok(scan)
 }
 
-/// The complete set of NON-DESTRUCTIVE detection categories understood by
-/// `apply_approved_execution_policy`. Used to force a full check on a verified
-/// authorized-production target. This list intentionally contains no destructive
-/// or state-changing capability (no data deletion/mutation, no DoS, no server
-/// takeover) — those are never performed, regardless of verification.
-fn all_detection_categories() -> std::collections::BTreeSet<String> {
-    [
-        "sql_injection",
-        "xss",
-        "csrf",
-        "open_redirect",
-        "path_traversal",
-        "ssrf",
-        "template_injection",
-        "api_validation",
-        "access_control",
-        "http_policy",
-    ]
-    .into_iter()
-    .map(String::from)
-    .collect()
-}
-
 fn run_scan_background(
     database_path: PathBuf,
     scan_id: &str,
@@ -266,26 +203,14 @@ fn run_scan_background(
 
     let preparation_result =
         (|| -> Result<Vec<web_security_testing::SourceEndpointSeed>, String> {
+            if execution_config.scope.active_testing {
+                require_fresh_active_scope(&database, &execution_config.scope)?;
+            }
             if let Some(session_id) = guided_session_id.as_deref() {
-                // A VERIFIED authorized-production target gets a full check: every
-                // non-destructive detection category runs across the whole crawl,
-                // not just the categories the bounded planning map happened to
-                // surface. Other environments keep the operator's selective plan.
-                // (Destructive/state-changing methods stay disabled regardless —
-                // enforced by the environment policy; `state_changing_selected`
-                // remains driven by the plan, which never selects them here.)
-                let is_verified_production = guided
-                    .get_session(session_id)
-                    .map_err(|error| error.to_string())?
-                    .map(|session| session.environment == "authorized_production")
-                    .unwrap_or(false);
-                let selected_categories = if is_verified_production {
-                    all_detection_categories()
-                } else {
-                    guided
-                        .selected_plan_categories(session_id)
-                        .map_err(|error| error.to_string())?
-                };
+                // The exact approved plan remains the upper bound in every environment.
+                let selected_categories = guided
+                    .selected_plan_categories(session_id)
+                    .map_err(|error| error.to_string())?;
                 let state_changing_selected = guided
                     .has_selected_state_changing(session_id)
                     .map_err(|error| error.to_string())?;

@@ -328,13 +328,13 @@ def main() -> None:
         "VALUES('scan-retry','http://127.0.0.1/legacy',2,'queued',-1)"
     )
     retry_query = (
-        "SELECT id FROM web_discovery_items "
+        "SELECT id FROM web_discovery_items INDEXED BY idx_web_discovery_retry_due "
         "WHERE scan_id=? AND status='queued' "
         "AND next_attempt_ms>0 AND next_attempt_ms<=? "
         "ORDER BY next_attempt_ms,depth,id LIMIT 1"
     )
     ready_query = (
-        "SELECT id FROM web_discovery_items "
+        "SELECT id FROM web_discovery_items INDEXED BY idx_web_discovery_ready "
         "WHERE scan_id=? AND status='queued' AND next_attempt_ms<=0 "
         "ORDER BY depth,id LIMIT 1"
     )
@@ -352,11 +352,11 @@ def main() -> None:
         SET status='leased',lease_owner=?2,lease_until_ms=?3,
             attempts=attempts+1,updated_at=CURRENT_TIMESTAMP
         WHERE id=COALESCE(
-            (SELECT i.id FROM web_discovery_items i
+            (SELECT i.id FROM web_discovery_items i INDEXED BY idx_web_discovery_retry_due
              WHERE i.scan_id=?1 AND i.status='queued'
                AND i.next_attempt_ms>0 AND i.next_attempt_ms<=?4
              ORDER BY i.next_attempt_ms,i.depth,i.id LIMIT 1),
-            (SELECT i.id FROM web_discovery_items i
+            (SELECT i.id FROM web_discovery_items i INDEXED BY idx_web_discovery_ready
              WHERE i.scan_id=?1 AND i.status='queued'
                AND i.next_attempt_ms<=0
              ORDER BY i.depth,i.id LIMIT 1)

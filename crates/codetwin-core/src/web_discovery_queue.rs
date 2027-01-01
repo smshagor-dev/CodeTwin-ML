@@ -675,12 +675,12 @@ impl<'a> WebDiscoveryQueue<'a> {
              WHERE id=COALESCE(
                  -- Time-eligible retries first: no starvation under
                  -- large or continuously growing fresh URL inventories.
-                 (SELECT i.id FROM web_discovery_items i
+                 (SELECT i.id FROM web_discovery_items i INDEXED BY idx_web_discovery_retry_due
                   WHERE i.scan_id=?1 AND i.status='queued'
                     AND i.next_attempt_ms>0 AND i.next_attempt_ms<=?4
                   ORDER BY i.next_attempt_ms,i.depth,i.id LIMIT 1),
                  -- Fast first-attempt path skips all deferred retry rows.
-                 (SELECT i.id FROM web_discovery_items i
+                 (SELECT i.id FROM web_discovery_items i INDEXED BY idx_web_discovery_ready
                   WHERE i.scan_id=?1 AND i.status='queued'
                     AND i.next_attempt_ms<=0
                   ORDER BY i.depth,i.id LIMIT 1)

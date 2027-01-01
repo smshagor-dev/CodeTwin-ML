@@ -70,7 +70,7 @@ export function ScanAuthorizationPanel() {
         <p className="soc-muted">
           Active web scanning is only allowed against hosts you control. Prove control by
           publishing the <strong>verification page</strong> at your site root, then verify it here. A
-          host must be <strong>verified</strong> before it can be actively scanned.
+          host must have fresh proof (valid for 24 hours) before it can be actively scanned.
         </p>
         <div className="soc-actions" style={{ marginTop: 8 }}>
           <input
