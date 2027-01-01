@@ -330,6 +330,32 @@ fn validate(a: &Assessment) -> Result<ScopePolicy, String> {
     if serde_json::to_vec(a).map_err(|e| e.to_string())?.len() > 262_144 {
         return Err("assessment contract exceeds 256 KiB".into());
     }
+    let target = crate::normalize_url(&a.scope.target_url).map_err(|e| e.to_string())?;
+    if !a.scope.authorization_confirmed || !a.synthetic_data_confirmed {
+        return Err("Confirm authorization and isolated synthetic data before testing.".into());
+    }
+    if !a.scope.allowed_subdomains.is_empty()
+        || a.scope.allowed_hostnames.iter().any(|host| {
+            !host
+                .trim()
+                .trim_matches('.')
+                .eq_ignore_ascii_case(target.host_str().unwrap_or_default())
+        })
+    {
+        return Err("Synthetic assessments require a single exact origin.".into());
+    }
+    if matches!(a.environment, SandboxEnvironment::Staging)
+        && (target.scheme() != "https"
+            || !matches!(target.host(), Some(url::Host::Domain(_)))
+            || target.host_str().is_some_and(|host| {
+                host == "localhost" || host.ends_with(".localhost")
+            })
+            || a.scope.allow_private_networks
+            || a.scope.enable_timing_probes
+            || a.scope.timeout_ms > 30_000)
+    {
+        return Err("Staging requires public HTTPS, no private networks or timing probes, and a timeout of at most 30 seconds.".into());
+    }
     let policy = ScopePolicy::new(a.scope.clone()).map_err(|e| e.to_string())?;
     if matches!(a.environment, SandboxEnvironment::Local) {
         let is_loopback = match policy.target().host() {
@@ -342,8 +368,8 @@ fn validate(a: &Assessment) -> Result<ScopePolicy, String> {
                 .parse::<std::net::IpAddr>()
                 .is_ok_and(|ip| ip.is_loopback())
         });
-        if !is_loopback || !hosts_local || !policy.config().allowed_subdomains.is_empty() {
-            return Err("local sandbox requires literal loopback addresses and no subdomains; named isolated targets require an explicit staging contract".into());
+        if !is_loopback || !hosts_local {
+            return Err("local sandbox requires a single literal loopback origin; public targets require an explicit staging contract".into());
         }
     }
     let mut ids = BTreeSet::new();
@@ -371,7 +397,7 @@ fn validate(a: &Assessment) -> Result<ScopePolicy, String> {
             return Err("anonymous identity must not carry credentials".into());
         }
     }
-    let origin = policy.target().origin().ascii_serialization();
+    let origin = target.origin().ascii_serialization();
     if a.sandbox_origin != origin {
         return Err("sandbox origin must exactly match the authorized target origin".into());
     }
@@ -838,6 +864,22 @@ mod object_model_tests {
             .uncertainty
             .iter()
             .any(|u| u.contains("'commerce' declares no object model")));
+    }
+
+    #[test]
+    fn synthetic_scope_rejects_missing_confirmation_and_expanded_origin() {
+        let mut a = lab();
+        a.synthetic_data_confirmed = false;
+        assert!(assessment_digest(&a).is_err());
+        let mut a = lab();
+        a.scope.allowed_subdomains.push("example.test".into());
+        assert!(assessment_digest(&a).is_err());
+        let mut a = lab();
+        a.scope.allowed_hostnames.push("other.example.test".into());
+        assert!(assessment_digest(&a).is_err());
+        let mut a = lab();
+        a.environment = SandboxEnvironment::Staging;
+        assert!(assessment_digest(&a).is_err());
     }
 
     #[test]
