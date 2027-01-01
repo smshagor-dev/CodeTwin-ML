@@ -73,7 +73,7 @@
     "id": "web.request-workbench",
     "name": "Request workbench",
     "category": "Web/API",
-    "description": "Approval-gated anonymous HTTP request inspection and response comparison",
+    "description": "Approval-gated HTTP inspection, optional test bearer authentication and modern TLS negotiation",
     "roadmap": "CS-05"
   },
   {

@@ -1,4 +1,4 @@
-//! Human-approved, one-shot, anonymous HTTP inspection. This is intentionally
+//! Human-approved, one-shot HTTP and modern TLS inspection. This is intentionally
 //! not a replay proxy, arbitrary request sender, or vulnerability exploit runner.
 use std::{
     collections::HashMap,
@@ -32,6 +32,8 @@ pub struct WorkbenchRequest {
     accept: String,
     authorization_confirmed: bool,
     profile: String,
+    #[serde(default)]
+    bearer_token: Option<String>,
 }
 
 struct PendingRequest {
@@ -41,6 +43,8 @@ struct PendingRequest {
     profile: String,
     digest: String,
     expires_ms: i64,
+    bearer_digest: Option<String>,
+    exact_tls: Option<reqwest::tls::Version>,
 }
 
 #[derive(Serialize)]
@@ -54,6 +58,7 @@ pub struct WorkbenchPlan {
     expires_ms: i64,
     request_limit: usize,
     response_limit_bytes: usize,
+    credential_mode: &'static str,
 }
 
 #[derive(Serialize)]
@@ -61,12 +66,13 @@ pub struct WorkbenchResponse {
     status: u16,
     elapsed_ms: u64,
     body_bytes: usize,
-    body_sha256: String,
+    body_sha256: Option<String>,
     truncated: bool,
     header_names: Vec<String>,
     redirects_followed: bool,
     oidc_metadata: Option<web_security_testing::oidc_metadata::OidcMetadataReview>,
     graphql_metadata: Option<web_security_testing::graphql_metadata::GraphqlMetadataReview>,
+    tls_version_observed: Option<&'static str>,
 }
 
 fn pending() -> &'static Mutex<HashMap<String, PendingRequest>> {
@@ -95,11 +101,21 @@ fn validate_request(request: WorkbenchRequest, now: i64) -> Result<PendingReques
     }
     if !matches!(
         request.profile.as_str(),
-        "http" | "oidc_metadata" | "graphql_metadata"
+        "http" | "oidc_metadata" | "graphql_metadata" | "tls_1_2" | "tls_1_3"
     ) {
         return Err("Unsupported inspection profile.".into());
     }
-    if request.profile != "http"
+    let exact_tls = match request.profile.as_str() {
+        "tls_1_2" => Some(reqwest::tls::Version::TLS_1_2),
+        "tls_1_3" => Some(reqwest::tls::Version::TLS_1_3),
+        _ => None,
+    };
+    if exact_tls.is_some()
+        && (method != Method::HEAD || request.accept != "*/*" || url.query().is_some())
+    {
+        return Err("TLS profiles require a query-free HEAD request without credentials.".into());
+    }
+    if matches!(request.profile.as_str(), "oidc_metadata" | "graphql_metadata")
         && (method != Method::GET || request.accept != "application/json" || url.query().is_some())
     {
         return Err("Metadata profiles require a query-free GET URL and JSON Accept.".into());
@@ -109,7 +125,31 @@ fn validate_request(request: WorkbenchRequest, now: i64) -> Result<PendingReques
     {
         return Err("OIDC review requires the exact issuer discovery URL.".into());
     }
-    // This first workbench version accepts ordinary scalar query values, not
+
+    // The operator may supply an ephemeral test bearer credential only for a
+    // query-free ordinary HTTPS GET or HEAD. A private digest binds approval;
+    // no plaintext bearer token is kept in the plan registry or receipt.
+    let bearer_token = request.bearer_token.filter(|token| !token.is_empty());
+    if let Some(token) = &bearer_token {
+        if request.profile != "http"
+            || (method != Method::GET && method != Method::HEAD)
+            || url.query().is_some()
+            || token.len() > 8_192
+            || !token.bytes().all(|byte| {
+                byte.is_ascii_alphanumeric()
+                    || matches!(byte, b'-' | b'_' | b'.' | b'~' | b'+' | b'/' | b'=')
+            })
+        {
+            return Err(
+                "Bearer credentials require a query-free GET or HEAD and valid token syntax."
+                    .into(),
+            );
+        }
+    }
+    let bearer_digest = bearer_token
+        .as_ref()
+        .map(|token| sha256_hex(token.as_bytes()));
+    // This workbench accepts ordinary scalar query values, not
     // raw payloads, embedded URLs, credential or arbitrary-header replay.
     for (name, value) in url.query_pairs() {
         if name.is_empty()
@@ -143,6 +183,7 @@ fn validate_request(request: WorkbenchRequest, now: i64) -> Result<PendingReques
             url.as_str(),
             &request.accept,
             &request.profile,
+            bearer_digest.is_some(),
             expires_ms,
         ))
         .map_err(|error| error.to_string())?
@@ -174,6 +215,8 @@ fn validate_request(request: WorkbenchRequest, now: i64) -> Result<PendingReques
         profile: request.profile,
         digest,
         expires_ms,
+        bearer_digest,
+        exact_tls,
     })
 }
 
@@ -214,6 +257,11 @@ pub fn prepare_web_workbench_request(
         expires_ms: entry.expires_ms,
         request_limit: 1,
         response_limit_bytes: MAX_RESPONSE,
+        credential_mode: if entry.bearer_digest.is_some() {
+            "test_bearer"
+        } else {
+            "anonymous"
+        },
     };
     let mut entries = pending()
         .lock()
@@ -224,6 +272,15 @@ pub fn prepare_web_workbench_request(
     }
     entries.insert(id, entry);
     Ok(plan)
+}
+
+#[tauri::command]
+pub fn discard_web_workbench_request(id: String) -> Result<(), String> {
+    let mut entries = pending()
+        .lock()
+        .map_err(|_| "Plan registry is unavailable.")?;
+    entries.remove(&id);
+    Ok(())
 }
 
 struct RunGuard;
@@ -238,6 +295,7 @@ pub async fn execute_web_workbench_request(
     id: String,
     digest: String,
     approved: bool,
+    bearer_token: Option<String>,
     state: tauri::State<'_, AppState>,
 ) -> Result<WorkbenchResponse, String> {
     if !approved {
@@ -253,6 +311,17 @@ pub async fn execute_web_workbench_request(
             .map_err(|_| "Plan registry is unavailable.")?;
         consume(&mut entries, &id, &digest, now_ms())?
     };
+    let bearer_token = bearer_token.filter(|token| !token.is_empty());
+    if bearer_token
+        .as_ref()
+        .is_some_and(|token| token.len() > 8_192)
+        || bearer_token
+            .as_ref()
+            .map(|token| sha256_hex(token.as_bytes()))
+            != entry.bearer_digest
+    {
+        return Err("Credential does not match the reviewed request.".into());
+    }
     let database_path = state.database_path.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let _guard = guard;
@@ -260,15 +329,29 @@ pub async fn execute_web_workbench_request(
         require_fresh_active_scope(&database, &entry.scope)?;
         let policy = ScopePolicy::new(entry.scope).map_err(|error| error.to_string())?;
         let url = policy.target().clone();
-        let requester = ScopedRequester::new(
+        let authenticated = bearer_token.is_some();
+        let auth = AuthContext {
+            bearer_token,
+            ..AuthContext::default()
+        };
+        let mut requester = ScopedRequester::new(
             policy,
-            AuthContext::default(),
+            auth,
             RequestBudget::new(1),
             Arc::new(AtomicBool::new(false)),
         );
+        if let Some(version) = entry.exact_tls {
+            requester = requester.with_exact_tls_version(version);
+        }
         let response = requester
             .send(entry.method, &url, None, &[("accept", &entry.accept)])
-            .map_err(|_| "Scoped request could not be completed.")?;
+            .map_err(|_| {
+                if entry.exact_tls.is_some() {
+                    "TLS version not verified; transport failure does not establish protocol rejection."
+                } else {
+                    "Scoped request could not be completed."
+                }
+            })?;
         let mut header_names: Vec<_> = response
             .headers
             .iter()
@@ -297,12 +380,17 @@ pub async fn execute_web_workbench_request(
             status: response.status,
             elapsed_ms: response.elapsed_ms,
             body_bytes: response.body.len(),
-            body_sha256: body_hash(&response.body),
+            body_sha256: (!authenticated).then(|| body_hash(&response.body)),
             truncated: response.truncated,
             header_names,
             redirects_followed: false,
             oidc_metadata,
             graphql_metadata,
+            tls_version_observed: match entry.profile.as_str() {
+                "tls_1_2" => Some("TLS 1.2"),
+                "tls_1_3" => Some("TLS 1.3"),
+                _ => None,
+            },
         })
     })
     .await
@@ -320,6 +408,7 @@ mod tests {
             accept: "application/json".into(),
             authorization_confirmed: true,
             profile: "http".into(),
+            bearer_token: None,
         }
     }
 
@@ -352,6 +441,42 @@ mod tests {
         let mut input = request("https://example.com/graphql?query=custom", "GET");
         input.profile = "graphql_metadata".into();
         assert!(validate_request(input, 10).is_err());
+    }
+
+    #[test]
+    fn bearer_is_only_available_for_query_free_read_only_http() {
+        let mut input = request("https://example.com/api/me", "GET");
+        input.bearer_token = Some("fixture-test-token".into());
+        let entry = validate_request(input, 10).unwrap();
+        assert_eq!(
+            entry.bearer_digest.as_deref(),
+            Some(sha256_hex(b"fixture-test-token").as_str())
+        );
+        assert!(!entry.digest.contains("fixture-test-token"));
+
+        let mut input = request("https://example.com/api/me?x=1", "GET");
+        input.bearer_token = Some("fixture-test-token".into());
+        assert!(validate_request(input, 10).is_err());
+        let mut input = request("https://example.com/api/me", "GET");
+        input.bearer_token = Some("bad\r\nheader".into());
+        assert!(validate_request(input, 10).is_err());
+        let mut input = request("https://example.com/graphql", "GET");
+        input.profile = "graphql_metadata".into();
+        input.bearer_token = Some("fixture-test-token".into());
+        assert!(validate_request(input, 10).is_err());
+    }
+
+    #[test]
+    fn tls_versions_are_explicit_and_never_relax_verification() {
+        for profile in ["tls_1_2", "tls_1_3"] {
+            let mut input = request("https://example.com/", "HEAD");
+            input.accept = "*/*".into();
+            input.profile = profile.into();
+            assert!(validate_request(input, 10).unwrap().exact_tls.is_some());
+            let mut input = request("https://example.com/", "GET");
+            input.profile = profile.into();
+            assert!(validate_request(input, 10).is_err());
+        }
     }
 
     #[test]

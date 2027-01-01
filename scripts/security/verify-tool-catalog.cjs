@@ -29,12 +29,13 @@ const origin = 'http://127.0.0.1:4174';
         if (command === 'prepare_web_workbench_request') {
           const request = args.request;
           f.lastWorkbenchRequest = request;
-          return { id: 'fixture-plan', digest: 'reviewed-digest', method: request.method, url: request.url, accept: request.accept, profile: request.profile, expires_ms: Date.now() + 300000, request_limit: 1, response_limit_bytes: 262144 };
+          return { id: 'fixture-plan', digest: 'reviewed-digest', method: request.method, url: request.url, accept: request.accept, profile: request.profile, expires_ms: Date.now() + 300000, request_limit: 1, response_limit_bytes: 262144, credential_mode: request.bearer_token ? 'test_bearer' : 'anonymous' };
         }
         if (command === 'execute_web_workbench_request') {
           f.lastWorkbenchApproval = args;
-          return { status: 200, elapsed_ms: 12, body_bytes: 42, body_sha256: 'fixture-body-digest', truncated: false, header_names: ['content-type'], redirects_followed: false, oidc_metadata: null, graphql_metadata: null };
+          return { status: 200, elapsed_ms: 12, body_bytes: 42, body_sha256: args.bearerToken ? null : 'fixture-body-digest', truncated: false, header_names: ['content-type'], redirects_followed: false, oidc_metadata: null, graphql_metadata: null, tls_version_observed: f.lastWorkbenchRequest.profile === 'tls_1_3' ? 'TLS 1.3' : null };
         }
+        if (command === 'discard_web_workbench_request') return null;
         // No persisted scan/coverage exists for these focused UI fixtures.
         if (command === 'latest_scan_run' || command === 'assessment_coverage_snapshot') return null;
         if (command === 'security_graph') return {
@@ -128,6 +129,18 @@ const origin = 'http://127.0.0.1:4174';
     assert.deepEqual(await page.evaluate(() => window.fixture.lastWorkbenchApproval), {
       id: 'fixture-plan', digest: 'reviewed-digest', approved: true,
     });
+    await page.getByLabel('Optional test bearer credential').fill('fixture-test-token');
+    await review.click();
+    await page.getByRole('button', { name: 'Approve and send' }).click();
+    await page.getByText('Body fingerprint omitted for authenticated response privacy.').waitFor();
+    assert.equal(await page.getByLabel('Optional test bearer credential').inputValue(), '');
+    assert.equal(await page.evaluate(() => window.fixture.lastWorkbenchApproval.bearerToken), 'fixture-test-token');
+    await page.getByLabel('Inspection profile').selectOption('tls_1_3');
+    assert.equal(await page.getByLabel('Method', { exact: true }).inputValue(), 'HEAD');
+    assert.equal(await page.getByLabel('Accept', { exact: true }).inputValue(), '*/*');
+    await review.click();
+    await page.getByRole('button', { name: 'Approve and send' }).click();
+    await page.getByText('Verified HTTPS negotiation: TLS 1.3.', { exact: false }).waitFor();
     assert.deepEqual(errors, []);
     console.log('Tool catalog: inventory/filtering, blocked/planned guards, setup/navigation, separate errors, stale project response, no execution and responsive layout passed.');
   } finally { await browser?.close(); server.kill('SIGTERM'); }

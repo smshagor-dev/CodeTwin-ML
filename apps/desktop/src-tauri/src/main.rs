@@ -2317,6 +2317,7 @@ fn main() {
             scan_authorization_commands::is_host_authorized,
             web_workbench_commands::prepare_web_workbench_request,
             web_workbench_commands::execute_web_workbench_request,
+            web_workbench_commands::discard_web_workbench_request,
             soc_commands::soc_overview,
             soc_commands::soc_capabilities,
             soc_commands::soc_enroll_local,

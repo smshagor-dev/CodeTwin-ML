@@ -824,7 +824,8 @@ mod tests {
             raw.len() <= 800,
             "fixture should reflect reported ~707-char response"
         );
-        let parsed = parse_proposal(raw, &[src.clone()]).expect("valid escaped model output");
+        let parsed =
+            parse_proposal(raw, std::slice::from_ref(&src)).expect("valid escaped model output");
         assert!(parsed.changes[0]
             .content
             .contains("subprocess.run(['echo', name]"));
