@@ -26,6 +26,15 @@ const origin = 'http://127.0.0.1:4174';
       window.isTauri = true;
       window.__TAURI_INTERNALS__ = { invoke: async (command, args = {}) => {
         const f = window.fixture; f.commands.push(command);
+        if (command === 'prepare_web_workbench_request') {
+          const request = args.request;
+          f.lastWorkbenchRequest = request;
+          return { id: 'fixture-plan', digest: 'reviewed-digest', method: request.method, url: request.url, accept: request.accept, profile: request.profile, expires_ms: Date.now() + 300000, request_limit: 1, response_limit_bytes: 262144 };
+        }
+        if (command === 'execute_web_workbench_request') {
+          f.lastWorkbenchApproval = args;
+          return { status: 200, elapsed_ms: 12, body_bytes: 42, body_sha256: 'fixture-body-digest', truncated: false, header_names: ['content-type'], redirects_followed: false, oidc_metadata: null };
+        }
         // No persisted scan/coverage exists for these focused UI fixtures.
         if (command === 'latest_scan_run' || command === 'assessment_coverage_snapshot') return null;
         if (command === 'security_graph') return {
@@ -101,6 +110,24 @@ const origin = 'http://127.0.0.1:4174';
       }
     }
     assert.equal(await page.evaluate(() => window.fixture.commands.some(command => /^(run_|start_|index_project|approve_|apply_)/.test(command))), false);
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.goto(origin + '/#/security?mode=workbench');
+    await page.getByRole('heading', { name: 'HTTP Request Workbench' }).waitFor();
+    await page.getByLabel('Request URL', { exact: true }).fill('https://authorized.example.test/items');
+    const review = page.getByRole('button', { name: 'Review request' });
+    assert.equal(await review.isDisabled(), true);
+    await page.getByLabel('I control this target and authorize this read-only request.').check();
+    await review.click();
+    await page.getByRole('button', { name: 'Approve and send' }).waitFor();
+    assert.equal(await page.evaluate(() => window.fixture.commands.includes('execute_web_workbench_request')), false);
+    await page.getByLabel('Request URL', { exact: true }).fill('https://authorized.example.test/next');
+    assert.equal(await page.getByRole('button', { name: 'Approve and send' }).count(), 0);
+    await review.click();
+    await page.getByRole('button', { name: 'Approve and send' }).click();
+    await page.getByRole('heading', { name: 'Response', exact: true }).waitFor();
+    assert.deepEqual(await page.evaluate(() => window.fixture.lastWorkbenchApproval), {
+      id: 'fixture-plan', digest: 'reviewed-digest', approved: true,
+    });
     assert.deepEqual(errors, []);
     console.log('Tool catalog: inventory/filtering, blocked/planned guards, setup/navigation, separate errors, stale project response, no execution and responsive layout passed.');
   } finally { await browser?.close(); server.kill('SIGTERM'); }

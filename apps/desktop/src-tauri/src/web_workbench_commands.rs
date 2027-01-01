@@ -1,0 +1,333 @@
+//! Human-approved, one-shot, anonymous HTTP inspection. This is intentionally
+//! not a replay proxy, arbitrary request sender, or vulnerability exploit runner.
+use std::{
+    collections::HashMap,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex, OnceLock,
+    },
+};
+
+use codetwin_core::Database;
+use endpoint_security::util::{new_id, now_ms, sha256_hex};
+use reqwest::Method;
+use serde::{Deserialize, Serialize};
+use web_security_testing::{
+    body_hash, browser::potentially_mutating_navigation, normalize_url, redact_url, AuthContext,
+    RequestBudget, ScopeConfig, ScopePolicy, ScopedRequester,
+};
+
+use crate::{scan_authorization_commands::require_fresh_active_scope, with_database, AppState};
+
+const TTL_MS: i64 = 5 * 60 * 1_000;
+const MAX_PENDING: usize = 32;
+const MAX_RESPONSE: usize = 262_144;
+static PENDING: OnceLock<Mutex<HashMap<String, PendingRequest>>> = OnceLock::new();
+static RUNNING: AtomicBool = AtomicBool::new(false);
+
+#[derive(Deserialize)]
+pub struct WorkbenchRequest {
+    url: String,
+    method: String,
+    accept: String,
+    authorization_confirmed: bool,
+    profile: String,
+}
+
+struct PendingRequest {
+    scope: ScopeConfig,
+    method: Method,
+    accept: String,
+    profile: String,
+    digest: String,
+    expires_ms: i64,
+}
+
+#[derive(Serialize)]
+pub struct WorkbenchPlan {
+    id: String,
+    digest: String,
+    method: String,
+    url: String,
+    accept: String,
+    profile: String,
+    expires_ms: i64,
+    request_limit: usize,
+    response_limit_bytes: usize,
+}
+
+#[derive(Serialize)]
+pub struct WorkbenchResponse {
+    status: u16,
+    elapsed_ms: u64,
+    body_bytes: usize,
+    body_sha256: String,
+    truncated: bool,
+    header_names: Vec<String>,
+    redirects_followed: bool,
+    oidc_metadata: Option<web_security_testing::oidc_metadata::OidcMetadataReview>,
+}
+
+fn pending() -> &'static Mutex<HashMap<String, PendingRequest>> {
+    PENDING.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn validate_request(request: WorkbenchRequest, now: i64) -> Result<PendingRequest, String> {
+    if !request.authorization_confirmed || request.url.len() > 2_048 {
+        return Err("Confirm authorization and provide a bounded URL.".into());
+    }
+    let method = match request.method.as_str() {
+        "GET" => Method::GET,
+        "HEAD" => Method::HEAD,
+        "OPTIONS" => Method::OPTIONS,
+        _ => return Err("Only GET, HEAD and OPTIONS are supported.".into()),
+    };
+    if !matches!(
+        request.accept.as_str(),
+        "application/json" | "text/html" | "*/*"
+    ) {
+        return Err("Unsupported Accept header.".into());
+    }
+    let url = normalize_url(&request.url).map_err(|error| error.to_string())?;
+    if url.scheme() != "https" || potentially_mutating_navigation(&url) {
+        return Err("Only non-mutating HTTPS navigation is supported.".into());
+    }
+    if !matches!(request.profile.as_str(), "http" | "oidc_metadata")
+        || (request.profile == "oidc_metadata"
+            && (method != Method::GET
+                || request.accept != "application/json"
+                || url.query().is_some()
+                || !url.path().ends_with("/.well-known/openid-configuration")))
+    {
+        return Err("OIDC metadata review requires a query-free GET discovery URL and JSON Accept.".into());
+    }
+    // This first workbench version accepts ordinary scalar query values, not
+    // raw payloads, embedded URLs, credential or arbitrary-header replay.
+    for (name, value) in url.query_pairs() {
+        if name.is_empty()
+            || name.len() > 64
+            || value.len() > 256
+            || !name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+            || !value
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b' ' | b'_' | b'-' | b'.'))
+        {
+            return Err("Only bounded scalar query parameters are supported.".into());
+        }
+    }
+    if redact_url(&url).contains("redacted") {
+        return Err("Credentials and sensitive query parameters are not supported.".into());
+    }
+    let expires_ms = now.saturating_add(TTL_MS);
+    let digest = sha256_hex(
+        serde_json::to_vec(&(
+            method.as_str(),
+            url.as_str(),
+            &request.accept,
+            &request.profile,
+            expires_ms,
+        ))
+            .map_err(|error| error.to_string())?
+            .as_slice(),
+    );
+    let scope = ScopeConfig {
+        target_url: url.to_string(),
+        allowed_hostnames: Vec::new(),
+        allowed_subdomains: Vec::new(),
+        allowed_paths: vec!["/".into()],
+        excluded_paths: Vec::new(),
+        max_crawl_depth: 0,
+        max_requests: 1,
+        concurrency: 1,
+        timeout_ms: 10_000,
+        response_limit_bytes: MAX_RESPONSE,
+        redirect_limit: 0,
+        retry_limit: 0,
+        active_testing: false,
+        allow_non_idempotent_methods: false,
+        allow_private_networks: false,
+        enable_timing_probes: false,
+        authorization_confirmed: true,
+    };
+    Ok(PendingRequest {
+        scope,
+        method,
+        accept: request.accept,
+        profile: request.profile,
+        digest,
+        expires_ms,
+    })
+}
+
+fn consume(
+    entries: &mut HashMap<String, PendingRequest>,
+    id: &str,
+    digest: &str,
+    now: i64,
+) -> Result<PendingRequest, String> {
+    let entry = entries
+        .remove(id)
+        .ok_or("Plan not found or already consumed.")?;
+    if entry.digest != digest || entry.expires_ms <= now {
+        return Err("Plan expired or does not match the reviewed request.".into());
+    }
+    Ok(entry)
+}
+
+#[tauri::command]
+pub fn prepare_web_workbench_request(
+    request: WorkbenchRequest,
+    state: tauri::State<'_, AppState>,
+) -> Result<WorkbenchPlan, String> {
+    let now = now_ms();
+    let entry = validate_request(request, now)?;
+    with_database(&state, |database| {
+        require_fresh_active_scope(database, &entry.scope)
+    })?;
+    let id = new_id("web-request", "manual");
+    let url = normalize_url(&entry.scope.target_url).map_err(|error| error.to_string())?;
+    let plan = WorkbenchPlan {
+        id: id.clone(),
+        digest: entry.digest.clone(),
+        method: entry.method.as_str().into(),
+        url: redact_url(&url),
+        accept: entry.accept.clone(),
+        profile: entry.profile.clone(),
+        expires_ms: entry.expires_ms,
+        request_limit: 1,
+        response_limit_bytes: MAX_RESPONSE,
+    };
+    let mut entries = pending()
+        .lock()
+        .map_err(|_| "Plan registry is unavailable.")?;
+    entries.retain(|_, candidate| candidate.expires_ms > now);
+    if entries.len() >= MAX_PENDING {
+        return Err("Too many pending requests; wait for prior plans to expire.".into());
+    }
+    entries.insert(id, entry);
+    Ok(plan)
+}
+
+struct RunGuard;
+impl Drop for RunGuard {
+    fn drop(&mut self) {
+        RUNNING.store(false, Ordering::Release);
+    }
+}
+
+#[tauri::command]
+pub async fn execute_web_workbench_request(
+    id: String,
+    digest: String,
+    approved: bool,
+    state: tauri::State<'_, AppState>,
+) -> Result<WorkbenchResponse, String> {
+    if !approved {
+        return Err("Explicit approval of the reviewed request is required.".into());
+    }
+    RUNNING
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .map_err(|_| "Another manual request is running.")?;
+    let guard = RunGuard;
+    let entry = {
+        let mut entries = pending()
+            .lock()
+            .map_err(|_| "Plan registry is unavailable.")?;
+        consume(&mut entries, &id, &digest, now_ms())?
+    };
+    let database_path = state.database_path.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = guard;
+        let database = Database::open(database_path).map_err(|error| error.to_string())?;
+        require_fresh_active_scope(&database, &entry.scope)?;
+        let policy = ScopePolicy::new(entry.scope).map_err(|error| error.to_string())?;
+        let url = policy.target().clone();
+        let requester = ScopedRequester::new(
+            policy,
+            AuthContext::default(),
+            RequestBudget::new(1),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let response = requester
+            .send(entry.method, &url, None, &[("accept", &entry.accept)])
+            .map_err(|_| "Scoped request could not be completed.")?;
+        let mut header_names: Vec<_> = response
+            .headers
+            .iter()
+            .map(|(key, _)| key.clone())
+            .collect();
+        header_names.sort();
+        header_names.dedup();
+        // Keep only non-secret response metadata. Never expose or persist
+        // response bodies, response header values or cookies from this command.
+        let oidc_metadata = (entry.profile == "oidc_metadata").then(|| {
+            web_security_testing::oidc_metadata::review_oidc_metadata(
+                url.as_str(),
+                response.status,
+                &response.body,
+                response.truncated,
+            )
+        });
+        Ok(WorkbenchResponse {
+            status: response.status,
+            elapsed_ms: response.elapsed_ms,
+            body_bytes: response.body.len(),
+            body_sha256: body_hash(&response.body),
+            truncated: response.truncated,
+            header_names,
+            redirects_followed: false,
+            oidc_metadata,
+        })
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn request(url: &str, method: &str) -> WorkbenchRequest {
+        WorkbenchRequest {
+            url: url.into(),
+            method: method.into(),
+            accept: "application/json".into(),
+            authorization_confirmed: true,
+            profile: "http".into(),
+        }
+    }
+
+    #[test]
+    fn only_bounded_read_only_https_requests_are_prepared() {
+        assert!(validate_request(request("https://example.com/items?page=1", "GET"), 10).is_ok());
+        assert!(validate_request(request("https://example.com/", "HEAD"), 10).is_ok());
+        assert!(validate_request(request("https://example.com/", "POST"), 10).is_err());
+        assert!(validate_request(request("http://example.com/", "GET"), 10).is_err());
+        assert!(validate_request(request("https://example.com/logout", "GET"), 10).is_err());
+        assert!(validate_request(request("https://example.com/?token=sample", "GET"), 10).is_err());
+        let mut unapproved = request("https://example.com/", "GET");
+        unapproved.authorization_confirmed = false;
+        assert!(validate_request(unapproved, 10).is_err());
+    }
+
+    #[test]
+    fn plans_are_single_use_expiring_and_digest_bound() {
+        let mut entries = HashMap::new();
+        let entry = validate_request(request("https://example.com/", "GET"), 10).unwrap();
+        let digest = entry.digest.clone();
+        entries.insert("once".into(), entry);
+        assert!(consume(&mut entries, "once", &digest, 11).is_ok());
+        assert!(consume(&mut entries, "once", &digest, 12).is_err());
+
+        let entry = validate_request(request("https://example.com/", "GET"), 10).unwrap();
+        entries.insert("different".into(), entry);
+        assert!(consume(&mut entries, "different", "wrong", 11).is_err());
+
+        let entry = validate_request(request("https://example.com/", "HEAD"), 10).unwrap();
+        let digest = entry.digest.clone();
+        entries.insert("expired".into(), entry);
+        assert!(consume(&mut entries, "expired", &digest, 10 + TTL_MS).is_err());
+    }
+}

@@ -100,10 +100,12 @@ pub(crate) fn require_fresh_active_scope(database: &Database, scope: &ScopeConfi
         || scope.allow_non_idempotent_methods
         || scope.enable_timing_probes
         || !scope.allowed_subdomains.is_empty()
-        || scope
-            .allowed_hostnames
-            .iter()
-            .any(|entry| !entry.trim().trim_matches('.').eq_ignore_ascii_case(hostname))
+        || scope.allowed_hostnames.iter().any(|entry| {
+            !entry
+                .trim()
+                .trim_matches('.')
+                .eq_ignore_ascii_case(hostname)
+        })
     {
         return Err("Live active checks require confirmed, read-only, exact-origin scope. Use the isolated synthetic lab for state changes.".into());
     }
@@ -430,7 +432,6 @@ pub async fn is_host_authorized(app: tauri::AppHandle, host: String) -> Out<bool
     .await
     .map_err(|e| e.to_string())?
 }
-
 
 #[cfg(test)]
 mod tests {

@@ -9,6 +9,7 @@ mod discover;
 pub use discover::extract_links_for_queue;
 mod evidence;
 mod javascript;
+pub mod oidc_metadata;
 mod operator;
 mod passive;
 pub use passive::analyze_response as analyze_passive_response;
