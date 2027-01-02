@@ -91,6 +91,13 @@ fn host_is_fresh(database: &Database, host: &str, now: i64) -> Out<bool> {
 /// Standalone/guided live checks must not escape a single verified origin.
 /// Synthetic mutation tests belong to the separate local/staging contract engine.
 pub(crate) fn require_fresh_active_scope(database: &Database, scope: &ScopeConfig) -> Out<()> {
+    active_scope_binding(database, scope).map(|_| ())
+}
+
+/// Private proof-generation fingerprint. The challenge token never leaves
+/// native code through this function; its rotation or renewed verification
+/// invalidates existing bindings even if the origin becomes authorized again.
+pub(crate) fn active_scope_binding(database: &Database, scope: &ScopeConfig) -> Out<String> {
     let host = parse_host(&scope.target_url)
         .ok_or_else(|| "Active checks require an exact public HTTPS target.".to_string())?;
     let target = normalize_url(&scope.target_url).map_err(|error| error.to_string())?;
@@ -109,10 +116,23 @@ pub(crate) fn require_fresh_active_scope(database: &Database, scope: &ScopeConfi
     {
         return Err("Live active checks require confirmed, read-only, exact-origin scope. Use the isolated synthetic lab for state changes.".into());
     }
-    if !host_is_fresh(database, &host, now_ms())? {
+    let proof: Option<(String, Option<i64>)> = database
+        .connection()
+        .query_row(
+            "SELECT token, verified_ms FROM scan_authorizations WHERE host=?1 AND status='verified'",
+            params![host],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .map_err(|error| error.to_string())?;
+    let fresh = proof.filter(|(token, verified)| {
+        !token.is_empty() && proof_is_fresh(*verified, now_ms())
+    });
+    let Some((token, Some(verified))) = fresh else {
         return Err(format!("Active checks require fresh proof of control for {host}. Re-verify Scan Authorization (valid for 24 hours)."));
-    }
-    Ok(())
+    };
+    let payload = format!("{host}\0{token}\0{verified}");
+    Ok(sha256_hex(payload.as_bytes()))
 }
 
 fn verification_scope(target_url: String) -> ScopeConfig {

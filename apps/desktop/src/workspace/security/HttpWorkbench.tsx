@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 
 type Method = "GET" | "HEAD" | "OPTIONS";
@@ -53,7 +53,16 @@ export function HttpWorkbench() {
   const [current, setCurrent] = useState<Result | null>(null);
   const [previous, setPrevious] = useState<Result | null>(null);
   const [busy, setBusy] = useState(false);
+  const [runningId, setRunningId] = useState<string | null>(null);
+  const [cancelling, setCancelling] = useState(false);
+  const [cancelRequested, setCancelRequested] = useState(false);
+  const activeRequest = useRef<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => () => {
+    const id = activeRequest.current;
+    if (id) void invoke("cancel_web_workbench_request", { id }).catch(() => undefined);
+  }, []);
 
   function invalidate() {
     if (plan) void invoke("discard_web_workbench_request", { id: plan.id }).catch(() => undefined);
@@ -88,6 +97,10 @@ export function HttpWorkbench() {
     setFixtureMarker("");
     setError(null);
     setBusy(true);
+    activeRequest.current = reviewed.id;
+    setRunningId(reviewed.id);
+    setCancelRequested(false);
+    setCancelling(false);
     try {
       const response = await invoke<Response>("execute_web_workbench_request", {
         id: reviewed.id, digest: reviewed.digest, approved: true,
@@ -99,7 +112,28 @@ export function HttpWorkbench() {
     } catch (reason) {
       setError(String(reason));
     } finally {
+      activeRequest.current = null;
+      setRunningId(null);
+      setCancelling(false);
+      setCancelRequested(false);
       setBusy(false);
+    }
+  }
+
+  async function cancel() {
+    const id = runningId;
+    if (!id || cancelling || cancelRequested) return;
+    setCancelling(true);
+    try {
+      const accepted = await invoke<boolean>("cancel_web_workbench_request", { id });
+      if (activeRequest.current === id) {
+        if (accepted) setCancelRequested(true);
+        else setError("Request is not active yet or has already ended.");
+      }
+    } catch (reason) {
+      if (activeRequest.current === id) setError(String(reason));
+    } finally {
+      if (activeRequest.current === id) setCancelling(false);
     }
   }
 
@@ -182,6 +216,14 @@ export function HttpWorkbench() {
         <div className="soc-actions">
           <button className="ws-button ws-button-primary" disabled={busy || !authorized || !url.trim() || (profile === "jwt_runtime" && (!bearer || !negativeToken || !fixtureMarker))} onClick={() => void prepare()}>Review request</button>
         </div>
+        {runningId && (
+          <div className="soc-actions" aria-label="Running HTTP request">
+            <button className="ws-button ws-button-secondary" disabled={cancelling || cancelRequested} onClick={() => void cancel()}>
+              {cancelRequested ? "Cancellation requested" : cancelling ? "Cancelling…" : "Cancel running request"}
+            </button>
+            <p className="soc-muted" role="status">{cancelRequested ? "Waiting for any in-flight transport to finish. Its result will be discarded." : "Executing the approved request."}</p>
+          </div>
+        )}
         {error && <p className="soc-error" role="alert">{error}</p>}
       </div>
       {plan && (
@@ -189,7 +231,7 @@ export function HttpWorkbench() {
           <header><h2>Review exact request</h2></header>
           <p className="mal-mono">{plan.method} {plan.url}</p>
           <p>Accept: {plan.accept} · {profileLabels[plan.profile]}</p>
-          <p className="soc-muted">{plan.request_limit} request{plan.request_limit === 1 ? "" : "s"}, up to {plan.response_limit_bytes.toLocaleString()} response bytes. No redirects or retries. {plan.credential_mode === "test_bearer" ? "Uses the supplied test bearer credential." : "Anonymous."} Approval expires at {new Date(plan.expires_ms).toLocaleTimeString()}.</p>
+          <p className="soc-muted">{plan.request_limit} request{plan.request_limit === 1 ? "" : "s"}, up to {plan.response_limit_bytes.toLocaleString()} response bytes. No redirects or retries. {plan.credential_mode === "test_bearer" ? "Uses the supplied test bearer credential." : "Anonymous."} Approval expires at {new Date(plan.expires_ms).toLocaleTimeString()} and is invalidated if authorization changes.</p>
           <div className="soc-actions">
             <button className="ws-button ws-button-primary" disabled={busy || !authorized} onClick={() => void execute()}>Approve and send</button>
             <button className="ws-button ws-button-secondary" disabled={busy} onClick={() => { invalidate(); setBearer(""); setNegativeToken(""); setFixtureMarker(""); }}>Cancel review</button>

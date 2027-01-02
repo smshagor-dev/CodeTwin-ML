@@ -17,13 +17,13 @@ use web_security_testing::{
     RequestBudget, ScopeConfig, ScopePolicy, ScopedRequester,
 };
 
-use crate::{scan_authorization_commands::require_fresh_active_scope, with_database, AppState};
+use crate::{scan_authorization_commands::active_scope_binding, with_database, AppState};
 
 const TTL_MS: i64 = 5 * 60 * 1_000;
 const MAX_PENDING: usize = 32;
 const MAX_RESPONSE: usize = 262_144;
 static PENDING: OnceLock<Mutex<HashMap<String, PendingRequest>>> = OnceLock::new();
-static RUNNING: AtomicBool = AtomicBool::new(false);
+static RUNNING: OnceLock<Mutex<Option<ActiveRequest>>> = OnceLock::new();
 
 #[derive(Deserialize)]
 pub struct WorkbenchRequest {
@@ -53,6 +53,7 @@ struct PendingRequest {
     expires_ms: i64,
     bearer_digest: Option<String>,
     jwt_digest: Option<String>,
+    authorization_binding: Option<String>,
     exact_tls: Option<reqwest::tls::Version>,
 }
 
@@ -272,8 +273,37 @@ fn validate_request(request: WorkbenchRequest, now: i64) -> Result<PendingReques
         expires_ms,
         bearer_digest,
         jwt_digest,
+        authorization_binding: None,
         exact_tls,
     })
+}
+
+fn bind_authorization(entry: &mut PendingRequest, database: &Database) -> Result<(), String> {
+    let binding = active_scope_binding(database, &entry.scope)?;
+    let reviewed = format!("{}:{binding}", entry.digest);
+    entry.digest = sha256_hex(reviewed.as_bytes());
+    entry.authorization_binding = Some(binding);
+    Ok(())
+}
+
+fn require_execution_authorization(
+    database: &Database,
+    scope: &ScopeConfig,
+    expected: Option<&str>,
+    expires_ms: i64,
+    cancelled: &AtomicBool,
+) -> Result<(), String> {
+    if cancelled.load(Ordering::Acquire) {
+        return Err("Manual request cancelled.".into());
+    }
+    if now_ms() >= expires_ms {
+        return Err("Reviewed request expired; create a new review.".into());
+    }
+    let current = active_scope_binding(database, scope)?;
+    if expected != Some(current.as_str()) {
+        return Err("Authorization changed after review; create a new review.".into());
+    }
+    Ok(())
 }
 
 fn consume(
@@ -297,9 +327,9 @@ pub fn prepare_web_workbench_request(
     state: tauri::State<'_, AppState>,
 ) -> Result<WorkbenchPlan, String> {
     let now = now_ms();
-    let entry = validate_request(request, now)?;
+    let mut entry = validate_request(request, now)?;
     with_database(&state, |database| {
-        require_fresh_active_scope(database, &entry.scope)
+        bind_authorization(&mut entry, database)
     })?;
     let id = new_id("web-request", "manual");
     let url = normalize_url(&entry.scope.target_url).map_err(|error| error.to_string())?;
@@ -339,10 +369,84 @@ pub fn discard_web_workbench_request(id: String) -> Result<(), String> {
     Ok(())
 }
 
-struct RunGuard;
+struct ActiveRequest {
+    id: String,
+    cancelled: Arc<AtomicBool>,
+}
+
+fn running() -> &'static Mutex<Option<ActiveRequest>> {
+    RUNNING.get_or_init(|| Mutex::new(None))
+}
+
+struct RunGuard {
+    id: String,
+    cancelled: Arc<AtomicBool>,
+}
+
+impl RunGuard {
+    fn start(id: &str) -> Result<Self, String> {
+        let mut active = running()
+            .lock()
+            .map_err(|_| "Manual request registry is unavailable.")?;
+        if active.is_some() {
+            return Err("Another manual request is running.".into());
+        }
+        let cancelled = Arc::new(AtomicBool::new(false));
+        *active = Some(ActiveRequest {
+            id: id.into(),
+            cancelled: cancelled.clone(),
+        });
+        Ok(Self {
+            id: id.into(),
+            cancelled,
+        })
+    }
+
+    fn owns(&self, request: &ActiveRequest) -> bool {
+        request.id == self.id && Arc::ptr_eq(&request.cancelled, &self.cancelled)
+    }
+
+    // Linearize completion against cancellation. Once this returns, a later
+    // cancellation cannot claim to have stopped a finished request.
+    fn finish(&self) -> Result<(), String> {
+        let mut active = running()
+            .lock()
+            .map_err(|_| "Manual request registry is unavailable.")?;
+        if active.as_ref().is_none_or(|request| !self.owns(request)) {
+            return Err("Manual request no longer owns its execution slot.".into());
+        }
+        if self.cancelled.load(Ordering::Acquire) {
+            return Err("Manual request cancelled.".into());
+        }
+        *active = None;
+        Ok(())
+    }
+}
+
 impl Drop for RunGuard {
     fn drop(&mut self) {
-        RUNNING.store(false, Ordering::Release);
+        let Ok(mut active) = running().lock() else {
+            return;
+        };
+        if active.as_ref().is_some_and(|request| self.owns(request)) {
+            *active = None;
+        }
+    }
+}
+
+/// Cancellation is scoped to the current reviewed request. A blocking HTTP
+/// send may finish before noticing cancellation, but its result is discarded
+/// and no subsequent JWT control is started.
+#[tauri::command]
+pub fn cancel_web_workbench_request(id: String) -> Result<bool, String> {
+    let active = running()
+        .lock()
+        .map_err(|_| "Manual request registry is unavailable.")?;
+    if let Some(request) = active.as_ref().filter(|request| request.id == id) {
+        request.cancelled.store(true, Ordering::Release);
+        Ok(true)
+    } else {
+        Ok(false)
     }
 }
 
@@ -358,10 +462,8 @@ pub async fn execute_web_workbench_request(
     if !approved {
         return Err("Explicit approval of the reviewed request is required.".into());
     }
-    RUNNING
-        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-        .map_err(|_| "Another manual request is running.")?;
-    let guard = RunGuard;
+    let guard = RunGuard::start(&id)?;
+    let cancelled = guard.cancelled.clone();
     let entry = {
         let mut entries = pending()
             .lock()
@@ -388,9 +490,14 @@ pub async fn execute_web_workbench_request(
     }
     let database_path = state.database_path.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let _guard = guard;
         let database = Database::open(database_path).map_err(|error| error.to_string())?;
-        require_fresh_active_scope(&database, &entry.scope)?;
+        require_execution_authorization(
+            &database,
+            &entry.scope,
+            entry.authorization_binding.as_deref(),
+            entry.expires_ms,
+            &cancelled,
+        )?;
         let policy = ScopePolicy::new(entry.scope).map_err(|error| error.to_string())?;
         let url = policy.target().clone();
         let authenticated = bearer_token.is_some();
@@ -399,7 +506,6 @@ pub async fn execute_web_workbench_request(
             ..AuthContext::default()
         };
         let budget = RequestBudget::new(policy.config().max_requests);
-        let cancelled = Arc::new(AtomicBool::new(false));
         let mut requester = ScopedRequester::new(
             policy.clone(),
             auth,
@@ -409,21 +515,33 @@ pub async fn execute_web_workbench_request(
         if let Some(version) = entry.exact_tls {
             requester = requester.with_exact_tls_version(version);
         }
-        let response = requester
-            .send(entry.method, &url, None, &[("accept", &entry.accept)])
-            .map_err(|_| {
-                if entry.exact_tls.is_some() {
-                    "TLS version not verified; transport failure does not establish protocol rejection."
-                } else {
-                    "Scoped request could not be completed."
-                }
-            })?;
+        let response = requester.send(entry.method, &url, None, &[("accept", &entry.accept)]);
+        require_execution_authorization(
+            &database,
+            policy.config(),
+            entry.authorization_binding.as_deref(),
+            entry.expires_ms,
+            &cancelled,
+        )?;
+        let response = response.map_err(|_| {
+            if entry.exact_tls.is_some() {
+                "TLS version not verified; transport failure does not establish protocol rejection."
+            } else {
+                "Scoped request could not be completed."
+            }
+        })?;
         let jwt_runtime = jwt_fixture.map(|fixture| {
             use web_security_testing::jwt_runtime::{baseline_usable, inspect, review};
             let valid = inspect(&response, &fixture.fixture_marker);
             let send_control = |auth: AuthContext| {
-                if now_ms() >= entry.expires_ms
-                    || require_fresh_active_scope(&database, policy.config()).is_err()
+                if require_execution_authorization(
+                    &database,
+                    policy.config(),
+                    entry.authorization_binding.as_deref(),
+                    entry.expires_ms,
+                    &cancelled,
+                )
+                .is_err()
                 {
                     return None;
                 }
@@ -482,6 +600,14 @@ pub async fn execute_web_workbench_request(
                 response.truncated,
             )
         });
+        require_execution_authorization(
+            &database,
+            policy.config(),
+            entry.authorization_binding.as_deref(),
+            entry.expires_ms,
+            &cancelled,
+        )?;
+        guard.finish()?;
         Ok(WorkbenchResponse {
             status: response.status,
             elapsed_ms: response.elapsed_ms,
@@ -609,6 +735,126 @@ mod tests {
             input.profile = profile.into();
             assert!(validate_request(input, 10).is_err());
         }
+    }
+
+    #[test]
+    fn reviewed_proof_binding_rejects_revocation_and_new_authorization() {
+        let database = Database::open_in_memory().unwrap();
+        let now = now_ms();
+        database
+            .connection()
+            .execute(
+                "INSERT INTO scan_authorizations(id,host,token,status,created_ms,verified_ms)
+                 VALUES('fixture','example.com','old-token','verified',?1,?1)",
+                rusqlite::params![now],
+            )
+            .unwrap();
+        let mut entry = validate_request(request("https://example.com/", "GET"), now).unwrap();
+        let original_digest = entry.digest.clone();
+        let cancelled = AtomicBool::new(false);
+        assert!(require_execution_authorization(
+            &database,
+            &entry.scope,
+            entry.authorization_binding.as_deref(),
+            entry.expires_ms,
+            &cancelled,
+        )
+        .is_err());
+        bind_authorization(&mut entry, &database).unwrap();
+        assert_ne!(original_digest, entry.digest);
+        let authorized = || {
+            require_execution_authorization(
+                &database,
+                &entry.scope,
+                entry.authorization_binding.as_deref(),
+                entry.expires_ms,
+                &cancelled,
+            )
+        };
+        assert!(authorized().is_ok());
+        database
+            .connection()
+            .execute(
+                "UPDATE scan_authorizations SET status='pending', verified_ms=NULL WHERE id='fixture'",
+                [],
+            )
+            .unwrap();
+        assert!(authorized().is_err());
+        database
+            .connection()
+            .execute(
+                "UPDATE scan_authorizations SET token='new-token', status='verified', verified_ms=?1
+                 WHERE id='fixture'",
+                rusqlite::params![now],
+            )
+            .unwrap();
+        assert!(authorized().is_err());
+        let mut fresh = validate_request(request("https://example.com/", "GET"), now).unwrap();
+        bind_authorization(&mut fresh, &database).unwrap();
+        assert_ne!(entry.digest, fresh.digest);
+        assert!(require_execution_authorization(
+            &database,
+            &fresh.scope,
+            fresh.authorization_binding.as_deref(),
+            fresh.expires_ms,
+            &cancelled,
+        )
+        .is_ok());
+        assert!(require_execution_authorization(
+            &database,
+            &fresh.scope,
+            fresh.authorization_binding.as_deref(),
+            now,
+            &cancelled,
+        )
+        .is_err());
+        cancelled.store(true, Ordering::Release);
+        assert!(require_execution_authorization(
+            &database,
+            &fresh.scope,
+            fresh.authorization_binding.as_deref(),
+            fresh.expires_ms,
+            &cancelled,
+        )
+        .is_err());
+        cancelled.store(false, Ordering::Release);
+        database
+            .connection()
+            .execute(
+                "UPDATE scan_authorizations SET verified_ms=?1 WHERE id='fixture'",
+                rusqlite::params![now - 1],
+            )
+            .unwrap();
+        assert!(require_execution_authorization(
+            &database,
+            &fresh.scope,
+            fresh.authorization_binding.as_deref(),
+            fresh.expires_ms,
+            &cancelled,
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn cancellation_is_bound_to_the_active_request_and_does_not_leak() {
+        let first = RunGuard::start("first").unwrap();
+        assert!(RunGuard::start("second").is_err());
+        assert!(!cancel_web_workbench_request("second".into()).unwrap());
+        assert!(!first.cancelled.load(Ordering::Acquire));
+        assert!(cancel_web_workbench_request("first".into()).unwrap());
+        assert!(first.cancelled.load(Ordering::Acquire));
+        assert!(first.finish().is_err());
+        drop(first);
+        let second = RunGuard::start("second").unwrap();
+        assert!(!cancel_web_workbench_request("first".into()).unwrap());
+        assert!(!second.cancelled.load(Ordering::Acquire));
+        second.finish().unwrap();
+        assert!(!cancel_web_workbench_request("second".into()).unwrap());
+        let next = RunGuard::start("second").unwrap();
+        drop(second);
+        assert!(cancel_web_workbench_request("second".into()).unwrap());
+        assert!(next.cancelled.load(Ordering::Acquire));
+        drop(next);
     }
 
     #[test]
