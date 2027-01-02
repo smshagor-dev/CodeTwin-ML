@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 
 type Method = "GET" | "HEAD" | "OPTIONS";
@@ -23,6 +23,7 @@ type Plan = {
   request_limit: number;
   response_limit_bytes: number;
   credential_mode: "anonymous" | "test_bearer";
+  save_history: boolean;
 };
 type JwtControl = { http_status: number; fixture_observed: boolean; complete: boolean };
 type Response = {
@@ -33,12 +34,26 @@ type Response = {
   truncated: boolean;
   header_names: string[];
   redirects_followed: boolean;
+  history_state: "saved" | "save_failed" | "not_requested";
   tls_version_observed: string | null;
   jwt_runtime: { status: string; valid: JwtControl; anonymous: JwtControl | null; negative: JwtControl | null } | null;
   oidc_metadata: { status: string; observations: { check: string; status: string; detail: string }[] } | null;
   graphql_metadata: { status: string; query_root_declared: boolean | null; mutation_root_declared: boolean | null; subscription_root_declared: boolean | null } | null;
 };
 type Result = { plan: Plan; response: Response };
+type HistoryRow = {
+  id: string;
+  observed_ms: number;
+  origin: string;
+  method: Method;
+  profile: Profile;
+  authenticated: boolean;
+  http_status: number;
+  elapsed_ms: number;
+  body_bytes: number;
+  truncated: boolean;
+  requests_used: number;
+};
 
 export function HttpWorkbench() {
   const [url, setUrl] = useState("");
@@ -46,6 +61,7 @@ export function HttpWorkbench() {
   const [accept, setAccept] = useState<Accept>("*/*");
   const [profile, setProfile] = useState<Profile>("http");
   const [authorized, setAuthorized] = useState(false);
+  const [saveHistory, setSaveHistory] = useState(false);
   const [bearer, setBearer] = useState("");
   const [negativeToken, setNegativeToken] = useState("");
   const [fixtureMarker, setFixtureMarker] = useState("");
@@ -58,6 +74,30 @@ export function HttpWorkbench() {
   const [cancelRequested, setCancelRequested] = useState(false);
   const activeRequest = useRef<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [history, setHistory] = useState<HistoryRow[]>([]);
+  const [historyBusy, setHistoryBusy] = useState(false);
+  const [historyError, setHistoryError] = useState<string | null>(null);
+  const [confirmClear, setConfirmClear] = useState(false);
+  const historyVersion = useRef(0);
+
+  const loadHistory = useCallback(async () => {
+    const version = ++historyVersion.current;
+    setHistoryBusy(true);
+    setHistoryError(null);
+    try {
+      const rows = await invoke<HistoryRow[]>("list_web_workbench_history");
+      if (historyVersion.current === version) setHistory(rows);
+    } catch (reason) {
+      if (historyVersion.current === version) setHistoryError(String(reason));
+    } finally {
+      if (historyVersion.current === version) setHistoryBusy(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadHistory();
+    return () => { historyVersion.current++; };
+  }, [loadHistory]);
 
   useEffect(() => () => {
     const id = activeRequest.current;
@@ -76,7 +116,7 @@ export function HttpWorkbench() {
     try {
       setPlan(await invoke<Plan>("prepare_web_workbench_request", {
         request: {
-          url: url.trim(), method, accept, authorization_confirmed: authorized, profile,
+          url: url.trim(), method, accept, authorization_confirmed: authorized, profile, save_history: saveHistory,
           ...(bearer ? { bearer_token: bearer } : {}),
           ...(profile === "jwt_runtime" ? { jwt_fixture: { negative_token: negativeToken, fixture_marker: fixtureMarker } } : {}),
         },
@@ -109,6 +149,7 @@ export function HttpWorkbench() {
       });
       setPrevious(current);
       setCurrent({ plan: reviewed, response });
+      if (response.history_state === "saved") void loadHistory();
     } catch (reason) {
       setError(String(reason));
     } finally {
@@ -134,6 +175,24 @@ export function HttpWorkbench() {
       if (activeRequest.current === id) setError(String(reason));
     } finally {
       if (activeRequest.current === id) setCancelling(false);
+    }
+  }
+
+  async function clearHistory() {
+    if (!confirmClear || historyBusy || busy) return;
+    const version = ++historyVersion.current;
+    setHistoryBusy(true);
+    setHistoryError(null);
+    try {
+      await invoke<number>("clear_web_workbench_history", { confirmed: true });
+      if (historyVersion.current === version) {
+        setConfirmClear(false);
+        setHistory([]);
+      }
+    } catch (reason) {
+      if (historyVersion.current === version) setHistoryError(String(reason));
+    } finally {
+      if (historyVersion.current === version) setHistoryBusy(false);
     }
   }
 
@@ -213,6 +272,10 @@ export function HttpWorkbench() {
           <input type="checkbox" checked={authorized} disabled={busy} onChange={(event) => { setAuthorized(event.target.checked); invalidate(); }}/>
           <span>I control this target and authorize this read-only request.</span>
         </label>
+        <label className="ws-check-field">
+          <input type="checkbox" checked={saveHistory} disabled={busy} onChange={(event) => { setSaveHistory(event.target.checked); invalidate(); }}/>
+          <span>Save origin-only metadata to local history (optional).</span>
+        </label>
         <div className="soc-actions">
           <button className="ws-button ws-button-primary" disabled={busy || !authorized || !url.trim() || (profile === "jwt_runtime" && (!bearer || !negativeToken || !fixtureMarker))} onClick={() => void prepare()}>Review request</button>
         </div>
@@ -232,6 +295,7 @@ export function HttpWorkbench() {
           <p className="mal-mono">{plan.method} {plan.url}</p>
           <p>Accept: {plan.accept} · {profileLabels[plan.profile]}</p>
           <p className="soc-muted">{plan.request_limit} request{plan.request_limit === 1 ? "" : "s"}, up to {plan.response_limit_bytes.toLocaleString()} response bytes. No redirects or retries. {plan.credential_mode === "test_bearer" ? "Uses the supplied test bearer credential." : "Anonymous."} Approval expires at {new Date(plan.expires_ms).toLocaleTimeString()} and is invalidated if authorization changes.</p>
+          <p className="soc-muted">{plan.save_history ? "Retain only origin, inspection profile and numeric response metadata locally." : "Do not retain this request in local history."}</p>
           <div className="soc-actions">
             <button className="ws-button ws-button-primary" disabled={busy || !authorized} onClick={() => void execute()}>Approve and send</button>
             <button className="ws-button ws-button-secondary" disabled={busy} onClick={() => { invalidate(); setBearer(""); setNegativeToken(""); setFixtureMarker(""); }}>Cancel review</button>
@@ -252,6 +316,8 @@ export function HttpWorkbench() {
           <p className="soc-muted">Response header names</p>
           <p>{current.response.header_names.join(", ") || "None observed"}</p>
           <p className="soc-muted">Redirects not followed. No security verdict is inferred from this response.</p>
+          {current.response.history_state === "saved" && <p className="soc-muted">Redacted history saved locally.</p>}
+          {current.response.history_state === "save_failed" && <p className="soc-error" role="alert">Response inspected, but local history could not be saved.</p>}
         </div>
       )}
       {current?.response.oidc_metadata && (
@@ -294,6 +360,43 @@ export function HttpWorkbench() {
           <p className="soc-muted">A changed or identical response does not itself establish a vulnerability.</p>
         </div>
       )}
+      <div className="soc-section" aria-label="Local redacted request history">
+        <header><h2>Request history</h2></header>
+        <p className="soc-muted">Latest 100 opted-in, completed observations. No URL paths, queries, credentials, body fingerprints or header values are retained. This is not a security verdict or a complete request audit log.</p>
+        <div className="soc-actions">
+          <button className="ws-button ws-button-secondary" disabled={busy || historyBusy} onClick={() => void loadHistory()}>Refresh</button>
+          {!confirmClear ? (
+            <button className="ws-button ws-button-secondary" disabled={busy || historyBusy || history.length === 0} onClick={() => setConfirmClear(true)}>Clear history</button>
+          ) : (
+            <>
+              <button className="ws-button ws-button-secondary" disabled={busy || historyBusy} onClick={() => void clearHistory()}>Confirm clear</button>
+              <button className="ws-button ws-button-secondary" disabled={historyBusy} onClick={() => setConfirmClear(false)}>Cancel</button>
+            </>
+          )}
+        </div>
+        {historyError && <p className="soc-error" role="alert">{historyError}</p>}
+        {historyBusy && <p className="soc-muted" role="status">Loading history…</p>}
+        {!historyBusy && history.length === 0 && !historyError && <p className="soc-muted">No saved requests.</p>}
+        {history.length > 0 && (
+          <div className="ws-table-wrap">
+            <table className="ws-table">
+              <thead><tr><th>Time</th><th>Origin</th><th>Inspection</th><th>Response</th><th>Requests</th></tr></thead>
+              <tbody>
+                {history.map((row) => (
+                  <tr key={row.id}>
+                    <td>{new Date(row.observed_ms).toLocaleString()}</td>
+                    <td>{row.origin}</td>
+                    <td>{row.method} · {profileLabels[row.profile]} · {row.authenticated ? "Test bearer" : "Anonymous"}</td>
+                    <td>HTTP {row.http_status} · {row.elapsed_ms} ms · {row.body_bytes.toLocaleString()} bytes{row.truncated ? " · partial" : ""}</td>
+                    <td>{row.requests_used}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+        <p className="soc-muted">For multi-request profiles, response size, status and duration describe the baseline only. Clearing deletes current history rows, not existing database backups.</p>
+      </div>
     </div>
   );
 }

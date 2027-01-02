@@ -8,7 +8,10 @@ use std::{
     },
 };
 
-use codetwin_core::Database;
+use codetwin_core::{
+    web_workbench_history::{HistoryObservation, HistoryRow, WorkbenchHistory},
+    Database,
+};
 use endpoint_security::util::{new_id, now_ms, sha256_hex};
 use reqwest::Method;
 use serde::{Deserialize, Serialize};
@@ -36,6 +39,8 @@ pub struct WorkbenchRequest {
     bearer_token: Option<String>,
     #[serde(default)]
     jwt_fixture: Option<JwtFixture>,
+    #[serde(default)]
+    save_history: bool,
 }
 
 #[derive(Deserialize)]
@@ -54,6 +59,7 @@ struct PendingRequest {
     bearer_digest: Option<String>,
     jwt_digest: Option<String>,
     authorization_binding: Option<String>,
+    save_history: bool,
     exact_tls: Option<reqwest::tls::Version>,
 }
 
@@ -69,6 +75,7 @@ pub struct WorkbenchPlan {
     request_limit: usize,
     response_limit_bytes: usize,
     credential_mode: &'static str,
+    save_history: bool,
 }
 
 #[derive(Serialize)]
@@ -84,6 +91,7 @@ pub struct WorkbenchResponse {
     graphql_metadata: Option<web_security_testing::graphql_metadata::GraphqlMetadataReview>,
     tls_version_observed: Option<&'static str>,
     jwt_runtime: Option<web_security_testing::jwt_runtime::JwtRuntimeReview>,
+    history_state: &'static str,
 }
 
 fn pending() -> &'static Mutex<HashMap<String, PendingRequest>> {
@@ -240,6 +248,7 @@ fn validate_request(request: WorkbenchRequest, now: i64) -> Result<PendingReques
             &request.profile,
             bearer_digest.is_some(),
             request_limit,
+            request.save_history,
             expires_ms,
         ))
         .map_err(|error| error.to_string())?
@@ -274,6 +283,7 @@ fn validate_request(request: WorkbenchRequest, now: i64) -> Result<PendingReques
         bearer_digest,
         jwt_digest,
         authorization_binding: None,
+        save_history: request.save_history,
         exact_tls,
     })
 }
@@ -328,9 +338,7 @@ pub fn prepare_web_workbench_request(
 ) -> Result<WorkbenchPlan, String> {
     let now = now_ms();
     let mut entry = validate_request(request, now)?;
-    with_database(&state, |database| {
-        bind_authorization(&mut entry, database)
-    })?;
+    with_database(&state, |database| bind_authorization(&mut entry, database))?;
     let id = new_id("web-request", "manual");
     let url = normalize_url(&entry.scope.target_url).map_err(|error| error.to_string())?;
     let plan = WorkbenchPlan {
@@ -348,6 +356,7 @@ pub fn prepare_web_workbench_request(
         } else {
             "anonymous"
         },
+        save_history: entry.save_history,
     };
     let mut entries = pending()
         .lock()
@@ -367,6 +376,24 @@ pub fn discard_web_workbench_request(id: String) -> Result<(), String> {
         .map_err(|_| "Plan registry is unavailable.")?;
     entries.remove(&id);
     Ok(())
+}
+
+#[tauri::command]
+pub fn list_web_workbench_history(
+    state: tauri::State<'_, AppState>,
+) -> Result<Vec<HistoryRow>, String> {
+    with_database(&state, |database| WorkbenchHistory(database).list())
+}
+
+#[tauri::command]
+pub fn clear_web_workbench_history(
+    confirmed: bool,
+    state: tauri::State<'_, AppState>,
+) -> Result<usize, String> {
+    if !confirmed {
+        return Err("Explicit confirmation is required to clear history.".into());
+    }
+    with_database(&state, |database| WorkbenchHistory(database).clear())
 }
 
 struct ActiveRequest {
@@ -506,16 +533,13 @@ pub async fn execute_web_workbench_request(
             ..AuthContext::default()
         };
         let budget = RequestBudget::new(policy.config().max_requests);
-        let mut requester = ScopedRequester::new(
-            policy.clone(),
-            auth,
-            budget.clone(),
-            cancelled.clone(),
-        );
+        let mut requester =
+            ScopedRequester::new(policy.clone(), auth, budget.clone(), cancelled.clone());
         if let Some(version) = entry.exact_tls {
             requester = requester.with_exact_tls_version(version);
         }
-        let response = requester.send(entry.method, &url, None, &[("accept", &entry.accept)]);
+        let method = entry.method.clone();
+        let response = requester.send(method, &url, None, &[("accept", &entry.accept)]);
         require_execution_authorization(
             &database,
             policy.config(),
@@ -545,12 +569,8 @@ pub async fn execute_web_workbench_request(
                 {
                     return None;
                 }
-                let sender = ScopedRequester::new(
-                    policy.clone(),
-                    auth,
-                    budget.clone(),
-                    cancelled.clone(),
-                );
+                let sender =
+                    ScopedRequester::new(policy.clone(), auth, budget.clone(), cancelled.clone());
                 sender
                     .send(Method::GET, &url, None, &[("accept", "application/json")])
                     .ok()
@@ -608,6 +628,31 @@ pub async fn execute_web_workbench_request(
             &cancelled,
         )?;
         guard.finish()?;
+        // Save only a completed observation after the final authorization and
+        // cancellation gates. A history write error must not misrepresent the
+        // network request, and the UI receives a distinct persistence status.
+        let history_state = if entry.save_history {
+            let observation = HistoryObservation {
+                id: &id,
+                observed_ms: now_ms(),
+                target: &url,
+                method: entry.method.as_str(),
+                profile: &entry.profile,
+                authenticated,
+                http_status: response.status,
+                elapsed_ms: response.elapsed_ms,
+                body_bytes: response.body.len(),
+                truncated: response.truncated,
+                requests_used: budget.used(),
+            };
+            if WorkbenchHistory(&database).record(observation).is_ok() {
+                "saved"
+            } else {
+                "save_failed"
+            }
+        } else {
+            "not_requested"
+        };
         Ok(WorkbenchResponse {
             status: response.status,
             elapsed_ms: response.elapsed_ms,
@@ -624,6 +669,7 @@ pub async fn execute_web_workbench_request(
                 _ => None,
             },
             jwt_runtime,
+            history_state,
         })
     })
     .await
@@ -643,7 +689,20 @@ mod tests {
             profile: "http".into(),
             bearer_token: None,
             jwt_fixture: None,
+            save_history: false,
         }
+    }
+
+    #[test]
+    fn history_opt_in_is_bound_to_the_reviewed_digest() {
+        let input = request("https://example.com/", "GET");
+        let ephemeral = validate_request(input, 10).unwrap();
+        assert!(!ephemeral.save_history);
+        let mut input = request("https://example.com/", "GET");
+        input.save_history = true;
+        let retained = validate_request(input, 10).unwrap();
+        assert!(retained.save_history);
+        assert_ne!(ephemeral.digest, retained.digest);
     }
 
     #[test]

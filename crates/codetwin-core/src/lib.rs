@@ -107,6 +107,7 @@ pub mod symbol_reference;
 pub mod web_discovery_queue;
 mod web_report_redaction;
 pub mod web_security;
+pub mod web_workbench_history;
 pub mod workspace;
 
 pub use database_analysis::{

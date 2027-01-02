@@ -2320,6 +2320,8 @@ fn main() {
             web_workbench_commands::execute_web_workbench_request,
             web_workbench_commands::cancel_web_workbench_request,
             web_workbench_commands::discard_web_workbench_request,
+            web_workbench_commands::list_web_workbench_history,
+            web_workbench_commands::clear_web_workbench_history,
             soc_commands::soc_overview,
             soc_commands::soc_capabilities,
             soc_commands::soc_enroll_local,

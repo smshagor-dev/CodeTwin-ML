@@ -258,10 +258,14 @@ const DOWN_MIGRATIONS: &[(i64, &str)] = &[
         102,
         include_str!("../migrations/0102_web_retry_queue_indexes.down.sql"),
     ),
+    (
+        103,
+        include_str!("../migrations/0103_web_workbench_history.down.sql"),
+    ),
 ];
 
 /// Highest schema version this build applies.
-pub const LATEST_SCHEMA_VERSION: i64 = 102;
+pub const LATEST_SCHEMA_VERSION: i64 = 103;
 /// Pre-migration backups retained next to the database file.
 const MIGRATION_BACKUPS_KEPT: usize = 3;
 
@@ -688,6 +692,10 @@ impl Database {
         self.apply_migration(
             102,
             include_str!("../migrations/0102_web_retry_queue_indexes.sql"),
+        )?;
+        self.apply_migration(
+            103,
+            include_str!("../migrations/0103_web_workbench_history.sql"),
         )?;
         Ok(())
     }

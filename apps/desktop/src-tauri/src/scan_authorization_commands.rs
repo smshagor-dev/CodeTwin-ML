@@ -125,9 +125,8 @@ pub(crate) fn active_scope_binding(database: &Database, scope: &ScopeConfig) -> 
         )
         .optional()
         .map_err(|error| error.to_string())?;
-    let fresh = proof.filter(|(token, verified)| {
-        !token.is_empty() && proof_is_fresh(*verified, now_ms())
-    });
+    let fresh =
+        proof.filter(|(token, verified)| !token.is_empty() && proof_is_fresh(*verified, now_ms()));
     let Some((token, Some(verified))) = fresh else {
         return Err(format!("Active checks require fresh proof of control for {host}. Re-verify Scan Authorization (valid for 24 hours)."));
     };
