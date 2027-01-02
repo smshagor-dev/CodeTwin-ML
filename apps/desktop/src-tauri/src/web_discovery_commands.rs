@@ -2,10 +2,11 @@
 //! from the existing active security scanner and does not claim vulnerability
 //! testing or Chromium coverage. Only GETs are replayed across restarts.
 use std::{
+    collections::BTreeSet,
     path::PathBuf,
     sync::{
         atomic::{AtomicBool, AtomicU64, Ordering},
-        Arc,
+        Arc, Mutex, OnceLock,
     },
     time::Duration,
 };
@@ -28,6 +29,90 @@ use web_security_testing::{
 };
 
 static WORKER_SERIAL: AtomicU64 = AtomicU64::new(1);
+
+/// In-memory only. A durable queue never persists a proof token or generation.
+/// Each explicit start/resume obtains a new reviewed authorization grant.
+#[derive(PartialEq, Eq)]
+pub(crate) enum DiscoveryGrant {
+    Loopback,
+    Public(String),
+}
+
+fn capture_grant(db: &Database, config: &ScanConfig) -> Result<DiscoveryGrant, String> {
+    let scope = &config.scope;
+    if !scope.authorization_confirmed {
+        return Err("Explicit discovery authorization required.".into());
+    }
+    let url = web_security_testing::normalize_url(&scope.target_url).map_err(|e| e.to_string())?;
+    if url
+        .host_str()
+        .unwrap_or_default()
+        .trim_matches(['[', ']'])
+        .parse::<std::net::IpAddr>()
+        .is_ok_and(|ip| ip.is_loopback())
+    {
+        return Ok(DiscoveryGrant::Loopback);
+    }
+    let generation = crate::scan_authorization_commands::active_scope_binding(db, scope)?;
+    Ok(DiscoveryGrant::Public(generation))
+}
+
+fn require_grant(
+    db: &Database,
+    config: &ScanConfig,
+    expected: &DiscoveryGrant,
+) -> Result<(), String> {
+    if capture_grant(db, config).as_ref() != Ok(expected) {
+        return Err("Discovery authorization expired, changed or was revoked.".into());
+    }
+    Ok(())
+}
+
+fn worker_gate(
+    db: &Database,
+    id: &str,
+    config: &ScanConfig,
+    grant: &DiscoveryGrant,
+) -> Result<bool, String> {
+    let queue = WebDiscoveryQueue::new(db);
+    if queue.get(id)?.status != "running" {
+        return Ok(false);
+    }
+    if require_grant(db, config, grant).is_err() {
+        queue.pause(id, "Authorization invalidated; explicit resume required")?;
+        return Ok(false);
+    }
+    Ok(true)
+}
+
+// Keep the reservation until the previous blocking worker has fully exited,
+// including its error handling. Pausing does not release the reservation.
+fn worker_registry() -> &'static Mutex<BTreeSet<String>> {
+    static REGISTRY: OnceLock<Mutex<BTreeSet<String>>> = OnceLock::new();
+    REGISTRY.get_or_init(|| Mutex::new(BTreeSet::new()))
+}
+
+struct WorkerRegistration(String);
+
+impl WorkerRegistration {
+    fn reserve(id: &str) -> Result<Self, String> {
+        let mut registry = worker_registry()
+            .lock()
+            .map_err(|_| "Discovery worker registry unavailable.")?;
+        if !registry.insert(id.to_string()) {
+            return Err("Previous discovery worker is still stopping; retry resume.".into());
+        }
+        Ok(Self(id.to_string()))
+    }
+}
+
+impl Drop for WorkerRegistration {
+    fn drop(&mut self) {
+        if let Ok(mut registry) = worker_registry().lock() {
+            registry.remove(&self.0);
+        }
+    }
+}
 
 /// Explicitly safe, bounded passive response metadata. An analyzer's future
 /// extra fields must never silently enter the persistent finding/evidence
@@ -62,7 +147,13 @@ fn safe_passive_response_metadata(value: &serde_json::Value) -> serde_json::Valu
 }
 
 pub(crate) fn strict_scope(config: &ScanConfig) -> Result<ScopePolicy, String> {
-    if config.scope.active_testing || config.scope.allow_non_idempotent_methods {
+    if !config.scope.authorization_confirmed {
+        return Err("Explicit discovery authorization required.".into());
+    }
+    if config.scope.active_testing
+        || config.scope.allow_non_idempotent_methods
+        || config.scope.enable_timing_probes
+    {
         return Err("resumable discovery is GET-only; active tests use the normal scan".into());
     }
     let policy = ScopePolicy::new(config.scope.clone()).map_err(|e| e.to_string())?;
@@ -100,10 +191,26 @@ pub(crate) fn strict_scope(config: &ScanConfig) -> Result<ScopePolicy, String> {
     Ok(policy)
 }
 
-pub(crate) fn launch(database_path: PathBuf, id: String) {
+pub(crate) fn launch(
+    database_path: PathBuf,
+    id: String,
+    grant: DiscoveryGrant,
+) -> Result<(), String> {
+    let registration = WorkerRegistration::reserve(&id)?;
+    launch_reserved(database_path, id, grant, registration);
+    Ok(())
+}
+
+fn launch_reserved(
+    database_path: PathBuf,
+    id: String,
+    grant: DiscoveryGrant,
+    registration: WorkerRegistration,
+) {
     tauri::async_runtime::spawn_blocking(move || {
+        let _registration = registration;
         let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            run_worker(&database_path, &id)
+            run_worker(&database_path, &id, &grant)
         }));
         let failure = match outcome {
             Ok(Ok(())) => return,
@@ -126,8 +233,10 @@ pub(crate) fn start_browser_http_handoff(
     project_id: Option<&str>,
     seeds: &[SourceEndpointSeed],
     browser_incomplete: bool,
+    grant: &DiscoveryGrant,
 ) -> Result<codetwin_core::web_discovery_queue::WebDiscoveryStatus, String> {
     let policy = strict_scope(config)?;
+    require_grant(db, config, grant)?;
     if !config.scope.authorization_confirmed || seeds.len() > 500 {
         return Err("browser handoff requires approved scope and bounded observed seeds".into());
     }
@@ -205,7 +314,8 @@ pub fn start_resumable_web_discovery(
     }
     let scope_json = serde_json::to_string(&request.config.scope).map_err(|e| e.to_string())?;
     let config_json = serde_json::to_string(&request.config).map_err(|e| e.to_string())?;
-    let scan = with_database(&state, |db| {
+    let (scan, grant) = with_database(&state, |db| {
+        let grant = capture_grant(db, &request.config)?;
         let store = AuthorizedWebSecurityStore::new(db);
         let scan = store
             .create_scan(&WebScanCreate {
@@ -219,9 +329,9 @@ pub fn start_resumable_web_discovery(
             })
             .map_err(|e| e.to_string())?;
         WebDiscoveryQueue::new(db).start(&scan.id)?;
-        Ok(scan)
+        Ok((scan, grant))
     })?;
-    launch(state.database_path.clone(), scan.id.clone());
+    launch(state.database_path.clone(), scan.id.clone(), grant)?;
     Ok(scan)
 }
 
@@ -269,7 +379,11 @@ pub fn resume_resumable_web_discovery(
     reauthorized: bool,
     state: tauri::State<'_, AppState>,
 ) -> Result<WebDiscoveryStatus, String> {
-    let result = with_database(&state, |db| {
+    if !reauthorized {
+        return Err("Renewed owner authorization required.".into());
+    }
+    let registration = WorkerRegistration::reserve(&scan_id)?;
+    let (result, grant) = with_database(&state, |db| {
         let scan = AuthorizedWebSecurityStore::new(db)
             .get_scan(&scan_id)
             .map_err(|e| e.to_string())?
@@ -277,9 +391,11 @@ pub fn resume_resumable_web_discovery(
         let config: ScanConfig =
             serde_json::from_str(&scan.config_json).map_err(|e| e.to_string())?;
         strict_scope(&config)?;
-        WebDiscoveryQueue::new(db).resume(&scan_id, reauthorized)
+        let grant = capture_grant(db, &config)?;
+        let result = WebDiscoveryQueue::new(db).resume(&scan_id, reauthorized)?;
+        Ok((result, grant))
     })?;
-    launch(state.database_path.clone(), scan_id);
+    launch_reserved(state.database_path.clone(), scan_id, grant, registration);
     Ok(result)
 }
 
@@ -291,7 +407,7 @@ pub fn cancel_resumable_web_discovery(
     with_database(&state, |db| WebDiscoveryQueue::new(db).cancel(&scan_id))
 }
 
-fn run_worker(database_path: &PathBuf, id: &str) -> Result<(), String> {
+fn run_worker(database_path: &PathBuf, id: &str, grant: &DiscoveryGrant) -> Result<(), String> {
     let db = Database::open(database_path).map_err(|e| e.to_string())?;
     let store = AuthorizedWebSecurityStore::new(&db);
     let job = WebDiscoveryQueue::new(&db);
@@ -299,7 +415,11 @@ fn run_worker(database_path: &PathBuf, id: &str) -> Result<(), String> {
         .get_scan(id)
         .map_err(|e| e.to_string())?
         .ok_or("scan missing")?;
-    let config: ScanConfig = serde_json::from_str(&scan.config_json).map_err(|e| e.to_string())?;
+    let mut config: ScanConfig =
+        serde_json::from_str(&scan.config_json).map_err(|e| e.to_string())?;
+    // Queue retries must pass the same authorization gate as a new claim.
+    // Do not let the transport silently retry inside one gated dispatch.
+    config.scope.retry_limit = 0;
     let policy = strict_scope(&config)?;
     let max_requests = policy.config().max_requests;
     let requester = ScopedRequester::new(
@@ -313,10 +433,10 @@ fn run_worker(database_path: &PathBuf, id: &str) -> Result<(), String> {
         std::process::id(),
         WORKER_SERIAL.fetch_add(1, Ordering::SeqCst)
     );
-    let running = job.get(id)?;
-    if running.status != "running" {
+    if !worker_gate(&db, id, &config, grant)? {
         return Ok(());
     }
+    let running = job.get(id)?;
     // This is still passive GET-only: no active payload probes are enabled.
     // Mark legacy completed pages as unchecked if this scanner is resumed
     // after an upgrade, rather than silently certifying those old receipts.
@@ -332,10 +452,10 @@ fn run_worker(database_path: &PathBuf, id: &str) -> Result<(), String> {
         )
         .map_err(|e| e.to_string())?;
     loop {
-        let status = job.get(id)?;
-        if status.status != "running" {
+        if !worker_gate(&db, id, &config, grant)? {
             return Ok(());
         }
+        let status = job.get(id)?;
         if status.queued == 0 && status.leased == 0 {
             job.finalize_if_drained(id)?;
             return Ok(());
@@ -364,6 +484,9 @@ fn run_worker(database_path: &PathBuf, id: &str) -> Result<(), String> {
             std::thread::sleep(Duration::from_millis(900));
             continue;
         };
+        if !worker_gate(&db, id, &config, grant)? {
+            return Ok(());
+        }
         let url = policy
             .normalize_and_assert(&lease.url)
             .map_err(|e| e.to_string())?;
@@ -382,7 +505,16 @@ fn run_worker(database_path: &PathBuf, id: &str) -> Result<(), String> {
             )?;
             continue;
         }
-        match requester.get(&url) {
+        if !worker_gate(&db, id, &config, grant)? {
+            return Ok(());
+        }
+        let response = requester.get(&url);
+        // An in-flight blocking request may finish after invalidation, but
+        // its response must not be used to advance a stopped queue.
+        if !worker_gate(&db, id, &config, grant)? {
+            return Ok(());
+        }
+        match response {
             Ok(response) => {
                 let status_code = response.status;
                 let content_type = response.content_type.clone();
@@ -575,6 +707,9 @@ fn run_worker(database_path: &PathBuf, id: &str) -> Result<(), String> {
                         }
                     })
                     .collect();
+                if !worker_gate(&db, id, &config, grant)? {
+                    return Ok(());
+                }
                 job.acknowledge_with_passive_evidence(
                     &lease,
                     &worker,
@@ -606,6 +741,9 @@ fn run_worker(database_path: &PathBuf, id: &str) -> Result<(), String> {
                 )?;
             }
             Err(error) => {
+                if !worker_gate(&db, id, &config, grant)? {
+                    return Ok(());
+                }
                 job.acknowledge(
                     &lease,
                     &worker,
@@ -619,6 +757,9 @@ fn run_worker(database_path: &PathBuf, id: &str) -> Result<(), String> {
                     },
                 )?;
             }
+        }
+        if !worker_gate(&db, id, &config, grant)? {
+            return Ok(());
         }
         let current = job.get(id)?;
         if current.status == "running" {
@@ -688,6 +829,121 @@ mod tests {
         assert!(sanitized["content_type"].is_null());
         assert!(sanitized["body_sha256"].is_null());
         assert!(sanitized["status"].is_null());
+    }
+
+    fn public_config() -> ScanConfig {
+        ScanConfig {
+            scope: ScopeConfig {
+                target_url: "https://example.com/".into(),
+                allowed_hostnames: vec!["example.com".into()],
+                allowed_subdomains: vec![],
+                allowed_paths: vec!["/".into()],
+                excluded_paths: vec![],
+                max_crawl_depth: 2,
+                max_requests: 20,
+                concurrency: 1,
+                timeout_ms: 2000,
+                response_limit_bytes: 128_000,
+                redirect_limit: 0,
+                retry_limit: 0,
+                active_testing: false,
+                allow_non_idempotent_methods: false,
+                allow_private_networks: false,
+                enable_timing_probes: false,
+                authorization_confirmed: true,
+            },
+            checks: CheckConfig::default(),
+        }
+    }
+
+    fn seed_proof(db: &Database) {
+        let now = endpoint_security::util::now_ms();
+        db.connection()
+            .execute(
+                "INSERT INTO scan_authorizations(id,host,token,status,created_ms,verified_ms)
+                 VALUES('fixture','example.com','fixture','verified',?1,?1)",
+                rusqlite::params![now],
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn discovery_public_grant_requires_exact_current_https_proof() {
+        let db = Database::open_in_memory().unwrap();
+        let mut config = public_config();
+        assert!(capture_grant(&db, &config).is_err());
+        seed_proof(&db);
+        let grant = capture_grant(&db, &config).unwrap();
+        assert!(matches!(grant, DiscoveryGrant::Public(_)));
+        config.scope.target_url = "https://example.com:8443/".into();
+        assert!(capture_grant(&db, &config).is_err());
+        config.scope.target_url = "http://example.com/".into();
+        assert!(capture_grant(&db, &config).is_err());
+        config.scope.target_url = "https://example.com/".into();
+        config.scope.authorization_confirmed = false;
+        assert!(capture_grant(&db, &config).is_err());
+    }
+
+    #[test]
+    fn discovery_grant_rotation_and_expiry_stop_queue_before_dispatch() {
+        let db = Database::open_in_memory().unwrap();
+        let config = public_config();
+        seed_proof(&db);
+        let original = capture_grant(&db, &config).unwrap();
+        let scan = AuthorizedWebSecurityStore::new(&db)
+            .create_scan(&WebScanCreate {
+                website_id: None,
+                project_id: None,
+                target_url: config.scope.target_url.clone(),
+                authorization_confirmed: true,
+                scope_json: serde_json::to_string(&config.scope).unwrap(),
+                config_json: serde_json::to_string(&config).unwrap(),
+                auth_metadata_json: "{}".into(),
+            })
+            .unwrap();
+        let queue = WebDiscoveryQueue::new(&db);
+        queue.start(&scan.id).unwrap();
+        assert!(worker_gate(&db, &scan.id, &config, &original).unwrap());
+
+        db.connection()
+            .execute(
+                "UPDATE scan_authorizations SET token='rotated' WHERE id='fixture'",
+                [],
+            )
+            .unwrap();
+        assert!(!worker_gate(&db, &scan.id, &config, &original).unwrap());
+        let paused = queue.get(&scan.id).unwrap();
+        assert_eq!(paused.status, "paused");
+        assert_eq!(paused.requests_observed, 0);
+        assert!(require_grant(&db, &config, &original).is_err());
+        assert!(queue.resume(&scan.id, false).is_err());
+
+        let renewed = capture_grant(&db, &config).unwrap();
+        queue.resume(&scan.id, true).unwrap();
+        assert!(worker_gate(&db, &scan.id, &config, &renewed).unwrap());
+        db.connection()
+            .execute(
+                "UPDATE scan_authorizations SET verified_ms=0 WHERE id='fixture'",
+                [],
+            )
+            .unwrap();
+        assert!(!worker_gate(&db, &scan.id, &config, &renewed).unwrap());
+        assert_eq!(queue.get(&scan.id).unwrap().status, "paused");
+        assert!(capture_grant(&db, &config).is_err());
+
+        queue.cancel(&scan.id).unwrap();
+        assert!(!worker_gate(&db, &scan.id, &config, &renewed).unwrap());
+        assert_eq!(queue.get(&scan.id).unwrap().status, "cancelled");
+        assert!(queue.resume(&scan.id, true).is_err());
+    }
+
+    #[test]
+    fn discovery_worker_reservation_prevents_overlapping_resume() {
+        let id = "fixture-resume-reservation";
+        let first = WorkerRegistration::reserve(id).unwrap();
+        assert!(WorkerRegistration::reserve(id).is_err());
+        drop(first);
+        assert!(WorkerRegistration::reserve(id).is_ok());
     }
 
     struct LocalSite {
@@ -811,6 +1067,7 @@ mod tests {
                 seed("GET", "https://foreign.test/catalog"),
             ],
             false,
+            &DiscoveryGrant::Loopback,
         )
         .unwrap();
         assert_eq!(result.queued, 2); // root and approved browser catalog
@@ -876,7 +1133,7 @@ mod tests {
         let id = scan.id;
         WebDiscoveryQueue::new(&db).start(&id).unwrap();
         drop(db);
-        run_worker(&path, &id).expect("root loopback GET with 4096 links");
+        run_worker(&path, &id, &DiscoveryGrant::Loopback).expect("loopback GET with 4096 links");
         let db = Database::open(&path).unwrap();
         let status = WebDiscoveryQueue::new(&db).get(&id).unwrap();
         assert_eq!(status.status, "paused"); // 1 GET budget; explicit resume required
@@ -935,7 +1192,7 @@ mod tests {
         let id = scan.id;
         WebDiscoveryQueue::new(&db).start(&id).unwrap();
         drop(db);
-        run_worker(&path, &id).unwrap();
+        run_worker(&path, &id, &DiscoveryGrant::Loopback).unwrap();
         let db = Database::open(&path).unwrap();
         let queue = WebDiscoveryQueue::new(&db);
         let status = queue.get(&id).unwrap();
@@ -1020,7 +1277,7 @@ mod tests {
         WebDiscoveryQueue::new(&db).start(&scan_id).unwrap();
         drop(db);
 
-        run_worker(&path, &scan_id).expect("real first HTTP request");
+        run_worker(&path, &scan_id, &DiscoveryGrant::Loopback).expect("real first HTTP request");
         let db = Database::open(&path).unwrap();
         let queue = WebDiscoveryQueue::new(&db);
         let paused = queue.get(&scan_id).unwrap();
@@ -1051,7 +1308,7 @@ mod tests {
         queue.resume(&scan_id, true).unwrap();
         drop(db);
 
-        run_worker(&path, &scan_id).expect("real resumed HTTP request");
+        run_worker(&path, &scan_id, &DiscoveryGrant::Loopback).expect("real resumed HTTP request");
         let db = Database::open(&path).unwrap();
         let queue = WebDiscoveryQueue::new(&db);
         let done = queue.get(&scan_id).unwrap();

@@ -48,7 +48,9 @@ impl Job {
                 crate::scan_authorization_commands::active_scope_binding(db, &proof.scope);
             if current.as_deref() != Ok(proof.generation.as_str()) {
                 self.cancel.store(true, Ordering::SeqCst);
-                return Err("Authorization expired, changed or was revoked; restart required.".into());
+                return Err(
+                    "Authorization expired, changed or was revoked; restart required.".into(),
+                );
             }
         }
         if self.cancel.load(Ordering::SeqCst) {
@@ -445,6 +447,10 @@ pub fn p22_start(
                 scope.allow_non_idempotent_methods=false;
                 scope.enable_timing_probes=false;
                 job.check(&db)?;
+                let grant = match &job.proof {
+                    Some(proof) => crate::web_discovery_commands::DiscoveryGrant::Public(proof.generation.clone()),
+                    None => crate::web_discovery_commands::DiscoveryGrant::Loopback,
+                };
                 let handoff = crate::web_discovery_commands::start_browser_http_handoff(
                     &db,
                     &id,
@@ -453,6 +459,7 @@ pub fn p22_start(
                     &report.seeds,
                     report.status != "completed" || !report.cleaned_up
                         || report.seeds.len() >= 500,
+                    &grant,
                 )?;
                 if let Err(reason) = job.check(&db) {
                     let _ = codetwin_core::web_discovery_queue::WebDiscoveryQueue::new(&db)
@@ -496,8 +503,8 @@ pub fn p22_start(
                     }));
                 } else {
                     crate::web_discovery_commands::launch(
-                        handoff_database_path.clone(),handoff_scan_id,
-                    );
+                        handoff_database_path.clone(),handoff_scan_id,grant,
+                    )?;
                 }
                 forget(&id);
             }else{
@@ -731,6 +738,7 @@ mod browser_scope_tests {
         let mut request = request();
         request.environment = "production_read_only".into();
         request.browser.scope.target_url = "https://example.com/api/".into();
+        request.browser.scope.allowed_hostnames.clear();
         request.browser.scope.allow_private_networks = false;
         request.browser.scope.allow_non_idempotent_methods = false;
         request
