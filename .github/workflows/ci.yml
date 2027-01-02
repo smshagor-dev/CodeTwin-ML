@@ -125,6 +125,8 @@ jobs:
         run: cargo test -p codetwin-desktop --locked scan_authorization_commands::tests -- --nocapture
       - name: Run HTTP workbench approval regression tests
         run: cargo test -p codetwin-desktop --locked web_workbench_commands::tests -- --nocapture
+      - name: Run browser authorization lifecycle regression tests
+        run: cargo test -p codetwin-desktop --locked autonomous_commands::browser_scope_tests -- --nocapture
       - name: Run reviewed sequence ordering tests
         run: cargo test -p codetwin-desktop --locked repair_sequence_tests -- --nocapture
       - run: cargo fmt --all -- --check
