@@ -42,6 +42,9 @@ export const scanAuthApi = {
   verify(id: string): Promise<ScanAuthResult> {
     return invoke("verify_scan_authorization", { id });
   },
+  revoke(id: string): Promise<void> {
+    return invoke("revoke_scan_authorization", { id });
+  },
   list(): Promise<ScanAuthRow[]> {
     return invoke("list_scan_authorizations");
   },

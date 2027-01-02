@@ -131,6 +131,7 @@ pub struct ScopedRequester {
     auth: AuthContext,
     budget: RequestBudget,
     cancelled: Arc<AtomicBool>,
+    exact_tls: Option<reqwest::tls::Version>,
 }
 
 impl ScopedRequester {
@@ -145,7 +146,15 @@ impl ScopedRequester {
             auth,
             budget,
             cancelled,
+            exact_tls: None,
         }
+    }
+
+    /// Limit negotiation to a modern TLS version without weakening certificate
+    /// or hostname verification. A transport failure is not proof of rejection.
+    pub fn with_exact_tls_version(mut self, version: reqwest::tls::Version) -> Self {
+        self.exact_tls = Some(version);
+        self
     }
 
     pub(crate) fn without_auth(&self) -> Self {
@@ -259,7 +268,7 @@ impl ScopedRequester {
                 return Err(RequestError::Cancelled);
             }
 
-            let client = client_for(&self.policy, url, pinned)?;
+            let client = client_for(&self.policy, url, pinned, self.exact_tls)?;
             let request = build_request(
                 &client,
                 method.clone(),
@@ -380,15 +389,28 @@ fn read_response(
     })
 }
 
-fn client_for(policy: &ScopePolicy, url: &Url, pinned: SocketAddr) -> Result<Client, RequestError> {
+fn client_for(
+    policy: &ScopePolicy,
+    url: &Url,
+    pinned: SocketAddr,
+    exact_tls: Option<reqwest::tls::Version>,
+) -> Result<Client, RequestError> {
     let host = url
         .host_str()
         .ok_or_else(|| RequestError::Http("URL host is missing".to_string()))?;
-    Client::builder()
+    if exact_tls.is_some() && url.scheme() != "https" {
+        return Err(RequestError::Http("TLS inspection requires HTTPS".into()));
+    }
+    let mut builder = Client::builder()
+        .no_proxy()
         .timeout(Duration::from_millis(policy.config().timeout_ms))
         .redirect(reqwest::redirect::Policy::none())
         .user_agent("CodeTwin-Authorized-Security-Test/1.0")
-        .resolve(host, pinned)
+        .resolve(host, pinned);
+    if let Some(version) = exact_tls {
+        builder = builder.min_tls_version(version).max_tls_version(version);
+    }
+    builder
         .build()
         .map_err(|_| RequestError::Http("HTTP client initialization failed".to_string()))
 }

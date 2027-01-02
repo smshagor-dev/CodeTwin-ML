@@ -484,6 +484,7 @@ contract.scope.concurrency = 4;
       transition_id: "cashback",
       workers: 2,
       rounds: 3,
+      timing_header: null,
     });
     assert.equal(race.args.approval.digest, "fixture-digest");
     assert(

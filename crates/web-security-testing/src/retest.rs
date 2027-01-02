@@ -168,6 +168,16 @@ pub fn run_targeted_retest(
         }
     };
     let baseline_status = Some(baseline.status);
+    if baseline.truncated {
+        return Ok(TargetedRetestOutcome {
+            requests_performed: budget.used(),
+            responses_observed: budget.responses_observed(),
+            baseline_status,
+            verification_completed: false,
+            failure_reason: Some("targeted retest baseline was truncated".into()),
+            findings: Vec::new(),
+        });
+    }
     if !(200..400).contains(&baseline.status) {
         let authentication_rejected = matches!(baseline.status, 401 | 403 | 407);
         return Ok(TargetedRetestOutcome {

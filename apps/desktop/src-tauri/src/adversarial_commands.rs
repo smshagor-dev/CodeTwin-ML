@@ -27,6 +27,28 @@ fn runs() -> &'static Runs {
     RUNS.get_or_init(|| Mutex::new(BTreeMap::new()))
 }
 static SERIAL: AtomicU64 = AtomicU64::new(1);
+
+/// Staging network operations require both synthetic contract confirmation and
+/// a current verified origin. The generic read-only gate is used only to
+/// validate proof and scope here; state changes retain their separate approval.
+pub(crate) fn require_synthetic_target(
+    db: &Database,
+    assessment: &Assessment,
+) -> Result<(), String> {
+    if !assessment.synthetic_data_confirmed || !assessment.scope.authorization_confirmed {
+        return Err("Confirm isolated synthetic data and authorization.".into());
+    }
+    if matches!(
+        assessment.environment,
+        adversarial::SandboxEnvironment::Staging
+    ) {
+        let mut proof_scope = assessment.scope.clone();
+        proof_scope.allow_non_idempotent_methods = false;
+        crate::scan_authorization_commands::require_fresh_active_scope(db, &proof_scope)?;
+    }
+    Ok(())
+}
+
 #[derive(Serialize)]
 pub struct Prepared {
     pub session: AdversarialSession,
@@ -39,6 +61,7 @@ pub async fn p2_prepare(
     state: tauri::State<'_, AppState>,
 ) -> Result<Prepared, String> {
     let seeds = with_database(&state, |d| {
+        require_synthetic_target(d, &assessment)?;
         crate::web_security_commands::source_endpoint_seeds_for_project(
             d,
             assessment.project_id.as_deref(),
@@ -64,6 +87,8 @@ pub async fn p2_prepare(
     }
     let path = state.database_path.clone();
     tauri::async_runtime::spawn_blocking(move || {
+        let db = Database::open(path).map_err(|e| e.to_string())?;
+        require_synthetic_target(&db, &assessment)?;
         let mut plan = adversarial::prepare(&assessment, Arc::new(AtomicBool::new(false)))?;
         if source_truncated {
             plan.uncertainty.push(
@@ -93,7 +118,6 @@ pub async fn p2_prepare(
             report: None,
             error: None,
         };
-        let db = Database::open(path).map_err(|e| e.to_string())?;
         AdversarialStore::new(&db).create(&session)?;
         Ok(Prepared {
             session,
@@ -162,6 +186,7 @@ pub fn p2_run(
     }
     let plan: Plan = serde_json::from_value(session.plan).map_err(|e| e.to_string())?;
     let worker_db = Database::open(&state.database_path).map_err(|e| e.to_string())?;
+    require_synthetic_target(&worker_db, &assessment)?;
     let flag = Arc::new(AtomicBool::new(false));
     {
         let mut guard = runs().lock().map_err(|_| "P2 registry unavailable")?;
@@ -354,6 +379,7 @@ pub async fn p23_verify(
         let (plan, report) = session_inputs(&path, &id, &assessment)?;
         let report = report.ok_or("run the assessment to completion before verification")?;
         let db = Database::open(&path).map_err(|e| e.to_string())?;
+        require_synthetic_target(&db, &assessment)?;
         let store = AdversarialStore::new(&db);
         let failed = adversarial::failed_cases(&report);
         let verification = if failed.is_empty() {
@@ -531,6 +557,7 @@ pub async fn p23_concurrency(
         let _registration = registration;
         let (plan, _) = session_inputs(&path, &id, &assessment)?;
         let db = Database::open(&path).map_err(|e| e.to_string())?;
+        require_synthetic_target(&db, &assessment)?;
         let store = AdversarialStore::new(&db);
         let run_id = format!(
             "cc-{}-{}",
@@ -597,6 +624,7 @@ pub async fn p27_access_run(
     tauri::async_runtime::spawn_blocking(move || {
         let _registration = registration;
         let db = Database::open(&path).map_err(|e| e.to_string())?;
+        require_synthetic_target(&db, &assessment)?;
         let store = AdversarialStore::new(&db);
         let run_id = format!(
             "ac-{}-{}",
@@ -831,6 +859,7 @@ pub async fn p23_patch_apply_verify(
         let (plan, report) = session_inputs(&path, &id, &assessment)?;
         let report = report.ok_or("run the assessment to completion before remediation")?;
         let db = Database::open(&path).map_err(|e| e.to_string())?;
+        require_synthetic_target(&db, &assessment)?;
         let root = trusted_project_root(&db, &assessment, project_root.as_deref())?;
         let store = AdversarialStore::new(&db);
         let (status, proposal) = store
@@ -1295,4 +1324,46 @@ pub fn p23_model_hypotheses(
         )?;
         Ok(json!({"accepted": accepted.len(), "rejected": rejected}))
     })
+}
+
+#[cfg(test)]
+mod synthetic_authorization_tests {
+    use super::*;
+    use endpoint_security::util::now_ms;
+
+    fn staging() -> Assessment {
+        let mut assessment: Assessment = serde_json::from_str(include_str!(
+            "../../../../fixtures/p25-laravel-lab/contract-ownership.json"
+        ))
+        .unwrap();
+        assessment.environment = adversarial::SandboxEnvironment::Staging;
+        assessment.scope.target_url = "https://example.com/api/".into();
+        assessment.scope.allowed_hostnames.clear();
+        assessment.scope.allow_private_networks = false;
+        assessment.sandbox_origin = "https://example.com".into();
+        assessment
+    }
+
+    #[test]
+    fn staging_proof_is_required_and_state_change_approval_is_separate() {
+        let db = Database::open_in_memory().unwrap();
+        let assessment = staging();
+        assert!(require_synthetic_target(&db, &assessment).is_err());
+        let now = now_ms();
+        db.connection()
+            .execute(
+                "INSERT INTO scan_authorizations(id,host,token,status,created_ms,verified_ms) VALUES('test','example.com','fixture','verified',?1,?1)",
+                rusqlite::params![now],
+            )
+            .unwrap();
+        assert!(assessment.scope.allow_non_idempotent_methods);
+        assert!(require_synthetic_target(&db, &assessment).is_ok());
+        db.connection()
+            .execute(
+                "UPDATE scan_authorizations SET verified_ms=0 WHERE id='test'",
+                [],
+            )
+            .unwrap();
+        assert!(require_synthetic_target(&db, &assessment).is_err());
+    }
 }

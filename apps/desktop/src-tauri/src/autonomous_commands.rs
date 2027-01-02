@@ -24,11 +24,40 @@ use tauri::Manager;
 use web_security_testing::{
     adversarial::{self, Approval, Assessment, Plan},
     browser::{self, BrowserConfig, BrowserRuntime},
-    AuthContext, ScopePolicy,
+    AuthContext, ScopeConfig, ScopePolicy,
 };
+// Bound to the proof generation originally reviewed, never persisted or emitted.
+struct BrowserProof {
+    scope: ScopeConfig,
+    generation: String,
+}
+
 struct Job {
     cancel: Arc<AtomicBool>,
     pending: Mutex<Option<(Assessment, Plan)>>,
+    proof: Option<BrowserProof>,
+}
+
+impl Job {
+    fn check(&self, db: &Database) -> Result<(), String> {
+        if self.cancel.load(Ordering::SeqCst) {
+            return Err("Assessment cancelled; restart required.".into());
+        }
+        if let Some(proof) = &self.proof {
+            let current =
+                crate::scan_authorization_commands::active_scope_binding(db, &proof.scope);
+            if current.as_deref() != Ok(proof.generation.as_str()) {
+                self.cancel.store(true, Ordering::SeqCst);
+                return Err(
+                    "Authorization expired, changed or was revoked; restart required.".into(),
+                );
+            }
+        }
+        if self.cancel.load(Ordering::SeqCst) {
+            return Err("Assessment cancelled; restart required.".into());
+        }
+        Ok(())
+    }
 }
 fn jobs() -> &'static Mutex<BTreeMap<String, Arc<Job>>> {
     static JOBS: OnceLock<Mutex<BTreeMap<String, Arc<Job>>>> = OnceLock::new();
@@ -46,6 +75,70 @@ pub struct Request {
     #[serde(default)]
     pub durable_http_handoff: bool,
 }
+/// Browser and later HTTP phases must share an exact authorized origin.
+/// Owner-provided synthetic contracts retain their separate mutation approval.
+fn require_browser_scope(db: &Database, request: &Request) -> Result<(), String> {
+    let scope = &request.browser.scope;
+    let target = web_security_testing::normalize_url(&scope.target_url)
+        .map_err(|error| error.to_string())?;
+    if !scope.authorization_confirmed
+        || !scope.allowed_subdomains.is_empty()
+        || scope.allowed_hostnames.iter().any(|host| {
+            !host
+                .trim()
+                .trim_matches('.')
+                .eq_ignore_ascii_case(target.host_str().unwrap_or_default())
+        })
+    {
+        return Err("Browser exploration requires one exact confirmed origin.".into());
+    }
+    if let Some(contract) = &request.contract {
+        let environment_matches = matches!(
+            (request.environment.as_str(), contract.environment),
+            ("local", adversarial::SandboxEnvironment::Local)
+                | ("staging", adversarial::SandboxEnvironment::Staging)
+        );
+        if !environment_matches || &contract.scope != scope || !contract.synthetic_data_confirmed {
+            return Err("Browser and synthetic contract must share the exact confirmed environment and scope.".into());
+        }
+        crate::adversarial_commands::require_synthetic_target(db, contract)?;
+    }
+    match request.environment.as_str() {
+        "local" => {
+            if !target
+                .host_str()
+                .unwrap_or_default()
+                .trim_matches(['[', ']'])
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(|ip| ip.is_loopback())
+            {
+                return Err("Local browser assessments require a literal loopback origin.".into());
+            }
+        }
+        "staging" if request.contract.is_some() => {}
+        "staging" | "production_read_only" => {
+            crate::scan_authorization_commands::require_fresh_active_scope(db, scope)?;
+        }
+        _ => return Err("Unsupported browser assessment environment.".into()),
+    }
+    Ok(())
+}
+
+fn capture_proof(db: &Database, request: &Request) -> Result<Option<BrowserProof>, String> {
+    require_browser_scope(db, request)?;
+    if request.environment == "local" {
+        return Ok(None);
+    }
+    let mut scope = request.browser.scope.clone();
+    if request.contract.is_some() {
+        // The proof check is read-only; synthetic mutations still require
+        // their separate reviewed contract approval.
+        scope.allow_non_idempotent_methods = false;
+    }
+    let generation = crate::scan_authorization_commands::active_scope_binding(db, &scope)?;
+    Ok(Some(BrowserProof { scope, generation }))
+}
+
 fn runtime(_app: &tauri::AppHandle) -> Result<BrowserRuntime, String> {
     #[cfg(not(debug_assertions))]
     let (directory, node) = {
@@ -170,7 +263,6 @@ pub fn p22_start(
     app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
 ) -> Result<String, String> {
-    let policy = ScopePolicy::new(request.browser.scope.clone()).map_err(|e| e.to_string())?;
     if !request.browser.scope.authorization_confirmed
         || !["local", "staging", "production_read_only"].contains(&request.environment.as_str())
         || serde_json::to_vec(&request.browser)
@@ -180,16 +272,10 @@ pub fn p22_start(
     {
         return Err("explicit authorized browser scope required".into());
     }
-    if request.environment == "local"
-        && !policy
-            .target()
-            .host_str()
-            .unwrap_or_default()
-            .trim_matches(['[', ']'])
-            .parse::<std::net::IpAddr>()
-            .is_ok_and(|ip| ip.is_loopback())
-    {
-        return Err("Local assessments require a literal loopback origin; use an explicit staging scope for named isolated targets".into());
+    let proof = with_database(&state, |db| capture_proof(db, &request))?;
+    let policy = ScopePolicy::new(request.browser.scope.clone()).map_err(|e| e.to_string())?;
+    if let Some(contract) = request.contract.as_ref() {
+        adversarial::assessment_digest(contract)?;
     }
     if request.durable_http_handoff {
         if request.contract.is_some()
@@ -243,43 +329,66 @@ pub fn p22_start(
     let job = Arc::new(Job {
         cancel: Arc::new(AtomicBool::new(false)),
         pending: Mutex::new(None),
+        proof,
     });
     guard.insert(id.clone(), job.clone());
     drop(guard);
     let weak = Arc::downgrade(&job);
     let expired_id = id.clone();
     let database_path = state.database_path.clone();
+    // Independently observe proof revocation even when the browser is busy,
+    // a plan is waiting for approval, or a request has not emitted progress.
+    // The existing cooperative cancellation signal stops later work.
     std::thread::spawn(move || {
-        for _ in 0..900 {
-            if weak.strong_count() == 0 {
+        let monitor_db = Database::open(database_path);
+        let started = std::time::Instant::now();
+        loop {
+            let Some(job) = weak.upgrade() else {
                 return;
-            }
-            std::thread::sleep(std::time::Duration::from_secs(1));
-        }
-        if let Some(job) = weak.upgrade() {
-            if let Ok(mut pending) = job.pending.lock() {
-                if pending.take().is_some() {
+            };
+            let current = match &monitor_db {
+                Ok(db) => job.check(db),
+                Err(_) => {
                     job.cancel.store(true, Ordering::SeqCst);
-                    if let Ok(db) = Database::open(database_path) {
-                        let _ = AutonomousStore(&db).transition(
-                            &expired_id,
-                            "awaiting_approval",
-                            "interrupted",
-                            None,
-                            None,
-                            Some("Synthetic identity contract expired; restart assessment"),
-                            adversarial::now_ms(),
-                        );
-                        let _ = AutonomousStore(&db).append(
-                            &expired_id,
-                            "interrupted",
-                            &json!({"reason":"in-memory contract expired"}),
-                            adversarial::now_ms(),
-                        );
+                    Err("Authorization monitor unavailable.".into())
+                }
+            };
+            if current.is_err() || started.elapsed().as_secs() >= 900 {
+                if let Ok(mut pending) = job.pending.lock() {
+                    if pending.take().is_some() {
+                        job.cancel.store(true, Ordering::SeqCst);
+                        let (status, reason) = if current.is_err() {
+                            ("cancelled", "Pending plan authorization invalidated")
+                        } else {
+                            ("interrupted", "Synthetic identity contract expired")
+                        };
+                        if let Ok(db) = &monitor_db {
+                            let _ = AutonomousStore(db).transition(
+                                &expired_id,
+                                "awaiting_approval",
+                                status,
+                                None,
+                                None,
+                                Some(reason),
+                                adversarial::now_ms(),
+                            );
+                            let _ = AutonomousStore(db).append(
+                                &expired_id,
+                                status,
+                                &json!({"reason":reason}),
+                                adversarial::now_ms(),
+                            );
+                        }
+                        forget(&expired_id);
+                        return;
                     }
-                    forget(&expired_id);
+                }
+                if current.is_err() {
+                    return;
                 }
             }
+            drop(job);
+            std::thread::sleep(std::time::Duration::from_secs(1));
         }
     });
     let worker_id = id.clone();
@@ -287,21 +396,29 @@ pub fn p22_start(
     let spawned=std::thread::Builder::new().name("codetwin-browser-supervisor".into()).spawn(move ||{
         let id=worker_id;
         let outcome=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||->Result<(),String>{
+            job.check(&db)?;
+            require_browser_scope(&db, &request)?;
             event(&db,&app,&id,"started",&json!({"request_budget":phase_budget*3,"environment":request.environment,"identity_id":request.browser.identity_id,"remaining_budget":phase_budget*3}))?;
             let _=auth;
             let contexts=request.contract.as_ref().map(|a|a.identities.clone()).unwrap_or_default();
+            job.check(&db)?;
             let mut report=browser::explore_identities(&request.browser,&runtime,&contexts,&id,job.cancel.clone(),&mut |e|event(&db,&app,&id,if e.kind=="terminal"{"browser_terminal"}else{&e.kind},&e.data))?;
+            job.check(&db)?;
             AutonomousStore(&db).transition(&id,"running","running",None,Some(&json!({"browser":report})),None,adversarial::now_ms())?;
             if !["completed","partial"].contains(&report.status.as_str()) {
                 AutonomousStore(&db).transition(&id,"running",&report.status,None,Some(&json!({"browser":report})),None,adversarial::now_ms())?;forget(&id);return Ok(())
             }
+            job.check(&db)?;
+            require_browser_scope(&db, &request)?;
             if let Some(mut assessment)=request.contract {
                 assessment.browser_seeds.extend(report.seeds.iter().take(500).cloned());
                 let source=crate::web_security_commands::source_endpoint_seeds_for_project(&db,assessment.project_id.as_deref(),&assessment.scope.target_url)?;
                 let capacity=1000usize.saturating_sub(assessment.browser_seeds.len()+assessment.source_seeds.len());
                 assessment.source_seeds.extend(source.into_iter().take(capacity));
                 event(&db,&app,&id,"discovery",&json!({"action":"correlating browser, source, JavaScript and OpenAPI evidence"}))?;
+                job.check(&db)?;
                 let mut plan=adversarial::prepare(&assessment,job.cancel.clone())?;
+                job.check(&db)?;
                 for route in &mut plan.routes {
                     for source in route.sources.clone(){let canonical=if source.contains("openapi"){"openapi"}else if source.contains("javascript"){"javascript_reference"}else if source.contains("source"){"source_code"}else if source.contains("link")||source.contains("navigation"){"navigation"}else{continue};if !route.sources.iter().any(|s|s==canonical){route.sources.push(canonical.into());}}
                     if let Some(observation)=report.observations.iter().find(|o|o["status"].is_u64()&&o["method"]==route.method&&o["url"]==route.url) {route.observed_status=observation["status"].as_u64().map(|s|s as u16);}
@@ -313,9 +430,10 @@ pub fn p22_start(
                 let mut plan_json=serde_json::to_value(stored).map_err(|e|e.to_string())?;
                 browser::sanitize_evidence(&mut plan_json,&assessment.identities.iter().map(|i|i.auth.clone()).collect::<Vec<_>>());
                 let combined=json!({"browser":report,"remaining_budget":phase_budget,"hypotheses_require_confirmation":true});
+                job.check(&db)?;
                 if plan.tests.is_empty(){AutonomousStore(&db).transition(&id,"running",&report.status,Some(&plan_json),Some(&combined),None,adversarial::now_ms())?;forget(&id);}else{
                     let mut pending=job.pending.lock().map_err(|_|"contract registry unavailable")?;
-                    if job.cancel.load(Ordering::SeqCst){AutonomousStore(&db).transition(&id,"running","cancelled",Some(&plan_json),Some(&combined),None,adversarial::now_ms())?;forget(&id);return Ok(())}
+                    job.check(&db)?;
                     *pending=Some((assessment,plan));
                     AutonomousStore(&db).transition(&id,"running","awaiting_approval",Some(&plan_json),Some(&combined),None,adversarial::now_ms())?;drop(pending);
                     event(&db,&app,&id,"approval_required",&json!({"action":"Review the discovered plan; synthetic state changes require explicit approval"}))?;
@@ -328,6 +446,11 @@ pub fn p22_start(
                 scope.active_testing=false;
                 scope.allow_non_idempotent_methods=false;
                 scope.enable_timing_probes=false;
+                job.check(&db)?;
+                let grant = match &job.proof {
+                    Some(proof) => crate::web_discovery_commands::DiscoveryGrant::Public(proof.generation.clone()),
+                    None => crate::web_discovery_commands::DiscoveryGrant::Loopback,
+                };
                 let handoff = crate::web_discovery_commands::start_browser_http_handoff(
                     &db,
                     &id,
@@ -336,7 +459,13 @@ pub fn p22_start(
                     &report.seeds,
                     report.status != "completed" || !report.cleaned_up
                         || report.seeds.len() >= 500,
+                    &grant,
                 )?;
+                if let Err(reason) = job.check(&db) {
+                    let _ = codetwin_core::web_discovery_queue::WebDiscoveryQueue::new(&db)
+                        .cancel(&handoff.scan_id);
+                    return Err(reason);
+                }
                 event(&db,&app,&id,"browser_http_handoff",&json!({
                     "scan_id":handoff.scan_id,
                     "browser_candidates":handoff.browser_candidates,
@@ -365,26 +494,38 @@ pub fn p22_start(
                     })),
                     None,adversarial::now_ms(),
                 )?;
-                crate::web_discovery_commands::launch(
-                    handoff_database_path.clone(),handoff_scan_id,
-                );
+                if job.check(&db).is_err() {
+                    let _ = codetwin_core::web_discovery_queue::WebDiscoveryQueue::new(&db)
+                        .cancel(&handoff_scan_id);
+                    let _ = event(&db,&app,&id,"browser_http_handoff_cancelled",&json!({
+                        "scan_id":handoff_scan_id,
+                        "reason":"browser authorization or cancellation changed before launch"
+                    }));
+                } else {
+                    crate::web_discovery_commands::launch(
+                        handoff_database_path.clone(),handoff_scan_id,grant,
+                    )?;
+                }
                 forget(&id);
             }else{
                 let mut scope=request.browser.scope.clone();scope.active_testing=false;scope.allow_non_idempotent_methods=false;
                 let mut seeds=report.seeds.clone();seeds.extend(crate::web_security_commands::source_endpoint_seeds_for_project(&db,request.project_id.as_deref(),&scope.target_url)?.into_iter().take(500));
                 event(&db,&app,&id,"discovery",&json!({"action":"Correlating browser observations with source, JavaScript and OpenAPI; passive checks only"}))?;
+                job.check(&db)?;
                 let scan=web_security_testing::run_authorized_scan_with_seeds(&web_security_testing::ScanConfig {scope,checks:Default::default()},&AuthContext::default(),None,&seeds,job.cancel.clone(),|p|{let _=event(&db,&app,&id,"passive",&json!({"routes":p.endpoints_discovered,"requests_completed":p.requests_performed,"findings_observed":p.findings_observed}));}).map_err(|e|e.to_string())?;
+                job.check(&db)?;
                 let mut safe_findings=serde_json::to_value(&scan.findings).map_err(|e|e.to_string())?;
                 if let Some(findings)=safe_findings.as_array_mut(){for finding in findings {if let Some(evidence)=finding["evidence"].as_array_mut(){for e in evidence{if let Some(metadata)=e["response_metadata"].as_object_mut(){metadata.remove("body_excerpt");}}}}}
                 browser::sanitize_evidence(&mut safe_findings,&[]);
                 let mut routes:Vec<_>=scan.endpoints.iter().map(|e|json!({"method":e.method,"url":e.url,"sources":[e.source],"classifications":[if e.status_code.is_some(){"confirmed_observable"}else{"unverified"}],"observed_status":e.status_code})).collect();
                 routes.extend(navigation_routes(&report).into_iter().map(|r|serde_json::to_value(r).unwrap_or(Value::Null)));
                 let mut plan=json!({"digest":"", "created_ms":adversarial::now_ms(),"routes":routes,"workflows":[],"tests":[],"coverage":{"browser_observed":report.observations.len(),"passive_requests":scan.requests_performed},"uncertainty":report.uncertainty});browser::sanitize_evidence(&mut plan,&[]);
+                job.check(&db)?;
                 AutonomousStore(&db).transition(&id,"running",&report.status,Some(&plan),Some(&json!({"browser":report,"scanner":{"findings":safe_findings,"requests_performed":scan.requests_performed},"unverified":"No owner authorization matrix or business invariants supplied; observed role/workflow hypotheses are not verified security findings"})),None,adversarial::now_ms())?;forget(&id);
             }
             Ok(())
         }));
-        if !matches!(outcome,Ok(Ok(()))) {let terminal=if job.cancel.load(Ordering::SeqCst){"cancelled"}else{"failed"};let _=AutonomousStore(&db).transition(&id,"running",terminal,None,None,Some("Browser pipeline failed; inspect persisted events; no automatic replay"),adversarial::now_ms());let _=event(&db,&app,&id,"failed",&json!({"reason":"browser pipeline failed"}));forget(&id);}
+        if !matches!(outcome,Ok(Ok(()))) {let terminal=if job.cancel.load(Ordering::SeqCst){"cancelled"}else{"failed"};let _=AutonomousStore(&db).transition(&id,"running",terminal,None,None,Some("Browser pipeline failed; inspect persisted events; no automatic replay"),adversarial::now_ms());let _=event(&db,&app,&id,terminal,&json!({"reason":"browser pipeline stopped"}));forget(&id);}
     });
     if spawned.is_err() {
         forget(&id);
@@ -424,8 +565,9 @@ pub fn p22_approve(
     {
         return Err("stale or mismatched approval".into());
     }
-    let _ = assessment;
     let db = Database::open(&state.database_path).map_err(|e| e.to_string())?;
+    job.check(&db)?;
+    crate::adversarial_commands::require_synthetic_target(&db, assessment)?;
     AutonomousStore(&db).transition(
         &id,
         "awaiting_approval",
@@ -440,19 +582,23 @@ pub fn p22_approve(
     let worker_id = id.clone();
     let spawned=std::thread::Builder::new().name("codetwin-browser-test-worker".into()).spawn(move ||{
         let id=worker_id;let outcome=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||->Result<(),String>{
+            job.check(&db)?;
+            crate::adversarial_commands::require_synthetic_target(&db, &assessment)?;
             let mut results=Vec::new();let mut findings_emitted=0;
             let report=adversarial::execute_with_progress(&assessment,&plan,&approval,&id,job.cancel.clone(),&mut |result,findings,requests_used|{
+                job.check(&db)?;
                 results.push(result.clone());
                 for finding in findings.iter().skip(findings_emitted){event(&db,&app,&id,"finding",&serde_json::to_value(finding).map_err(|e|e.to_string())?)?;}findings_emitted=findings.len();
                 event(&db,&app,&id,if plan.tests.iter().find(|t|t.id==result.test_id).is_some_and(|t|t.workflow_id.is_some()){"workflow"}else{"authorization"},&json!({"test_id":result.test_id,"status":result.status,"identity_id":result.identity_id,"requests_completed":requests_used,"findings_confirmed":findings.len(),"reason":result.reason}))?;
                 let mut saved=AutonomousStore(&db).get(&id)?.and_then(|s|s.report).unwrap_or(json!({}));saved["tests"]=json!({"results":results,"findings":findings,"requests_used":requests_used});
                 AutonomousStore(&db).transition(&id,"testing","testing",None,Some(&saved),None,adversarial::now_ms())
             })?;
+            job.check(&db)?;
             let mut saved=AutonomousStore(&db).get(&id)?.and_then(|s|s.report).unwrap_or(json!({}));saved["tests"]=serde_json::to_value(&report).map_err(|e|e.to_string())?;
             let terminal=if report.status=="completed"&&saved.pointer("/browser/status").and_then(Value::as_str)==Some("partial"){"partial"}else{&report.status};
             AutonomousStore(&db).transition(&id,"testing",terminal,None,Some(&saved),None,adversarial::now_ms())?;event(&db,&app,&id,"completed",&json!({"status":terminal,"findings_confirmed":report.findings.len()}))?;Ok(())
         }));
-        if !matches!(outcome,Ok(Ok(()))) {let terminal=if job.cancel.load(Ordering::SeqCst){"cancelled"}else{"failed"};let _=AutonomousStore(&db).transition(&id,"testing",terminal,None,None,Some("Adversarial test worker failed; partial evidence retained"),adversarial::now_ms());}forget(&id);
+        if !matches!(outcome,Ok(Ok(()))) {let terminal=if job.cancel.load(Ordering::SeqCst){"cancelled"}else{"failed"};let _=AutonomousStore(&db).transition(&id,"testing",terminal,None,None,Some("Adversarial test worker stopped; partial evidence retained"),adversarial::now_ms());let _=event(&db,&app,&id,terminal,&json!({"reason":"test worker stopped"}));}forget(&id);
     });
     if spawned.is_err() {
         forget(&id);
@@ -526,4 +672,145 @@ pub async fn p22_save_report(
         let envelope=json!({"sha256":format!("{:x}",Sha256::digest(&bytes)),"assessment":evidence});
         std::fs::write(path,serde_json::to_vec_pretty(&envelope).map_err(|e|e.to_string())?).map_err(|_|"assessment report could not be saved".to_string())
     }).await.map_err(|_|"report export worker failed".to_string())?
+}
+
+#[cfg(test)]
+mod browser_scope_tests {
+    use super::*;
+    use endpoint_security::util::now_ms;
+
+    fn request() -> Request {
+        let assessment: Assessment = serde_json::from_str(include_str!(
+            "../../../../fixtures/p25-laravel-lab/contract-ownership.json"
+        ))
+        .unwrap();
+        Request {
+            browser: BrowserConfig {
+                scope: assessment.scope,
+                identity_id: "anonymous".into(),
+                max_pages: 2,
+                max_states: 2,
+                duration_ms: 1000,
+                headless: true,
+            },
+            contract: None,
+            environment: "local".into(),
+            project_id: None,
+            durable_http_handoff: false,
+        }
+    }
+
+    #[test]
+    fn browser_requires_exact_origin_and_current_proof_for_public_phases() {
+        let db = Database::open_in_memory().unwrap();
+        let mut request = request();
+        assert!(require_browser_scope(&db, &request).is_ok());
+        request
+            .browser
+            .scope
+            .allowed_hostnames
+            .push("other.example.com".into());
+        assert!(require_browser_scope(&db, &request).is_err());
+        request.browser.scope.allowed_hostnames.clear();
+        request.environment = "production_read_only".into();
+        request.browser.scope.target_url = "https://example.com/api/".into();
+        request.browser.scope.allow_private_networks = false;
+        request.browser.scope.allow_non_idempotent_methods = false;
+        assert!(require_browser_scope(&db, &request).is_err());
+        let now = now_ms();
+        db.connection()
+            .execute(
+                "INSERT INTO scan_authorizations(id,host,token,status,created_ms,verified_ms) VALUES('test','example.com','fixture','verified',?1,?1)",
+                rusqlite::params![now],
+            )
+            .unwrap();
+        assert!(require_browser_scope(&db, &request).is_ok());
+        db.connection()
+            .execute(
+                "UPDATE scan_authorizations SET verified_ms=0 WHERE id='test'",
+                [],
+            )
+            .unwrap();
+        assert!(require_browser_scope(&db, &request).is_err());
+    }
+
+    fn public_request() -> Request {
+        let mut request = request();
+        request.environment = "production_read_only".into();
+        request.browser.scope.target_url = "https://example.com/api/".into();
+        request.browser.scope.allowed_hostnames.clear();
+        request.browser.scope.allow_private_networks = false;
+        request.browser.scope.allow_non_idempotent_methods = false;
+        request
+    }
+
+    fn job(proof: Option<BrowserProof>) -> Job {
+        Job {
+            cancel: Arc::new(AtomicBool::new(false)),
+            pending: Mutex::new(None),
+            proof,
+        }
+    }
+
+    #[test]
+    fn browser_job_rejects_reverified_proof_generation() {
+        let db = Database::open_in_memory().unwrap();
+        let request = public_request();
+        let now = now_ms();
+        db.connection()
+            .execute(
+                "INSERT INTO scan_authorizations(id,host,token,status,created_ms,verified_ms) VALUES('test','example.com','fixture','verified',?1,?1)",
+                rusqlite::params![now],
+            )
+            .unwrap();
+        let running = job(capture_proof(&db, &request).unwrap());
+        assert!(running.check(&db).is_ok());
+
+        // Simulate revocation followed by verified renewal between polls.
+        db.connection()
+            .execute(
+                "UPDATE scan_authorizations SET token='rotated' WHERE id='test'",
+                [],
+            )
+            .unwrap();
+        assert!(require_browser_scope(&db, &request).is_ok());
+        assert!(running.check(&db).is_err());
+        assert!(running.cancel.load(Ordering::SeqCst));
+        let replacement = job(capture_proof(&db, &request).unwrap());
+        assert!(replacement.check(&db).is_ok());
+    }
+
+    #[test]
+    fn browser_job_cancellation_is_sticky_even_for_local_runs() {
+        let db = Database::open_in_memory().unwrap();
+        let proof = capture_proof(&db, &request()).unwrap();
+        assert!(proof.is_none());
+        let running = job(proof);
+        assert!(running.check(&db).is_ok());
+        running.cancel.store(true, Ordering::SeqCst);
+        assert!(running.check(&db).is_err());
+        assert!(running.check(&db).is_err());
+    }
+
+    #[test]
+    fn browser_job_fails_closed_when_proof_expires() {
+        let db = Database::open_in_memory().unwrap();
+        let request = public_request();
+        let now = now_ms();
+        db.connection()
+            .execute(
+                "INSERT INTO scan_authorizations(id,host,token,status,created_ms,verified_ms) VALUES('test','example.com','fixture','verified',?1,?1)",
+                rusqlite::params![now],
+            )
+            .unwrap();
+        let running = job(capture_proof(&db, &request).unwrap());
+        db.connection()
+            .execute(
+                "UPDATE scan_authorizations SET verified_ms=0 WHERE id='test'",
+                [],
+            )
+            .unwrap();
+        assert!(running.check(&db).is_err());
+        assert!(running.cancel.load(Ordering::SeqCst));
+    }
 }

@@ -22,6 +22,7 @@ export function ScanAuthorizationPanel() {
   const [challenge, setChallenge] = useState<ScanAuthChallenge | null>(null);
   const [rows, setRows] = useState<ScanAuthRow[]>([]);
   const [busy, setBusy] = useState(false);
+  const [revokeId, setRevokeId] = useState<string | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -52,6 +53,17 @@ export function ScanAuthorizationPanel() {
     } catch (e) { setError(String(e)); } finally { setBusy(false); }
   }, [challenge, load]);
 
+  const revoke = useCallback(async (row: ScanAuthRow) => {
+    setError(null); setMsg(null); setBusy(true);
+    try {
+      await scanAuthApi.revoke(row.id);
+      setChallenge((current) => current?.id === row.id ? null : current);
+      setRevokeId(null);
+      setMsg(`${row.host}: authorization revoked. Create a challenge and publish the new file before re-verifying. Stop any already-running scan separately.`);
+      load();
+    } catch (e) { setError(String(e)); } finally { setBusy(false); }
+  }, [load]);
+
   const download = useCallback(async () => {
     if (!challenge) return;
     setError(null); setMsg(null);
@@ -70,7 +82,7 @@ export function ScanAuthorizationPanel() {
         <p className="soc-muted">
           Active web scanning is only allowed against hosts you control. Prove control by
           publishing the <strong>verification page</strong> at your site root, then verify it here. A
-          host must be <strong>verified</strong> before it can be actively scanned.
+          host must have fresh proof (valid for 24 hours) before it can be actively scanned.
         </p>
         <div className="soc-actions" style={{ marginTop: 8 }}>
           <input
@@ -126,7 +138,20 @@ export function ScanAuthorizationPanel() {
                     <td>{r.host}</td>
                     <td><StatusBadge status={r.status}/></td>
                     <td className="soc-muted">{r.detail ?? "—"}</td>
-                    <td><button className="ws-text-button" disabled={busy} onClick={() => void verify(r.id)}>re-verify</button></td>
+                    <td>
+                      <div className="soc-actions">
+                        <button className="ws-text-button" disabled={busy} onClick={() => void verify(r.id)}>re-verify</button>
+                        {revokeId === r.id ? (
+                          <>
+                            <button className="ws-text-button" disabled={busy} onClick={() => void revoke(r)}>Confirm revoke</button>
+                            <button className="ws-text-button" disabled={busy} onClick={() => setRevokeId(null)}>Cancel</button>
+                            <span className="soc-muted">Invalidates the existing verification file.</span>
+                          </>
+                        ) : (
+                          <button className="ws-text-button" disabled={busy} onClick={() => setRevokeId(r.id)}>Revoke</button>
+                        )}
+                      </div>
+                    </td>
                   </tr>
                 ))}
               </tbody>

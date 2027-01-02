@@ -8,12 +8,13 @@ import { StaticSecurityPanel } from "../security/StaticSecurityPanel";
 import { NetworkAssessmentPanel } from "../security/NetworkAssessmentPanel";
 import { SupplyChainPanel } from "../security/SupplyChainPanel";
 import { SocWorkspace } from "../security/SocWorkspace";
+import { HttpWorkbench } from "../security/HttpWorkbench";
 
 export function SecurityPage() {
-  type Mode = "developer" | "web" | "source" | "supply" | "benchmark" | "network" | "soc";
+  type Mode = "developer" | "web" | "workbench" | "source" | "supply" | "benchmark" | "network" | "soc";
   const [mode, setMode] = useState<Mode>(() => {
     const requested = new URLSearchParams(window.location.hash.split("?")[1] ?? "").get("mode");
-    return ["developer", "web", "source", "supply", "benchmark", "network", "soc"].includes(requested ?? "") ? requested as Mode : "developer";
+    return ["developer", "web", "workbench", "source", "supply", "benchmark", "network", "soc"].includes(requested ?? "") ? requested as Mode : "developer";
   });
 
   return (
@@ -29,6 +30,9 @@ export function SecurityPage() {
         </button>
         <button role="tab" aria-selected={mode === "web"} className={mode === "web" ? "active" : ""} onClick={() => setMode("web")}>
           Expert Web Testing
+        </button>
+        <button role="tab" aria-selected={mode === "workbench"} className={mode === "workbench" ? "active" : ""} onClick={() => setMode("workbench")}>
+          HTTP Workbench
         </button>
         <button role="tab" aria-selected={mode === "network"} className={mode === "network" ? "active" : ""} onClick={() => setMode("network")}>
           Network Assessment
@@ -52,6 +56,8 @@ export function SecurityPage() {
         <GuidedSecurityOperator/>
       ) : mode === "web" ? (
         <AuthorizedWebSecurityPanel/>
+      ) : mode === "workbench" ? (
+        <HttpWorkbench/>
       ) : mode === "network" ? (
         <NetworkAssessmentPanel/>
       ) : mode === "source" ? (

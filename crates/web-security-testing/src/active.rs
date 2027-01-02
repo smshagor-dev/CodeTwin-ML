@@ -168,12 +168,9 @@ pub(crate) fn run_active_checks(
             );
             for endpoint in endpoints
                 .iter()
-                .filter(|item| item.method == "GET")
+                .filter(|item| item.method == "GET" && looks_object_specific(item))
                 .take(128)
             {
-                if !looks_object_specific(endpoint) {
-                    continue;
-                }
                 let Ok(url) = policy.normalize_and_assert(&endpoint.url) else {
                     continue;
                 };

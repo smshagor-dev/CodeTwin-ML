@@ -2,7 +2,8 @@
 //! local cargo users because it requires Node, Python and an installed browser.
 use codetwin_core::{autonomous_store::AutonomousStore, Database};
 use std::{
-    io::{BufRead, BufReader},
+    io::{BufRead, BufReader, Write},
+    net::{SocketAddr, TcpStream},
     path::PathBuf,
     process::{Child, Command, Stdio},
     sync::{
@@ -50,7 +51,37 @@ fn lab(fixed: bool, admin_open: bool) -> Lab {
         .unwrap()
         .parse()
         .unwrap();
-    Lab(child, port)
+    let mut lab = Lab(child, port);
+    wait_for_lab(&mut lab);
+    lab
+}
+
+// The printed port means bind/listen succeeded, not that the fixture has
+// actually served an HTTP request. Probe only the local, read-only lab root
+// before launching Chromium. A broken fixture still fails the test.
+fn wait_for_lab(lab: &mut Lab) {
+    let addr = SocketAddr::from(([127, 0, 0, 1], lab.1));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Some(status) = lab.0.try_wait().expect("check lab process") {
+            panic!("Python lab exited before readiness: {status}");
+        }
+        let ready = (|| -> std::io::Result<bool> {
+            let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(1))?;
+            stream.set_read_timeout(Some(Duration::from_secs(1)))?;
+            stream.set_write_timeout(Some(Duration::from_secs(1)))?;
+            stream.write_all(b"GET / HTTP/1.0\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")?;
+            let mut status = String::new();
+            BufReader::new(stream).read_line(&mut status)?;
+            Ok(status.split_whitespace().nth(1) == Some("200"))
+        })()
+        .unwrap_or(false);
+        if ready {
+            return;
+        }
+        assert!(Instant::now() < deadline, "Python lab did not become ready");
+        std::thread::sleep(Duration::from_millis(100));
+    }
 }
 fn contract(port: u16) -> Assessment {
     let mut a: Assessment = serde_json::from_str(include_str!(
@@ -110,9 +141,12 @@ fn autonomous_chromium_discovers_spa_routes_and_persists_redacted_events() {
     )
     .unwrap();
     assert_eq!(
-        report.status, "completed",
-        "reason: {:?}\ncontexts: {:#?}",
-        report.status_reason, report.contexts
+        report.status,
+        "completed",
+        "reason: {:?}\ncontexts: {:#?}\nfirst observations: {:#?}",
+        report.status_reason,
+        report.contexts,
+        report.observations.iter().take(8).collect::<Vec<_>>()
     );
     assert!(report.status_reason.is_none());
     assert!(report.cleaned_up);
@@ -216,7 +250,14 @@ fn browser_role_differences_become_verified_authorization_coverage() {
         ("logged-out", 401),
     ] {
         let cell = audit.cells.iter().find(|c| c.identity_id == who).unwrap();
-        assert_eq!(cell.observed_status, Some(status), "{who}");
+        assert_eq!(
+            cell.observed_status,
+            Some(status),
+            "{who}; reason: {:?}; contexts: {:#?}; first observations: {:#?}",
+            observed.status_reason,
+            observed.contexts,
+            observed.observations.iter().take(8).collect::<Vec<_>>()
+        );
         assert_eq!(cell.state, "observed_only");
     }
     let proposal = cov
@@ -334,7 +375,13 @@ fn browser_discovery_feeds_verified_cashback_and_admin_retests() {
             },
         )
         .unwrap();
-        assert_eq!(observed.status, "completed");
+        assert_eq!(
+            observed.status,
+            "completed",
+            "reason: {:?}; first observations: {:#?}",
+            observed.status_reason,
+            observed.observations.iter().take(8).collect::<Vec<_>>()
+        );
         assert!(observed.cleaned_up);
         a.browser_seeds = observed.seeds.clone();
         let plan = adversarial::prepare(&a, Arc::new(AtomicBool::new(false))).unwrap();

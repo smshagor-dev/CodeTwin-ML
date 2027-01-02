@@ -73,7 +73,7 @@
     "id": "web.request-workbench",
     "name": "Request workbench",
     "category": "Web/API",
-    "description": "Typed manual request composer and comparisons",
+    "description": "Approval-gated HTTP inspection, optional test bearer authentication and modern TLS negotiation",
     "roadmap": "CS-05"
   },
   {

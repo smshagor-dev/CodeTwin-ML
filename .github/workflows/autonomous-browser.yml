@@ -41,7 +41,9 @@ jobs:
         shell: bash
         env:
           CODETWIN_P22_EVIDENCE: ${{ runner.temp }}/p22-evidence.json
-        run: cargo test -p web-security-testing --test autonomous_browser -- --ignored --nocapture
+        # Avoid simultaneous cold Chromium launches on resource-constrained CI hosts.
+        # The suite still exercises real concurrent requests within its own test cases.
+        run: cargo test -p web-security-testing --test autonomous_browser -- --ignored --nocapture --test-threads=1
       - run: npm run build
       - name: Dashboard renders persisted real browser evidence
         env:

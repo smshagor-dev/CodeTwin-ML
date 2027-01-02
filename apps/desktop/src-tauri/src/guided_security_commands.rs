@@ -76,6 +76,14 @@ pub async fn prepare_guided_security_test(
         request.secondary_auth.as_ref(),
     )?;
     validate_environment_policy(&request.environment, &request.config)?;
+    if request.config.scope.active_testing {
+        with_database(&state, |database| {
+            crate::scan_authorization_commands::require_fresh_active_scope(
+                database,
+                &request.config.scope,
+            )
+        })?;
+    }
     let config_json = serde_json::to_string(&request.config).map_err(|error| error.to_string())?;
     let session = with_database(&state, |database| {
         GuidedSecurityStore::new(database)
@@ -354,6 +362,8 @@ pub async fn retest_guided_security_finding(
             context;
         let config: ScanConfig =
             serde_json::from_str(&config_json).map_err(|error| error.to_string())?;
+        // A stored scan is not a permanent authorization to send new probes.
+        crate::scan_authorization_commands::require_fresh_active_scope(&database, &config.scope)?;
         let endpoint_metadata = database
             .connection()
             .query_row(

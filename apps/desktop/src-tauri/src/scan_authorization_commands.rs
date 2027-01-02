@@ -1,15 +1,14 @@
-//! Proof-of-control authorization for active web security scanning.
+//! Expiring proof-of-control authorization for active web security scanning.
 //!
 //! Active scanning (sending attack payloads) is only permitted against hosts
 //! the operator controls. This module enforces that with a `.well-known`
-//! file-ownership check, the same mechanism Let's Encrypt / Google use for
-//! domain verification:
+//! file-ownership check, an HTTPS proof-of-control challenge:
 //!
 //! 1. `create_scan_authorization(target)` generates a per-host token and stores
 //!    a `pending` record. It returns the exact file name, path and contents the
 //!    operator must publish.
 //! 2. The operator places that file at
-//!    `https://<host>/.well-known/codetwin-site-verification.txt`.
+//!    `https://<host>/codetwin-verification.html`.
 //! 3. `verify_scan_authorization(id)` fetches that URL and, only if the file
 //!    contains the token, marks the host `verified`.
 //! 4. `is_host_authorized(host)` is the gate the active scanner consults — a
@@ -20,13 +19,18 @@ use codetwin_core::Database;
 use endpoint_security::util::{new_id, now_ms, sha256_hex};
 use rusqlite::{params, OptionalExtension};
 use serde::Serialize;
-use std::time::Duration;
+use std::sync::{atomic::AtomicBool, Arc};
 use tauri::Manager;
+use web_security_testing::{
+    normalize_url, AuthContext, RequestBudget, ScopeConfig, ScopePolicy, ScopedRequester,
+};
 
 type Out<T> = Result<T, String>;
 
 const VERIFY_PATH: &str = "/codetwin-verification.html";
 const FILE_NAME: &str = "codetwin-verification.html";
+const AUTHORIZATION_TTL_MS: i64 = 24 * 60 * 60 * 1_000;
+const VERIFY_RESPONSE_LIMIT: usize = 65_536;
 
 fn open_db(app: &tauri::AppHandle) -> Out<Database> {
     let dir = app.path().codetwin_data_dir().map_err(|e| e.to_string())?;
@@ -34,24 +38,142 @@ fn open_db(app: &tauri::AppHandle) -> Out<Database> {
     Database::open(dir.join("codetwin.sqlite3")).map_err(|e| e.to_string())
 }
 
-/// Extract a bare `host[:port]` authority from a URL or bare host, lowercased.
+/// Normalize proof records to one HTTPS authority. Public DNS hostnames only:
+/// IP literals, local names and credential-bearing URLs are not proof targets.
 fn parse_host(input: &str) -> Option<String> {
-    let s = input.trim();
-    let s = s
-        .strip_prefix("https://")
-        .or_else(|| s.strip_prefix("http://"))
-        .unwrap_or(s);
-    let authority = s.split('/').next().unwrap_or("").trim();
-    if authority.is_empty() {
+    let input = input.trim();
+    let raw = if input.contains("://") {
+        input.to_string()
+    } else {
+        format!("https://{input}")
+    };
+    let url = normalize_url(&raw).ok()?;
+    if url.scheme() != "https" {
         return None;
     }
-    if !authority
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == ':')
+    let host = url.host_str()?.to_ascii_lowercase();
+    if !host.contains('.')
+        || host.ends_with('.')
+        || host.ends_with(".localhost")
+        || host.ends_with(".local")
+        || host.parse::<std::net::IpAddr>().is_ok()
+        || !host
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
     {
         return None;
     }
-    Some(authority.to_lowercase())
+    Some(match url.port() {
+        Some(port) => format!("{host}:{port}"),
+        None => host,
+    })
+}
+
+fn proof_is_fresh(verified_ms: Option<i64>, now: i64) -> bool {
+    verified_ms.is_some_and(|verified| {
+        verified > 0 && verified <= now && now - verified < AUTHORIZATION_TTL_MS
+    })
+}
+
+fn host_is_fresh(database: &Database, host: &str, now: i64) -> Out<bool> {
+    let verified: Option<Option<i64>> = database
+        .connection()
+        .query_row(
+            "SELECT verified_ms FROM scan_authorizations WHERE host=?1 AND status='verified'",
+            params![host],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|error| error.to_string())?;
+    Ok(proof_is_fresh(verified.flatten(), now))
+}
+
+/// Standalone/guided live checks must not escape a single verified origin.
+/// Synthetic mutation tests belong to the separate local/staging contract engine.
+pub(crate) fn require_fresh_active_scope(database: &Database, scope: &ScopeConfig) -> Out<()> {
+    active_scope_binding(database, scope).map(|_| ())
+}
+
+/// Private proof-generation fingerprint. The challenge token never leaves
+/// native code through this function; its rotation or renewed verification
+/// invalidates existing bindings even if the origin becomes authorized again.
+pub(crate) fn active_scope_binding(database: &Database, scope: &ScopeConfig) -> Out<String> {
+    let host = parse_host(&scope.target_url)
+        .ok_or_else(|| "Active checks require an exact public HTTPS target.".to_string())?;
+    let target = normalize_url(&scope.target_url).map_err(|error| error.to_string())?;
+    let hostname = target.host_str().ok_or("Target hostname is missing.")?;
+    if !scope.authorization_confirmed
+        || scope.allow_private_networks
+        || scope.allow_non_idempotent_methods
+        || scope.enable_timing_probes
+        || !scope.allowed_subdomains.is_empty()
+        || scope.allowed_hostnames.iter().any(|entry| {
+            !entry
+                .trim()
+                .trim_matches('.')
+                .eq_ignore_ascii_case(hostname)
+        })
+    {
+        return Err("Live active checks require confirmed, read-only, exact-origin scope. Use the isolated synthetic lab for state changes.".into());
+    }
+    let proof: Option<(String, Option<i64>)> = database
+        .connection()
+        .query_row(
+            "SELECT token, verified_ms FROM scan_authorizations WHERE host=?1 AND status='verified'",
+            params![host],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .map_err(|error| error.to_string())?;
+    let fresh =
+        proof.filter(|(token, verified)| !token.is_empty() && proof_is_fresh(*verified, now_ms()));
+    let Some((token, Some(verified))) = fresh else {
+        return Err(format!("Active checks require fresh proof of control for {host}. Re-verify Scan Authorization (valid for 24 hours)."));
+    };
+    let payload = format!("{host}\0{token}\0{verified}");
+    Ok(sha256_hex(payload.as_bytes()))
+}
+
+fn verification_scope(target_url: String) -> ScopeConfig {
+    ScopeConfig {
+        target_url,
+        allowed_hostnames: Vec::new(),
+        allowed_subdomains: Vec::new(),
+        allowed_paths: vec![VERIFY_PATH.into()],
+        excluded_paths: Vec::new(),
+        max_crawl_depth: 0,
+        max_requests: 1,
+        concurrency: 1,
+        timeout_ms: 20_000,
+        response_limit_bytes: VERIFY_RESPONSE_LIMIT,
+        redirect_limit: 0,
+        retry_limit: 0,
+        active_testing: false,
+        allow_non_idempotent_methods: false,
+        allow_private_networks: false,
+        enable_timing_probes: false,
+        authorization_confirmed: true,
+    }
+}
+
+fn verify_challenge(host: &str, token: &str) -> Out<bool> {
+    if parse_host(host).as_deref() != Some(host) {
+        return Err("Invalid verification authority; create a new challenge.".into());
+    }
+    let url = format!("https://{host}{VERIFY_PATH}");
+    let policy = ScopePolicy::new(verification_scope(url)).map_err(|error| error.to_string())?;
+    let target = policy.target().clone();
+    let requester = ScopedRequester::new(
+        policy,
+        AuthContext::default(),
+        RequestBudget::new(1),
+        Arc::new(AtomicBool::new(false)),
+    );
+    let response = requester.get(&target).map_err(|error| error.to_string())?;
+    Ok(response.status == 200
+        && !response.truncated
+        && String::from_utf8_lossy(&response.body)
+            .contains(&format!("codetwin-site-verification={token}")))
 }
 
 /// The designed verification page. A visible, centered "You are verified with
@@ -118,12 +240,8 @@ pub async fn create_scan_authorization(
         let database = open_db(&app)?;
         let conn = database.connection();
 
-        // A host's verification token is STABLE: once minted it never changes,
-        // so a verification file the operator already published stays valid
-        // forever (and each host keeps its own distinct token). Reuse the
-        // existing id/token/status if this host was seen before; only mint a new
-        // token the first time. Regenerating per dialog-open was the bug that
-        // invalidated already-published files.
+        // Reuse a host's token on dialog-open. Explicit revocation rotates it,
+        // so published files carrying the old token can no longer renew proof.
         let existing: Option<(String, String, String)> = conn
             .query_row(
                 "SELECT id, token, status FROM scan_authorizations WHERE host=?1",
@@ -133,7 +251,7 @@ pub async fn create_scan_authorization(
             .optional()
             .map_err(|e| e.to_string())?;
 
-        let (id, token, status) = match existing {
+        let (id, token, mut status) = match existing {
             Some(row) => row,
             None => {
                 let created = now_ms();
@@ -154,12 +272,15 @@ pub async fn create_scan_authorization(
             }
         };
 
+        if status == "verified" && !host_is_fresh(&database, &host, now_ms())? {
+            status = "pending".into();
+        }
         let well_known_url = format!("https://{host}{VERIFY_PATH}");
         let file_content = token_content(&token);
         let instructions = format!(
             "Download `{FILE_NAME}` and publish it at your site root so it is reachable at \
              {well_known_url} (HTTP 200). It shows a centered \"You are verified with CodeTwin\" \
-             page and carries a hidden token. Then verify. Only do this for a host you control."
+             page and carries a hidden token. Verify before scanning; authorization expires after 24 hours. Only do this for a host you control."
         );
         Ok(ScanAuthChallenge {
             id,
@@ -176,6 +297,67 @@ pub async fn create_scan_authorization(
     .map_err(|e| e.to_string())?
 }
 
+/// Invalidate an existing proof and rotate its challenge without changing the
+/// host record. A network verification started before rotation cannot restore it.
+fn revoke_authorization(database: &Database, id: &str) -> Out<()> {
+    let conn = database.connection();
+    let row: Option<(String, String)> = conn
+        .query_row(
+            "SELECT host, token FROM scan_authorizations WHERE id=?1",
+            params![id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?;
+    let (host, old_token) = row.ok_or("Authorization not found.")?;
+    let seed = format!("{host}|{old_token}|{}|{}", now_ms(), new_id("n", &host));
+    let token = sha256_hex(seed.as_bytes());
+    let updated = conn
+        .execute(
+            "UPDATE scan_authorizations SET token=?1, status='pending', verified_ms=NULL,
+             detail='Authorization revoked; publish the new challenge before verifying.'
+             WHERE id=?2 AND token=?3",
+            params![token, id, old_token],
+        )
+        .map_err(|e| e.to_string())?;
+    if updated != 1 {
+        return Err("Authorization changed; refresh the list and retry.".into());
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn revoke_scan_authorization(app: tauri::AppHandle, id: String) -> Out<()> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let database = open_db(&app)?;
+        revoke_authorization(&database, &id)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+fn persist_verification_result(
+    database: &Database,
+    id: &str,
+    token: &str,
+    status: &str,
+    verified_ms: Option<i64>,
+    detail: &str,
+) -> Out<()> {
+    let updated = database
+        .connection()
+        .execute(
+            "UPDATE scan_authorizations SET status=?1, verified_ms=?2, detail=?3
+             WHERE id=?4 AND token=?5",
+            params![status, verified_ms, detail, id, token],
+        )
+        .map_err(|e| e.to_string())?;
+    if updated != 1 {
+        return Err("Authorization changed during verification; create a fresh challenge.".into());
+    }
+    Ok(())
+}
+
 /// Result of a verification attempt.
 #[derive(Serialize)]
 pub struct ScanAuthResult {
@@ -185,7 +367,7 @@ pub struct ScanAuthResult {
     pub detail: String,
 }
 
-/// Fetch the `.well-known` file and verify it carries the stored token.
+/// Fetch the verification page directly and verify it carries the stored token.
 #[tauri::command]
 pub async fn verify_scan_authorization(app: tauri::AppHandle, id: String) -> Out<ScanAuthResult> {
     tauri::async_runtime::spawn_blocking(move || {
@@ -201,29 +383,19 @@ pub async fn verify_scan_authorization(app: tauri::AppHandle, id: String) -> Out
             .map_err(|e| e.to_string())?;
         let (host, token) = row.ok_or_else(|| "authorization not found".to_string())?;
 
-        let url = format!("https://{host}{VERIFY_PATH}");
-        let client = reqwest::blocking::Client::builder()
-            .timeout(Duration::from_secs(20))
-            .user_agent("CodeTwin-SiteVerification/1.0")
-            .build()
-            .map_err(|e| e.to_string())?;
-
-        let (status, detail) = match client.get(&url).send() {
-            Ok(resp) => {
-                let code = resp.status();
-                let body = resp.text().unwrap_or_default();
-                if !code.is_success() {
-                    ("failed", format!("{url} returned HTTP {}", code.as_u16()))
-                } else if body.contains(&token) {
-                    ("verified", format!("token matched at {url}"))
-                } else {
-                    (
-                        "failed",
-                        format!("{url} did not contain the expected token"),
-                    )
-                }
-            }
-            Err(e) => ("failed", format!("fetch failed: {e}")),
+        let (status, detail) = match verify_challenge(&host, &token) {
+            Ok(true) => (
+                "verified",
+                "Proof matched; authorization is valid for 24 hours.".to_string(),
+            ),
+            Ok(false) => (
+                "failed",
+                "Expected proof was not found in a complete direct HTTPS response.".to_string(),
+            ),
+            Err(_) => (
+                "failed",
+                "Verification transport or scope validation failed.".to_string(),
+            ),
         };
 
         let verified_ms = if status == "verified" {
@@ -231,11 +403,7 @@ pub async fn verify_scan_authorization(app: tauri::AppHandle, id: String) -> Out
         } else {
             None
         };
-        conn.execute(
-            "UPDATE scan_authorizations SET status=?1, verified_ms=?2, detail=?3 WHERE id=?4",
-            params![status, verified_ms, detail, id],
-        )
-        .map_err(|e| e.to_string())?;
+        persist_verification_result(&database, &id, &token, status, verified_ms, &detail)?;
 
         Ok(ScanAuthResult {
             id,
@@ -283,8 +451,14 @@ pub async fn list_scan_authorizations(app: tauri::AppHandle) -> Out<Vec<ScanAuth
             })
             .map_err(|e| e.to_string())?;
         let mut out = Vec::new();
+        let now = now_ms();
         for row in rows {
-            out.push(row.map_err(|e| e.to_string())?);
+            let mut row = row.map_err(|e| e.to_string())?;
+            if row.status == "verified" && !proof_is_fresh(row.verified_ms, now) {
+                row.status = "pending".into();
+                row.detail = Some("Proof expired; re-verify before active testing.".into());
+            }
+            out.push(row);
         }
         Ok(out)
     })
@@ -324,17 +498,114 @@ pub async fn is_host_authorized(app: tauri::AppHandle, host: String) -> Out<bool
     tauri::async_runtime::spawn_blocking(move || {
         let host = parse_host(&host).ok_or_else(|| "invalid host".to_string())?;
         let database = open_db(&app)?;
-        let conn = database.connection();
-        let found: Option<i64> = conn
-            .query_row(
-                "SELECT 1 FROM scan_authorizations WHERE host=?1 AND status='verified'",
-                params![host],
-                |r| r.get(0),
-            )
-            .optional()
-            .map_err(|e| e.to_string())?;
-        Ok(found.is_some())
+        host_is_fresh(&database, &host, now_ms())
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn verification_authority_is_canonical_https_dns() {
+        assert_eq!(parse_host("example.com"), Some("example.com".into()));
+        assert_eq!(
+            parse_host("https://EXAMPLE.com:443/path"),
+            Some("example.com".into())
+        );
+        assert_eq!(
+            parse_host("https://example.com:8443/path"),
+            Some("example.com:8443".into())
+        );
+        for blocked in [
+            "http://example.com",
+            "https://user@example.com",
+            "https://127.0.0.1",
+            "https://[::1]",
+            "https://localhost",
+            "https://site.localhost",
+            "https://example.com.",
+        ] {
+            assert!(parse_host(blocked).is_none());
+        }
+    }
+
+    #[test]
+    fn proof_expiry_rejects_missing_stale_and_future_times() {
+        let now = AUTHORIZATION_TTL_MS * 2;
+        assert!(proof_is_fresh(Some(now), now));
+        assert!(proof_is_fresh(Some(now - AUTHORIZATION_TTL_MS + 1), now));
+        assert!(!proof_is_fresh(Some(now - AUTHORIZATION_TTL_MS), now));
+        assert!(!proof_is_fresh(Some(now + 1), now));
+        assert!(!proof_is_fresh(None, now));
+        assert!(!proof_is_fresh(Some(0), now));
+    }
+
+    #[test]
+    fn revocation_rotates_token_and_rejects_stale_verification_completion() {
+        let database = Database::open_in_memory().expect("database");
+        let now = now_ms();
+        database
+            .connection()
+            .execute(
+                "INSERT INTO scan_authorizations(id,host,token,status,created_ms,verified_ms)
+             VALUES('test','example.com','old-token','verified',?1,?1)",
+                params![now],
+            )
+            .expect("fixture proof");
+        assert!(host_is_fresh(&database, "example.com", now).unwrap());
+        revoke_authorization(&database, "test").unwrap();
+        assert!(!host_is_fresh(&database, "example.com", now).unwrap());
+        let token: String = database
+            .connection()
+            .query_row(
+                "SELECT token FROM scan_authorizations WHERE id='test'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_ne!(token, "old-token");
+        assert!(persist_verification_result(
+            &database,
+            "test",
+            "old-token",
+            "verified",
+            Some(now),
+            "stale proof",
+        )
+        .is_err());
+        assert!(!host_is_fresh(&database, "example.com", now).unwrap());
+        assert!(revoke_authorization(&database, "missing").is_err());
+    }
+
+    #[test]
+    fn exact_origin_gate_rejects_wildcards_mutation_and_stale_proof() {
+        let database = Database::open_in_memory().expect("database");
+        let now = now_ms();
+        database.connection().execute(
+            "INSERT INTO scan_authorizations(id,host,token,status,created_ms,verified_ms) VALUES('test','example.com','fixture','verified',?1,?1)",
+            params![now],
+        ).expect("fixture proof");
+        let mut scope = verification_scope("https://example.com/path".into());
+        assert!(require_fresh_active_scope(&database, &scope).is_ok());
+        scope.allowed_hostnames.push("other.example.com".into());
+        assert!(require_fresh_active_scope(&database, &scope).is_err());
+        scope.allowed_hostnames.clear();
+        scope.allowed_subdomains.push("example.com".into());
+        assert!(require_fresh_active_scope(&database, &scope).is_err());
+        scope.allowed_subdomains.clear();
+        scope.allow_non_idempotent_methods = true;
+        assert!(require_fresh_active_scope(&database, &scope).is_err());
+        scope.allow_non_idempotent_methods = false;
+        database
+            .connection()
+            .execute(
+                "UPDATE scan_authorizations SET verified_ms=0 WHERE id='test'",
+                [],
+            )
+            .expect("expire fixture");
+        assert!(require_fresh_active_scope(&database, &scope).is_err());
+    }
 }

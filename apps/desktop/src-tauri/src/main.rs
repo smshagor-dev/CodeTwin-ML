@@ -35,6 +35,7 @@ mod supply_chain_commands;
 mod web_discovery_commands;
 mod web_policy_commands;
 mod web_security_commands;
+mod web_workbench_commands;
 mod workflow_commands;
 mod workspace_commands;
 
@@ -2311,9 +2312,16 @@ fn main() {
             organization_commands::save_organization,
             scan_authorization_commands::create_scan_authorization,
             scan_authorization_commands::verify_scan_authorization,
+            scan_authorization_commands::revoke_scan_authorization,
             scan_authorization_commands::save_verification_file,
             scan_authorization_commands::list_scan_authorizations,
             scan_authorization_commands::is_host_authorized,
+            web_workbench_commands::prepare_web_workbench_request,
+            web_workbench_commands::execute_web_workbench_request,
+            web_workbench_commands::cancel_web_workbench_request,
+            web_workbench_commands::discard_web_workbench_request,
+            web_workbench_commands::list_web_workbench_history,
+            web_workbench_commands::clear_web_workbench_history,
             soc_commands::soc_overview,
             soc_commands::soc_capabilities,
             soc_commands::soc_enroll_local,

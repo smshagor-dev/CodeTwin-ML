@@ -675,12 +675,12 @@ impl<'a> WebDiscoveryQueue<'a> {
              WHERE id=COALESCE(
                  -- Time-eligible retries first: no starvation under
                  -- large or continuously growing fresh URL inventories.
-                 (SELECT i.id FROM web_discovery_items i
+                 (SELECT i.id FROM web_discovery_items i INDEXED BY idx_web_discovery_retry_due
                   WHERE i.scan_id=?1 AND i.status='queued'
                     AND i.next_attempt_ms>0 AND i.next_attempt_ms<=?4
                   ORDER BY i.next_attempt_ms,i.depth,i.id LIMIT 1),
                  -- Fast first-attempt path skips all deferred retry rows.
-                 (SELECT i.id FROM web_discovery_items i
+                 (SELECT i.id FROM web_discovery_items i INDEXED BY idx_web_discovery_ready
                   WHERE i.scan_id=?1 AND i.status='queued'
                     AND i.next_attempt_ms<=0
                   ORDER BY i.depth,i.id LIMIT 1)
@@ -802,7 +802,7 @@ impl<'a> WebDiscoveryQueue<'a> {
              WHERE id=?1 AND scan_id=?2 AND status='leased' AND lease_owner=?9
                AND lease_until_ms>=?10
                AND EXISTS(SELECT 1 FROM web_discovery_runs
-                          WHERE scan_id=?2 AND status IN ('running','paused'))",
+                          WHERE scan_id=?2 AND status='running')",
                 params![
                     lease.id,
                     lease.scan_id,
@@ -818,7 +818,7 @@ impl<'a> WebDiscoveryQueue<'a> {
             )
             .map_err(err)?;
         if changed != 1 {
-            return Err("lease expired, cancelled or owned by another worker".into());
+            return Err("lease expired, stopped or owned by another worker".into());
         }
         if receipt.failure.is_none() {
             let required: i64 = tx
@@ -2036,6 +2036,34 @@ mod tests {
         assert_eq!(page.items.len(), 1);
         assert!(page.items[0].browser_observed);
         assert!(!page.items[0].display_url.contains("p22-inventory"));
+    }
+
+    #[test]
+    fn paused_discovery_rejects_late_receipts_atomically() {
+        let db = Database::open_in_memory().unwrap();
+        let id = scan(&db);
+        let queue = WebDiscoveryQueue::new(&db);
+        queue.start(&id).unwrap();
+        let lease = queue.claim(&id, "worker").unwrap().unwrap();
+        queue.pause(&id, "authorization invalidated").unwrap();
+        assert!(queue
+            .acknowledge(
+                &lease,
+                "worker",
+                WebDiscoveryReceipt {
+                    status_code: Some(200),
+                    response_bytes: 20,
+                    truncated: false,
+                    failure: None,
+                    links: vec![],
+                    omitted_links: 0,
+                },
+            )
+            .is_err());
+        let status = queue.get(&id).unwrap();
+        assert_eq!(status.status, "paused");
+        assert_eq!(status.requests_observed, 0);
+        assert_eq!(status.completed, 0);
     }
 
     #[test]

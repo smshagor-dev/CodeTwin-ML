@@ -121,6 +121,14 @@ jobs:
         run: cargo check -p codetwin-desktop --locked
       - name: Run desktop repair-agent regression tests
         run: cargo test -p codetwin-desktop --locked ai_repair_commands::tests -- --nocapture
+      - name: Run scan authorization regression tests
+        run: cargo test -p codetwin-desktop --locked scan_authorization_commands::tests -- --nocapture
+      - name: Run HTTP workbench approval regression tests
+        run: cargo test -p codetwin-desktop --locked web_workbench_commands::tests -- --nocapture
+      - name: Run browser authorization lifecycle regression tests
+        run: cargo test -p codetwin-desktop --locked autonomous_commands::browser_scope_tests -- --nocapture
+      - name: Run durable HTTP discovery lifecycle regression tests
+        run: cargo test -p codetwin-desktop --locked web_discovery_commands::tests -- --nocapture
       - name: Run reviewed sequence ordering tests
         run: cargo test -p codetwin-desktop --locked repair_sequence_tests -- --nocapture
       - run: cargo fmt --all -- --check
@@ -158,6 +166,15 @@ jobs:
       - run: python -m unittest discover -s services/ml/tests -v
       - run: python -m unittest discover -s services/security/tests -v
       - run: python -m unittest discover -s scripts/tests -p 'test_*.py' -v
+      - name: Run fixed loopback security fixture acceptance
+        run: python scripts/security/fixture_acceptance.py --commit "${{ github.sha }}" --output "${{ runner.temp }}/web-fixture-acceptance.json"
+      - name: Preserve fixture acceptance evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: web-fixture-acceptance
+          path: ${{ runner.temp }}/web-fixture-acceptance.json
+          if-no-files-found: warn
       - name: Research evidence harness unit tests
         run: python -m unittest discover -s research/tests -v
       - run: python -m compileall -q services/ml/codetwin_ml services/security/codetwin_security
